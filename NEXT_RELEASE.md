@@ -1,2 +1,0 @@
-- Quest: **a new on-headset APK (`BlackXR-0.6.8-Quest.apk`)** carrying the latest co-op, including the second co-op screen the older APK lacked
-- All platforms: **fixed a crash when a blast or hit landed on a character the game had already freed** (seen on PCVR in a fight with explosions)
