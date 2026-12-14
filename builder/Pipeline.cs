@@ -388,6 +388,9 @@ public sealed class Pipeline {
     const string kNinjaSha = "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65";
     const string kLlvmUrl = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.zst";
     const string kLlvmSha = "525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322";
+    // (zstd's release, for the LLVM archive when Windows' tar has no zstd)
+    const string kZstdUrl = "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-v1.5.7-win64.zip";
+    const string kZstdSha = "acb4e8111511749dc7a3ebedca9b04190e37a17afeb73f55d4425dbf0b90fad9";
     const string kMingwUrl = "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-x86_64.zip";
     const string kMingwSha = "89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158";
     const string kOpenXrUrl = "https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.65/openxr_loader_windows-1.1.65.zip";
@@ -527,6 +530,7 @@ public sealed class Pipeline {
             var missing = needs.Where(n => !n.Present(Toolchain)).ToList();
             bool python = FindOnPath("python.exe") == null && !File.Exists(Path.Combine(Toolchain, "python", "python.exe"));
             bool git = FindOnPath("git.exe") == null && !File.Exists(Path.Combine(Toolchain, "git", "cmd", "git.exe"));
+            if (!PreflightDesktop(missing)) return false;
             if (missing.Count > 0 || python || git) {
                 var lines = missing.Select(n => n.Name + " (" + n.Size + ", " + n.DiskGb.ToString("0.0") + " GB on disk)").ToList();
                 if (python) lines.Add("Python (0.01 GB)");
@@ -557,6 +561,38 @@ public sealed class Pipeline {
         UseMingw = BuildFor == Target.Pcvr && !HasVsCpp() && File.Exists(Path.Combine(Mingw, "bin", "x86_64-w64-mingw32-clang++.exe"));
         Log("Desktop tools: " + DesktopTools + (UseMingw ? " (llvm-mingw: no Visual Studio)" : ""));
         return true;
+    }
+
+    // what in this PC could stop the tools from being fetched and unpacked, said before anything is downloaded: the
+    // ones that can't work stop the build with the reason, the ones that often don't are only warned of
+    bool PreflightDesktop(List<DesktopTool> missing) {
+        if (!Environment.Is64BitOperatingSystem) { Log("Stopped: the desktop tools are 64-bit programs and this Windows is 32-bit."); return false; }
+        string folder = Toolchain;
+        if (folder.Any(c => c > 127)) Log("Warning: the tools folder's path has non-English letters (" + folder + "): some build tools can't open such paths. If the build fails, use a plain folder such as C:\\BlackXR.");
+        if (folder.IndexOf("OneDrive", StringComparison.OrdinalIgnoreCase) >= 0 || folder.IndexOf("Dropbox", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            folder.IndexOf("Google Drive", StringComparison.OrdinalIgnoreCase) >= 0)
+            Log("Warning: the tools folder is in a cloud-synced folder (" + folder + "): syncing can lock files while they are unpacked. If the build fails, use a folder such as C:\\BlackXR.");
+        if (folder.Length > 60) Log("Warning: the tools folder's path is long (" + folder.Length + " letters): Windows stops at 260 for a file's whole path, and the tools' folders are deep. If the build fails, use a shorter folder.");
+        try {
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder)));
+            if (missing.Count > 0) {
+                double need = missing.Sum(n => n.DiskGb) + 8, have = drive.AvailableFreeSpace / 1073741824.0;
+                if (have < need) { Log("Stopped: the tools and the build need about " + need.ToString("0") + " GB on " + drive.Name + " and it has " + have.ToString("0.0") + " GB free."); return false; }
+            }
+            if (!drive.DriveFormat.Equals("NTFS", StringComparison.OrdinalIgnoreCase)) {
+                string m = drive.Name + " is " + drive.DriveFormat + ", not NTFS: the Steam Runtime's folder links (junctions) need NTFS, and large builds are slow on other formats.";
+                if (BuildFor == Target.SteamFrame) { Log("Stopped: " + m + " Pick a tools folder on an NTFS drive."); return false; }
+                Log("Warning: " + m);
+            }
+        } catch (Exception e) { Log("(couldn't check the drive: " + e.Message + ")"); }
+        return true;
+    }
+
+    // after a tool failed to unpack: what usually fixes it
+    void UnpackAdvice(DesktopTool t) {
+        Log("What to try: use a short plain folder for the tools (such as C:\\BlackXR, not inside OneDrive), delete " +
+            Path.Combine(Toolchain, t.Dir) + " and " + Path.Combine(Toolchain, t.Dir + ".download") + ", pause the antivirus while the build runs, then build again. " +
+            "Or install the tool yourself and choose it with \"My own tools...\".");
     }
 
     // one tool: downloaded beside the tools, checked, unpacked into its folder (the bar runs from..to)
@@ -593,6 +629,7 @@ public sealed class Pipeline {
         }
         try { File.Delete(archive); } catch { }
         if (ok && !t.Present(Toolchain)) { Log(t.Name + ": unpacked, but not where it should be."); ok = false; }
+        if (!ok) UnpackAdvice(t);
         Progress(to, ok ? t.Name + " ready" : "Unpacking " + t.Name + " failed");
         return ok;
     }
@@ -623,14 +660,70 @@ public sealed class Pipeline {
         return true;
     }
 
-    // a .tar.zst / .tar.xz by Windows' own tar (bsdtar, in Windows 10 and 11), its top folder taken off
+    // a .tar.zst / .tar.xz: by Windows' own tar when it can read it (newer Windows 10 and 11 can; older ones lack zstd),
+    // else (or when it fails) by zstd.exe, a small download, and the Builder's own tar reader: nothing of the system's
     bool UntarTo(string archive, string dest) {
-        string tmp = dest + "-untar";
-        if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-        Directory.CreateDirectory(tmp);
         string tar = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
-        if (Exec(tar, "-xf \"" + archive + "\" -C \"" + tmp + "\"", Root, null, null, false, null, true) != 0) { Log("tar couldn't unpack " + archive); return false; }
-        return PlaceUnpacked(tmp, dest, true);
+        string why = TarCannotZstd(tar);
+        if (why == null) {
+            string tmp = dest + "-untar";
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            Directory.CreateDirectory(tmp);
+            var sb = new StringBuilder();
+            if (Exec(tar, "-xf \"" + archive + "\" -C \"" + tmp + "\"", Root, null, null, false, sb, true) == 0) return PlaceUnpacked(tmp, dest, true);
+            Log("Windows' tar couldn't unpack " + archive + ": " + sb.ToString().Trim());
+            try { Directory.Delete(tmp, true); } catch { }
+        } else {
+            Log("Windows' tar can't be used for this archive (" + why + ").");
+        }
+        Log("Trying zstd.exe and the Builder's own unpacker instead...");
+        return UntarWithZstd(archive, dest);
+    }
+
+    // null when tar.exe is here and its libarchive has zstd; else what is missing
+    string TarCannotZstd(string tar) {
+        if (!File.Exists(tar)) return "no tar.exe in " + Path.GetDirectoryName(tar);
+        var sb = new StringBuilder();
+        try { Exec(tar, "--version", Root, null, null, false, sb, true); } catch (Exception e) { return "tar.exe doesn't run: " + e.Message; }
+        string v = sb.ToString().Trim();
+        Log("tar: " + v);
+        return v.IndexOf("zstd", StringComparison.OrdinalIgnoreCase) >= 0 ? null : "its libarchive has no zstd";
+    }
+
+    // zstd.exe (the official release, checked by its sha256) decompresses to the Builder's tar reader, no temp file
+    bool UntarWithZstd(string archive, string dest) {
+        string zdir = Path.Combine(Toolchain, "zstd");
+        string exe = Path.Combine(zdir, "zstd.exe");
+        if (!File.Exists(exe)) {
+            string zip = Path.Combine(Toolchain, "zstd.download");
+            Log("zstd: downloading " + kZstdUrl);
+            if (!Download(kZstdUrl, zip)) return false;
+            string sha = Sha256Of(zip);
+            if (!sha.Equals(kZstdSha, StringComparison.OrdinalIgnoreCase)) {
+                Log("zstd: the download's sha256 is " + sha + ", not " + kZstdSha + ": not used.");
+                try { File.Delete(zip); } catch { }
+                return false;
+            }
+            downloaded.Add(zdir);
+            UnzipTo(zip, zdir, true);
+            try { File.Delete(zip); } catch { }
+            if (!File.Exists(exe)) { Log("zstd: zstd.exe isn't in the download."); return false; }
+        }
+        // (--long=31: a window as large as the archive may have used)
+        var psi = new ProcessStartInfo(exe, "-d -c -q --long=31 \"" + archive + "\"") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = Root };
+        using (var p = Process.Start(psi)) {
+            var err = new StringBuilder();
+            p.ErrorDataReceived += (s, e) => { if (e.Data != null) err.AppendLine(e.Data); };
+            p.BeginErrorReadLine();
+            bool ok;
+            try { ok = UnpackTar(p.StandardOutput.BaseStream, dest, true, "LLVM"); }
+            catch (Exception e) { Log("The unpacker stopped: " + e.Message); ok = false; }
+            if (!ok) { try { p.Kill(); } catch { } }
+            p.WaitForExit();
+            if (ok && p.ExitCode != 0) { Log("zstd.exe failed (" + p.ExitCode + "): " + err.ToString().Trim()); ok = false; }
+            return ok;
+        }
     }
 
     // the Vulkan headers, and vulkan-1.lib for them: the loader's functions (the prototypes in vulkan_core.h and
@@ -662,6 +755,14 @@ public sealed class Pipeline {
     // needs none of them. Then include\ beside usr\: clang takes the GCC it finds through lib\ (a junction to usr\lib)
     // and looks for the C++ headers at lib\gcc\...\..\..\..\..\include
     bool UnpackSysroot(string archive, string dest) {
+        using (var f = File.OpenRead(archive))
+        using (var gz = new GZipStream(f, CompressionMode.Decompress))
+            return UnpackTar(gz, dest, false, "Sysroot");
+    }
+
+    // the same for any tar stream (LLVM's .tar.zst arrives here through zstd.exe when Windows' tar can't read it);
+    // strip: the archive's one top folder taken off
+    bool UnpackTar(Stream tar, string dest, bool strip, string what) {
         if (Directory.Exists(dest)) Directory.Delete(dest, true);
         Directory.CreateDirectory(dest);
         var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -675,11 +776,11 @@ public sealed class Pipeline {
             seen[name] = name;
             return true;
         }
-        using (var f = File.OpenRead(archive))
-        using (var gz = new GZipStream(f, CompressionMode.Decompress)) {
-            foreach (var e in TarEntries(gz)) {
-                string name = TarName(e.Name);
-                if (name.Length == 0) continue;
+        string Top(string n) { if (!strip) return n; int sl = n.IndexOf('/'); return sl < 0 ? "" : n.Substring(sl + 1); }
+        {
+            foreach (var e in TarEntries(tar)) {
+                string name = Top(TarName(e.Name));
+                if (name.Length == 0) { e.Skip(); continue; }
                 if (!Ok(name)) { skipped++; e.Skip(); continue; }
                 try {
                     if (e.Type == '5') { Directory.CreateDirectory(Win(name)); e.Skip(); }
@@ -687,7 +788,7 @@ public sealed class Pipeline {
                         Directory.CreateDirectory(Path.GetDirectoryName(Win(name)));
                         using (var o = File.Create(Win(name))) e.CopyTo(o);
                     } else if (e.Type == '2') { links.Add(Tuple.Create(name, e.Link, false)); e.Skip(); }
-                    else if (e.Type == '1') { links.Add(Tuple.Create(name, TarName(e.Link), true)); e.Skip(); }
+                    else if (e.Type == '1') { links.Add(Tuple.Create(name, Top(TarName(e.Link)), true)); e.Skip(); }
                     else e.Skip();
                 } catch (Exception) { failed++; e.Skip(); }
                 if (Cancel) return false;
@@ -719,8 +820,8 @@ public sealed class Pipeline {
             if (left.Count == pending.Count) break;
             pending = left;
         }
-        if (!Directory.Exists(Path.Combine(dest, "include"))) Junction(Path.Combine(dest, "usr", "include"), Path.Combine(dest, "include"));
-        Log("Sysroot: " + skipped + " names Windows can't hold left out, " + pending.Count + " links to nothing, " + failed + " not written.");
+        if (!strip && !Directory.Exists(Path.Combine(dest, "include"))) Junction(Path.Combine(dest, "usr", "include"), Path.Combine(dest, "include"));
+        Log(what + ": " + skipped + " names Windows can't hold left out, " + pending.Count + " links to nothing, " + failed + " not written.");
         return true;
     }
 
@@ -1029,7 +1130,8 @@ public sealed class Pipeline {
         if (!Download(url, zip)) return false;
         string tmp = dest + "-unzip";
         if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-        ZipFile.ExtractToDirectory(zip, tmp);
+        try { ZipFile.ExtractToDirectory(zip, tmp); }
+        catch (Exception e) { Log("Unpacking " + Path.GetFileName(dest) + " failed: " + e.Message + " (a shorter tools folder, not in OneDrive, usually fixes it)"); return false; }
         File.Delete(zip);
         if (Directory.Exists(dest)) Directory.Delete(dest, true);
         string[] top = Directory.GetDirectories(tmp);
