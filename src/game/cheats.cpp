@@ -92,6 +92,9 @@ X86_EXTERN_FUNC(__imp__sub_001E74B0);
 // (co-op: coop_npcs.cpp wraps 0x1E74B0 and calls this in the game's place)
 void CheatTakeDamage(X86Context& ctx, uint8_t* base) {
     const uint32_t victim = ctx.ecx, attacker = R32(ctx.esp + 0x18), esp = ctx.esp;
+    // no victim (a blast on a character already freed): the game reads [victim+0x268] at once and the null page
+    // is unmapped (PCVR crash 2026-12-12, 0x1E74C3), so skip the hit as its own ret 0x1C
+    if (!victim) return Return(ctx, 0, 7);
     Doomed doomed = Doom(victim, attacker);
     ragdoll::Hit(ctx);  // the hit's point, way and power: a flinch, or the ragdoll's push if it kills
     // the AK-47's hits 20% harder (user 2026-11-29): the game works the damage out inside, so the health it took
