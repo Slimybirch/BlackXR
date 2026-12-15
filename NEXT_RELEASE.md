@@ -1,4 +1,0 @@
-- PCVR / Steam Frame: **the Builder now checks your PC before downloading tools and no longer needs Windows' `tar` for LLVM**: if `tar` is missing or too old to read `.tar.zst` (the "tar couldn't unpack llvm.download" error), it fetches `zstd.exe` and unpacks it itself. It also warns about OneDrive or very long tools folders, and stops with the reason when disk space is short, Windows is 32-bit, or a Steam Frame build is on a non-NTFS drive.
-- Co-op: **the camera while you're down is static and yours to move**: it starts 30 ft over where you died (or over a partner you switch to) and never follows anyone; left stick moves it forward, back and sideways, right stick turns it.
-- Co-op: **a partner's gun sits lower in their hands** (it showed about 4 inches high, at helmet height).
-- **Distant gunfire you can hear**, and enemies hear shots from about 3 times as far.
