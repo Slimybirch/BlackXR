@@ -159,9 +159,17 @@ add_custom_command(OUTPUT ${VR_TOTEST}
                    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/TOTEST.md ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed.py
                    COMMENT "Embedding TOTEST.md")
 
+# the clips of distant gunfire (src/game/audible.cpp), assets_audio/distant_shots.bin made by tools/make_distant_shots.py
+set(DISTANT_SHOTS ${CMAKE_CURRENT_BINARY_DIR}/game/distant_shots.h)
+add_custom_command(OUTPUT ${DISTANT_SHOTS}
+                   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                           ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/distant_shots.bin ${DISTANT_SHOTS} kDistantShots
+                   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/distant_shots.bin ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                   COMMENT "Embedding the distant gunfire clips")
+
 # on-device: the same sources and settings as a static library, main_host, in place of libmain.so
 set(HOST_LIST ${RUNTIME_SOURCES} ${GAME_HOST_SOURCES} ${ANDROID_SOURCES} ${GEN_SOURCES} ${IMGUI_SOURCES}
-    ${CMAKE_CURRENT_BINARY_DIR}/image_sha1.cpp ${VR_STOCKS} ${VR_TOTEST})
+    ${CMAKE_CURRENT_BINARY_DIR}/image_sha1.cpp ${VR_STOCKS} ${VR_TOTEST} ${DISTANT_SHOTS})
 if(BLACKQUEST_ONDEVICE)
     set(HOST_TARGET main_host)
     add_library(${HOST_TARGET} STATIC ${HOST_LIST})

@@ -2,8 +2,10 @@
 // with a weapon of the same type whose owner is its own player: the bullet then runs the player's bullet code, which
 // never hits the player itself (only rays with flag 8 test it, 0x1CDECB) and leaves its ammo, recoil and HUD alone.
 // The partner's bullets live in a pool of our own, stepped beside the game's, so they never take the player's slots.
+#include <algorithm>
 #include <bit>
 #include <array>
+#include "game/audible.h"
 #include "game/coop.h"
 #include <chrono>
 #include <cmath>
@@ -358,6 +360,22 @@ void Hear(X86Context& ctx, const Event& e, int type) {
     g_count.heard++;
 }
 
+// how wide a shot's pellets spread: the largest angle between a pellet and the mean direction, degrees (a shotgun's
+// diagnostic, user 2026-12-14: the guest's own shotgun differs in co-op, normal in his single player)
+float SpreadDeg(const Event& e) {
+    float m[3] = {0, 0, 0};
+    for (int i = 0; i < e.count; i++)
+        for (int k = 0; k < 3; k++) m[k] += e.pellets[i].dir[k];
+    float l = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+    if (l < 1e-6f) return 0;
+    float worst = 1;
+    for (int i = 0; i < e.count; i++) {
+        const float* d = e.pellets[i].dir;
+        worst = std::min(worst, (d[0] * m[0] + d[1] * m[1] + d[2] * m[2]) / l);
+    }
+    return std::acos(std::clamp(worst, -1.0f, 1.0f)) * 57.2958f;
+}
+
 // the partner's pellets of one event, from its origin, into our pool. A straight player bullet draws no tracer of its
 // own; ours goes from the muzzle to the first wall the spawn found ahead (a character in between is hit later)
 void Fire(X86Context& ctx, const Event& e) {
@@ -380,6 +398,17 @@ void Fire(X86Context& ctx, const Event& e) {
     static constexpr hle::Map kSpawnMap =
         hle::Make({hle::ecx, hle::edx, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack});
     static constexpr hle::Map kTracerMap = hle::Make({hle::edx, hle::ebx, hle::stack, hle::stack});
+    int spawned_here = 0;
+    uint32_t dropped_before = g_count.dropped;
+    struct Told {
+        const Event& e; int type; int& spawned; uint32_t before;
+        ~Told() {
+            static int told = 0;
+            if (e.count > 1 && told++ < 40)
+                LOGR("coop: shot fired here: type %d, %d pellets sent, %d spawned, %u not (spread %.1f deg, range %.0f, speed %.0f)",
+                     type, int(e.count), spawned, g_count.dropped - before, double(SpreadDeg(e)), double(e.range), double(e.speed));
+        }
+    } told_at_end{e, type, spawned_here, dropped_before};
     for (int i = 0; i < e.count; i++) {
         uint32_t slot = 0;  // the first free bullet is the one the spawn takes
         for (int b = 0; b < kBulletCount && !slot; b++)
@@ -400,6 +429,7 @@ void Fire(X86Context& ctx, const Event& e) {
             g_count.dropped++;
             continue;
         }
+        spawned_here++;
         if (!g_count.fired++) LOGR("coop: first partner bullet fired, type %d", type);
         float reach = G<float>(slot + kBulletDistance);
         if (!std::isfinite(reach) || reach <= 0) continue;  // the muzzle on a wall: nothing to draw
@@ -535,6 +565,12 @@ X86_FUNC(sub_001DBD50) {
     g_open = false;
     if (!g_event.count) return;  // a rocket, a grenade: not bullets
     g_count.sent++;
+    {
+        static int told = 0;
+        if (g_event.count > 1 && told++ < 40)
+            LOGR("coop: shot sent: type %d, %d pellets (most taken %d), spread %.1f deg, range %.0f, speed %.0f", int(g_event.type),
+                 int(g_event.count), kMaxPellets, double(SpreadDeg(g_event)), double(g_event.range), double(g_event.speed));
+    }
     uint64_t now = NowMs();
     g_event.ms = uint32_t(now);
     for (int player = 0; player < coop::kMaxPlayers; player++) if (coop::Connected(player) || (g_echo && player == coop::CurrentPartner())) {
@@ -580,6 +616,7 @@ X86_FUNC(sub_001DB7B0) {
 // player's update and before the characters, physics and effects: the partner's bullets join here and step at once.
 X86_EXTERN_FUNC(__imp__sub_001E28C0);
 X86_FUNC(sub_001E28C0) {
+    audible::Frame();  // the enemies' wider hearing, the distant shots due (audible.cpp)
     uint32_t world = R32(kWorld);
     if (world) coop::world::Tick(ctx);  // the partner's world events, after the characters' update
     for (int player = 0; player < coop::kMaxPlayers; player++) {

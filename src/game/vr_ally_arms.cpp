@@ -363,14 +363,80 @@ static void FastMelee(X86Context& ctx) {
 }
 
 // the animation update (eax the controller; dt, defer; ret 8): whose pose 0x97410 is composing
+// where the partner's gun sits against its head and hands, logged every 2 s while a partner's body is drawn (user
+// 2026-12-14: a gun held at a normal place still shows above the head to the others; the cause isn't known, so the
+// numbers come first). Model space (+y up, +z forward, +x the left, the feet the origin), after the locators are
+// placed (0x16DA0): the head and right wrist bones, then each of the controller's eight attachments' place ([ctl+0x30+4i]
+// -> a matrix, its place row at +0x30; the gun is one of them: the one near the right wrist)
+void PartnerGunLog(uint32_t anim, uint32_t ch) {
+    static int64_t next = 0;
+    int64_t now = NowMs();
+    if (now < next) return;
+    next = now + 2000;
+    uint32_t pose = R32(anim + kAnimPose), bones = pose ? R32(pose + kPoseBones) : 0;
+    if (!bones) return;
+    V X = Norm(Row(ch + 0x70, 0)), Y = Norm(Row(ch + 0x70, 1)), Z = Norm(Row(ch + 0x70, 2));
+    auto model = [&](const V& w) { V d{w.x - G<float>(ch + 0xA0), w.y - G<float>(ch + 0xA4), w.z - G<float>(ch + 0xA8)};
+                                   return V{Dot(d, X), Dot(d, Y), Dot(d, Z)}; };
+    V head = Row(bones + kHead * 64, 3), wrist = Row(bones + kWristR * 64, 3);
+    LOGR("coop: gun height: head y %.2f, right wrist %.2f %.2f %.2f (%.2f over the head)", double(head.y), double(wrist.x), double(wrist.y),
+         double(wrist.z), double(wrist.y - head.y));
+    for (int i = 0; i < 8; i++) {
+        uint32_t a = R32(anim + 0x30 + 4 * i);
+        if (a < 0x10000 || a > 0x84000000u) continue;
+        V at{G<float>(a + 0x30), G<float>(a + 0x34), G<float>(a + 0x38)};
+        V m = model(at);
+        LOGR("coop: gun height: attachment %d: place as read %.2f %.2f %.2f, in model space %.2f %.2f %.2f (%.2f over the head, %.2f from the wrist)",
+             i, double(at.x), double(at.y), double(at.z), double(m.x), double(m.y), double(m.z), double(at.y - head.y),
+             double(Len(Sub(at, wrist))));
+    }
+}
+
+// the partner's gun lower in its hands (user 2026-12-14, a screenshot: the gun drew about 4 inches above the hands, at
+// helmet height, for both players, with the sender holding it up to the face as aiming down the sights). The arms are
+// posed to the real hands, but the gun's locator sits on the wrist by the animation's own hold, which that pose
+// doesn't match. After 0x16DA0 places the eight attachments ([ctl+0x30+4i] -> rows x y z place, model space; their
+// bone numbers at [[ctl+0x50]+0x38+4i]), the one on the right wrist is put kGunDrop lower (model +y up). dev_gundrop
+// in the app folder: metres to use instead of 0.10 (0 puts it back)
+float GunDrop() {
+    static const float drop = [] {
+        float v = 0.10f;
+        std::ifstream f(app::ExeDir() / "dev_gundrop");
+        if (f) f >> v;
+        return v;
+    }();
+    return drop;
+}
+
+X86_EXTERN_FUNC(__imp__sub_00016DA0);
+X86_FUNC(sub_00016DA0) {
+    uint32_t ctl = ctx.eax;
+    __imp__sub_00016DA0(ctx, base);
+    uint32_t ch = ctl ? R32(ctl) : 0;
+    if (!ch || R32(ch + kCharType) == 2 || coop::npcs::BodyOf(ch) < 0) return;
+    uint32_t list = R32(ctl + 0x50);
+    if (!list) return;
+    static int told = 0;
+    for (int i = 0; i < 8; i++) {
+        uint32_t a = R32(ctl + 0x30 + 4 * i);
+        int bone = int(R32(list + 0x38 + 4 * i));
+        if (a < 0x10000 || a > 0x84000000u) continue;
+        if (told < 8) told++, LOGR("coop: gun height: attachment %d is on bone %d", i, bone);
+        if (bone != kWristR) continue;
+        G<float>(a + 0x34) -= GunDrop();
+    }
+}
+
 X86_EXTERN_FUNC(__imp__sub_001801B0);
 X86_FUNC(sub_001801B0) {
     FastMelee(ctx);
     if (!Mode()) {  // whose bones 0x97410 makes: the partner's body's arms are posed there
         uint32_t was = g_anim;
+        uint32_t anim = ctx.eax;
         g_anim = ctx.eax;
         __imp__sub_001801B0(ctx, base);
         g_anim = was;
+        if (uint32_t ch = R32(anim); ch && R32(ch + kCharType) != 2 && coop::npcs::BodyOf(ch) >= 0) PartnerGunLog(anim, ch);
         return;
     }
     g_stat[0]++;

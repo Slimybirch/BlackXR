@@ -373,6 +373,8 @@ Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay
 - [x] Load a shell at the port under the receiver (auto: shell_in)
 - [x] No grenade thrown taking a shell; it sits between thumb and index finger (confirm)
 - [x] Take a shell at the chest with the off hand's trigger (a pinch) (auto: shell_taken)
+- [ ] Distant gunfire: an enemy shooting from 75 to 600 m away is heard as a faint far-off shot (one of the clips from your samples), a moment after the flash (the time sound takes), from the right side (confirm; log "audible: a shot N m away")
+- [ ] Enemies hear your shots from 3 times as far: one fired from 150-300 m (the old limit was 100 m) turns enemies on you (confirm; log "audible: noise class 2: enemies hear shots to 300 m"; dev_audible in the app folder changes it)
 
 ## Confirmed
 - [x] Uzi: take the fore-grip with the off hand: dropped, the Uzi is one-handed (user 2026-11-27)

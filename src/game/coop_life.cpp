@@ -45,6 +45,9 @@ std::atomic<bool> g_held{false};
 uint32_t g_down_unit = 0;     // the unit it died in
 uint32_t g_down_objectives = 0;
 uint64_t g_down_at = 0;
+float g_down_pos[3] = {};
+float g_cam_pos[3] = {}, g_cam_yaw = 0;  // the watching camera
+std::atomic<int> g_stick_lx{0}, g_stick_ly{0}, g_stick_rx{0};  // the pad thread's sticks while watching    // where it died (the character's place, +0xA0)
 
 constexpr uint64_t kWatchAfterMs = 2500;  // the fall first, in the death camera
 // third person (user 2026-12-04, was the partner's own view): the camera this far behind the watched partner's eye
@@ -165,13 +168,14 @@ void Watch(X86Context& ctx) {
     for (int i = 0; i < coop::kMaxPlayers; i++) living += Living(i) ? 1 : 0;
     g_living = living;
     int step = g_watch_step.exchange(0);
+    bool anchor = !g_watch_set;  // the camera placed again: the first frame, or the player asked for another partner
     if (step || !Living(g_watch)) {
         int to = NextLiving(g_watch, step < 0 ? -1 : 1);
         if (to != g_watch) {
             if (g_watch < 0) ClearFilter();  // the partner's view as it is, not the death's red
             g_watch = to;
-            g_watch_set = false;
             g_watch_shown = to;
+            if (step) anchor = true;
             std::lock_guard lock(g_watch_mutex);
             g_watch_name = to >= 0 ? coop::Nickname(to) : std::string();
             LOGR("coop: watching player %d (%s)", to, g_watch_name.c_str());
@@ -180,53 +184,43 @@ void Watch(X86Context& ctx) {
     if (g_watch < 0) return;
     // its health regrows while it lies dead, and low health blurs the screen and flashes it (0x149204): full
     G<float>(p + kCharHealth) = g_max_health > 0 ? g_max_health : 100.0f;
-    float view[4][3];
-    {
-        coop::PartnerScope scope(g_watch);
-        if (!coop::PartnerView(view)) return;
-    }
-    {
-        // third person: level, the way the partner faces (its view's forward along the ground), from behind and over
-        // its eye; a wall between brings the camera in to kWatchWallGap short of it
-        float f[3] = {view[2][0], 0, view[2][2]};
-        if (f[0] * f[0] + f[2] * f[2] < 1e-6f) f[0] = 0, f[2] = 1;
-        Normalize(f);
-        const float eye[3] = {view[3][0], view[3][1], view[3][2]};
-        // (from just behind its head, so the line doesn't start inside it)
-        const float from[3] = {eye[0] - f[0] * 0.3f, eye[1] + 0.1f, eye[2] - f[2] * 0.3f};
-        float cam[3] = {eye[0] - f[0] * g_watch_behind, eye[1] + kWatchAbove, eye[2] - f[2] * g_watch_behind}, hit[3];
-        if (LineHit(ctx, from, cam, hit)) {
-            float back[3] = {from[0] - hit[0], from[1] - hit[1], from[2] - hit[2]};
-            const float len = std::sqrt(back[0] * back[0] + back[1] * back[1] + back[2] * back[2]);
-            const float gap = std::min(kWatchWallGap, len);
-            for (int k = 0; k < 3; k++) cam[k] = len > 1e-4f ? hit[k] + back[k] / len * gap : from[k];
+    // static, moved only by the watching player's sticks (user 2026-12-14, was a camera following the partner, which
+    // made them sick): placed 30 ft (9.14 m) over the spot (where it died; a partner asked for, that partner),
+    // looking down at it at kCamPitch. Left stick: forward/back along the look, sideways; right stick x: turn
+    constexpr float kCamUp = 9.144f, kCamPitch = -55.0f * 3.14159265f / 180, kCamSpeed = 6.0f, kCamTurn = 1.6f;
+    static int64_t last = 0;
+    const int64_t now = NowMs();
+    const float dt = std::min(float(now - last) / 1000, 0.1f);
+    last = now;
+    if (anchor) {
+        float spot[3] = {g_down_pos[0], g_down_pos[1], g_down_pos[2]};
+        float fwd[3] = {G<float>(p + kPlayerView + 32), 0, G<float>(p + kPlayerView + 40)};
+        if (g_watch_set) {  // a partner asked for: over its feet, the way it faces
+            float view[4][3];
+            coop::PartnerScope scope(g_watch);
+            if (coop::PartnerView(view)) spot[0] = view[3][0], spot[1] = view[3][1] - 1.6f, spot[2] = view[3][2],
+                                         fwd[0] = view[2][0], fwd[2] = view[2][2];
         }
-        // rows: right = up x forward, up the world's, forward level
-        const float up[3] = {0, 1, 0};
-        view[0][0] = up[1] * f[2] - up[2] * f[1], view[0][1] = up[2] * f[0] - up[0] * f[2], view[0][2] = up[0] * f[1] - up[1] * f[0];
-        std::memcpy(view[1], up, 12);
-        std::memcpy(view[2], f, 12);
-        std::memcpy(view[3], cam, 12);
-    }
-    float dx = view[3][0] - g_watch_view[3][0], dy = view[3][1] - g_watch_view[3][1], dz = view[3][2] - g_watch_view[3][2];
-    if (!g_watch_set || dx * dx + dy * dy + dz * dz > 9.0f) {  // a new partner, or a jump of 3 m: there at once
-        std::memcpy(g_watch_view, view, sizeof view);
+        g_cam_yaw = (fwd[0] * fwd[0] + fwd[2] * fwd[2] > 1e-6f) ? std::atan2(fwd[0], fwd[2]) : 0.0f;
+        const float back = kCamUp / std::tan(-kCamPitch);
+        g_cam_pos[0] = spot[0] - std::sin(g_cam_yaw) * back, g_cam_pos[1] = spot[1] + kCamUp,
+        g_cam_pos[2] = spot[2] - std::cos(g_cam_yaw) * back;
         g_watch_set = true;
-    } else {
-        for (int r = 1; r < 4; r++)
-            for (int k = 0; k < 3; k++) g_watch_view[r][k] += (view[r][k] - g_watch_view[r][k]) * kWatchFollow;
     }
-    // forward and up kept square to each other, right = up x forward as the game's rows are
+    auto axis = [](int v) { float x = float(v) / 32767; return std::fabs(x) < 0.2f ? 0.0f : x; };
+    const float lx = axis(g_stick_lx), ly = axis(g_stick_ly), rx = axis(g_stick_rx);
+    g_cam_yaw += rx * kCamTurn * dt;
+    const float sy = std::sin(g_cam_yaw), cy = std::cos(g_cam_yaw), sp = std::sin(kCamPitch), cp = std::cos(kCamPitch);
     float* f = g_watch_view[2];
     float* u = g_watch_view[1];
     float* r = g_watch_view[0];
-    Normalize(f);
-    float d = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
-    for (int k = 0; k < 3; k++) u[k] -= f[k] * d;
-    Normalize(u);
+    f[0] = cp * sy, f[1] = sp, f[2] = cp * cy;
+    u[0] = -sp * sy, u[1] = cp, u[2] = -sp * cy;
     r[0] = u[1] * f[2] - u[2] * f[1];
     r[1] = u[2] * f[0] - u[0] * f[2];
     r[2] = u[0] * f[1] - u[1] * f[0];
+    for (int k = 0; k < 3; k++) g_cam_pos[k] += (f[k] * ly + r[k] * lx) * kCamSpeed * dt;
+    std::memcpy(g_watch_view[3], g_cam_pos, 12);
     for (int row = 0; row < 4; row++) std::memcpy(HostPtr(p + kPlayerView + row * 16), g_watch_view[row], 12);
 }
 
@@ -236,6 +230,12 @@ int Watching() { return g_watch_shown; }
 
 
 void WatchNext() { g_watch_step = 1; }
+
+bool PadCam(int lx, int ly, int rx) {
+    const bool on = g_held && g_watch_shown >= 0;
+    g_stick_lx = on ? lx : 0, g_stick_ly = on ? ly : 0, g_stick_rx = on ? rx : 0;
+    return on;
+}
 
 void WatchBehind(float metres) { g_watch_behind = metres; }
 
@@ -326,6 +326,7 @@ void Tick(X86Context& ctx) {
         g_down_unit = R32(world + kWorldUnit);
         g_down_objectives = ObjectivesDone();
         g_down_at = NowMs();
+        for (int k = 0; k < 3; k++) g_down_pos[k] = G<float>(p + 0xA0 + 4 * k);
         LOGR("coop: down in unit %u%s", g_down_unit, HoldDeath() ? ", waiting for the team's checkpoint" : "");
     }
     if (!down) {

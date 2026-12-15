@@ -36,6 +36,7 @@
 #include "app/app.h"
 #include "common/options.h"
 #include "core/log.h"
+#include "game/audible.h"
 #include "game/coop.h"
 #include "game/coop_life.h"
 #include "game/coop_npcs.h"
@@ -795,7 +796,7 @@ void Think(X86Context& ctx, Foe& f, uint64_t now) {
     const bool engaged = R32(ctl + 0x280) != 0xFFFFFFFFu;
     f.sees = engaged || (d < 60.0f && ClearLine(ctx, head, eye));
     const uint32_t wc = R32(p + 0x29C);
-    const bool heard = d < 35.0f && wc && R32(wc + 0xD8) == 1;
+    const bool heard = d < 35.0f * audible::HearScale() && wc && R32(wc + 0xD8) == 1;
     if (f.sees || heard) {
         std::memcpy(g_known, pl, 12);
         g_known_at = now;

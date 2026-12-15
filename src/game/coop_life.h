@@ -14,6 +14,7 @@ bool HoldDeath();  // down while a partner lives: no mission failed for it (game
 bool Held();       // the same, as last seen by the game thread: for other threads (the HUD)
 std::string HeldStatus();  // the HUD's line while held: the partner watched (any thread)
 int Watching();            // the partner whose view this copy shows while down, -1 none
+bool PadCam(int lx, int ly, int rx);  // the pad thread: the sticks move the camera while down; true: they're its
 void WatchNext();          // the next living partner's (any thread)
 void WatchBehind(float metres);  // the third person camera this far behind the watched eye (the test channel)
 void PadWatch(int port, uint16_t buttons);  // the pad thread: A pressed while down watches the next

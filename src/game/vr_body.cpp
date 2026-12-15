@@ -2,6 +2,7 @@
 // crouch also crouches the game's player (cover, hit box, speed) by holding its crouch button (left stick click),
 // and while that crouch is the headset's, the game's own lowering of the camera is given back so the view drops only
 // as far as the player did. The button still crouches the game's way.
+#include "game/coop_life.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -368,6 +369,7 @@ std::string PageName() {
 void VrPad(input::Pad& pad) {
     DevPad(pad);
     coop::control::Merge(pad);
+    if (coop::life::PadCam(pad.lx, pad.ly, pad.rx)) pad.lx = pad.ly = pad.rx = pad.ry = 0;  // down: the camera's
     // the settings panel beside the game's own menus (user: no button combo): the paused game's (its logic stopped,
     // the world still drawn), or a title menu page (on the theater screen; not a film, the boot's or loading)
     if (xr::Active()) {
