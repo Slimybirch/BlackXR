@@ -1,2 +1,0 @@
-- PCVR: **no more phone touch buttons on the PC screen** when the game can't start VR (they only show after a touch on a touchscreen).
-- PCVR: **starting VR is retried properly**: each retry gives SteamVR back the last try's connection first (it refused the second with LIMIT_REACHED, so one failed start meant no VR at all).
