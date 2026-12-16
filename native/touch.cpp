@@ -1180,7 +1180,14 @@ void Apply(int port, input::Pad& pad) {
     if (used) pad.connected = true;
 }
 
-bool Shown() { return !PadPlugged() || NowMs() - g_touch_ms < kShownMs; }
+bool Shown() {
+#ifdef __ANDROID__
+    return !PadPlugged() || NowMs() - g_touch_ms < kShownMs;
+#else
+    // (a pc: the phone's buttons only after a touch on its screen, never by default)
+    return g_touch_ms && NowMs() - g_touch_ms < kShownMs;
+#endif
+}
 
 namespace {
 

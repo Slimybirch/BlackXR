@@ -541,6 +541,8 @@ bool Init() {
     ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     ci.enabledExtensionCount = ext_count;
     ci.enabledExtensionNames = exts;
+    // (the renderer's start tried again: the last try's instance given back first, or steamvr says LIMIT_REACHED)
+    if (g_instance) Destroy();
     XrResult r = xrCreateInstance(&ci, &g_instance);
     if (XR_FAILED(r)) {
         LOGR("xr: no instance (%d), flat", int(r));
