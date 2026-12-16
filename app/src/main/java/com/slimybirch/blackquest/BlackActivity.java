@@ -102,6 +102,14 @@ public class BlackActivity extends SDLActivity {
         }
         for (View v : new View[] {mSurface, mLayout})
             if (v != null) v.setOnCapturedPointerListener(BlackActivity::onCapturedPointer);
+        // co-op's room codes (coop_online.cpp): epic's java side started before the game's add-on uses it. through
+        // reflection: an apk built without epic's package (no out/eos) runs on, DIRECT IP only
+        try {
+            System.loadLibrary("EOSSDK");
+            Class.forName("com.epicgames.mobile.eossdk.EOSSDK").getMethod("init", android.app.Activity.class).invoke(null, this);
+        } catch (Throwable t) {
+            android.util.Log.i("BLACK", "room codes: no epic online services in this apk (" + t + ")");
+        }
         File own = getExternalFilesDir(null);
         if (own != null) new File(own, "assets").mkdirs();
         // every launch unless turned off: a newer release is shown once nothing else is asked

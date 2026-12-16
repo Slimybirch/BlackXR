@@ -5,6 +5,10 @@ plugins {
 // SDL3 at the version the SDK's Windows build uses: its Java side goes into the APK, its C side into libSDL3.so
 def sdlDir = file("../third_party/SDL")
 def sdlTag = "release-3.4.16"
+// co-op's room codes: epic's aar and the add-on built for android (eos_plugin/build.ps1 stages them, git-ignored);
+// without them the apk builds as before and ROOM CODE says it isn't in this build
+def eosDir = file("../prebuilt/eos/android")
+def eosAar = new File(eosDir, "eossdk.aar")
 tasks.register("fetchSDL") {
     onlyIf { !new File(sdlDir, "CMakeLists.txt").exists() }
     doLast {
@@ -108,6 +112,10 @@ android {
         }
         main {
             java.srcDirs += new File(sdlDir, "android-project/app/src/main/java")
+            if (eosAar.exists()) {
+                jniLibs.srcDirs += new File(eosDir, "jniLibs")
+                res.srcDirs += new File(eosDir, "res")  // (eos_login_protocol_scheme, from the client id)
+            }
             if (ondevice) {
                 // the build screen and service, and a manifest that starts there
                 java.srcDirs += "../ondevice/game/java"
@@ -135,6 +143,8 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+        // (epic's aar needs java's newer library on older androids)
+        if (eosAar.exists()) coreLibraryDesugaringEnabled true
     }
 
     // blackquest: the openxr loader's aar hands its headers and libopenxr_loader.so to cmake as a prefab package
@@ -147,4 +157,14 @@ android {
 dependencies {
     // khronos' standard loader (apache-2.0); on horizon os it finds meta's runtime through the runtime broker
     implementation "org.khronos.openxr:openxr_loader_for_android:1.1.63"
+    // epic online services (room codes): its java side and libEOSSDK.so
+    if (eosAar.exists()) {
+        implementation files(eosAar)
+        // (what epic's aar is built against, per its android setup)
+        implementation "androidx.appcompat:appcompat:1.5.1"
+        implementation "androidx.constraintlayout:constraintlayout:2.1.4"
+        implementation "androidx.security:security-crypto:1.0.0"
+        implementation "androidx.browser:browser:1.4.0"
+        coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.5"
+    }
 }

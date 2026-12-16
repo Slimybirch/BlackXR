@@ -18,6 +18,14 @@ extra = {
     'tools/bin/LICENSE-zydis.txt': os.path.join(tools, '_deps', 'zydis-src', 'LICENSE'),
     'tools/bin/LICENSE-tomlplusplus.txt': os.path.join(tools, '_deps', 'tomlplusplus-src', 'LICENSE'),
 }
+# co-op's room codes: the add-on built with epic's sdk and ids (eos_plugin/build.ps1; git-ignored, so named here)
+for t in ('win64', 'linux-arm64'):
+    d = os.path.join(root, 'prebuilt', 'eos', t)
+    if os.path.isdir(d):
+        for f in os.listdir(d):
+            extra['prebuilt/eos/%s/%s' % (t, f)] = os.path.join(d, f)
+    else:
+        print('warning: no prebuilt/eos/%s: the zip has no room codes for it (eos_plugin/build.ps1)' % t)
 dirty = subprocess.run(['git', 'status', '--porcelain'], cwd=root, capture_output=True, text=True).stdout.strip()
 if dirty:
     print('warning: uncommitted changes go in too (a release is packed from a clean commit)')

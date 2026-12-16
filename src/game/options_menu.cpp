@@ -163,6 +163,7 @@ struct Page {
     Bar bar{};           // the page's own bar, read once it rests, where the host has none
     bool bar_seen = false;
     std::string back;  // the credits: the title menu that opened them, their back
+    const Row* list = nullptr;  // the rows Fill took (CO-OP's CONNECTION swaps its page's for another)
 };
 Page g_page;     // game thread
 int g_next = 0;  // the mode of the page being loaded
@@ -282,6 +283,7 @@ void Fill(Page& p) {
     if (p.host->entries == 1) p.rows.push_back(&kPageRow);
     size_t count = 0;
     const Row* list = p.extra ? app::rows::Controller(&count) : app::rows::Page(PageOf(p.mode), &count);
+    p.list = list;
     for (size_t i = 0; i < count; i++) p.rows.push_back(&list[i]);
     if (!p.extra && app::rows::Restorable(PageOf(p.mode))) p.rows.push_back(nullptr);
     p.slots = std::min(p.made ? p.made : p.slots, p.rows.size());
@@ -615,6 +617,13 @@ void ApplyRowInput(size_t slot, uint32_t id, bool locked) {
         app::rows::SetConfirm(id == kInputConfirm);
         if (!locked) app::rows::Value(*row, id == kInputLeft ? -1 : 1);
         app::rows::SetConfirm(false);
+        // (a row that swaps its page's rows, CO-OP's CONNECTION: the same count, taken in place, the scroll kept)
+        size_t count = 0;
+        if (!p.extra && app::rows::Page(PageOf(p.mode), &count) != p.list) {
+            const size_t top = p.top;
+            Fill(p);
+            p.top = top;
+        }
     } else if (id == kInputConfirm && row) {
         p.capture = 1;
         p.bind = p.top + slot;

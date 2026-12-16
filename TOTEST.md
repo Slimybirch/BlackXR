@@ -395,3 +395,6 @@ Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay
 - [ ] room: the menus on the folder have no background film behind them, and the menus still work (confirm)
 - [ ] room: the lamp casts shadows (table, props, chair on the floor), and smoke rises from the cigarette (confirm)
 - [ ] PCVR update in the headset: with a newer release out, the panel's "Update now" rebuilds, shows progress on the TV, then restarts into the new version (confirm)
+- [ ] co-op CONNECTION at the top of the CO-OP page: DIRECT IP and ROOM CODE switch the rows and the window beside the menu (confirm)
+- [ ] room codes: HOST makes a room and shows its code (XXXX-XXXX), COPY works; a partner on another device types or pastes it under JOIN CODE, JOIN ROOM connects and the mission plays (log: "coop online: room ... open", "joined room") (confirm)
+- [ ] room codes across Quest, PCVR and Steam Frame (one host, a partner on another platform) (confirm)

@@ -47,6 +47,7 @@ struct Options {
     uint32_t vr_arms = 0;    // vr: the arms drawn: 0 full, 1 short (half the forearm), 2 the hands alone (user 2026-12-04)
     uint32_t coop = 0;
     uint32_t coop_port = 45410;
+    bool coop_room_codes = false;  // the CO-OP page's CONNECTION: false DIRECT IP, true ROOM CODE (epic, coop_online.cpp)
     std::string coop_nickname = "Player";
     std::string coop_host;  // the last host joined (ip:port), the JOIN row's
     uint32_t coop_max_players = 4;  // the host's cap, 2 to 8

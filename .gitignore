@@ -77,3 +77,8 @@ builder/bin/
 /build-steamframe-configure.log
 /Tools/
 /release-stage/
+
+# epic online services ids for room codes (the developer portal), never committed
+/coop-online.toml
+# the room codes add-on, built with epic's sdk and the product's ids (eos_plugin/build.ps1): release zips and apks only
+/prebuilt/

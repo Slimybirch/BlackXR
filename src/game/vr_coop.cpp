@@ -51,6 +51,21 @@ std::atomic<bool> g_asking{false};
 std::string g_address;           // the JOIN row's ip:port
 int g_pad = 0;                   // 0 none, 1 the address's number pad, 2 the name's letter pad
 std::string g_name_edit;
+std::string g_code;              // ROOM CODE's join code, eight of the add-on's letters (coop_online.cpp)
+
+// a room code typed or pasted: the add-on's letters (no I, O, 0 or 1), upper case, at most eight
+std::string CodeOf(const std::string& text) {
+    static const std::string kAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    std::string out;
+    for (char c : text) {
+        c = char(std::toupper(uint8_t(c)));
+        if (kAlphabet.find(c) != std::string::npos && out.size() < 8) out += c;
+    }
+    return out;
+}
+// shown in two halves, easier read out and typed
+std::string ShowCode(const std::string& code) { return code.size() > 4 ? code.substr(0, 4) + "-" + code.substr(4) : code; }
+bool RoomCodes() { return Opt().coop_room_codes; }
 
 // the internet address as the world sees it: a plain HTTP GET of api.ipify.org on a thread
 void AskPublicAddress() {
@@ -215,13 +230,15 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             if (step && !g_pad) g_pad = 1;  // (nothing being edited: the address)
             if (step && !confirm) key = (key + kKeyCount + step) % kKeyCount;
             if (step && confirm) {
-                std::string& field = g_pad == 2 ? g_name_edit : g_address;
+                std::string& field = g_pad == 2 ? g_name_edit : RoomCodes() ? g_code : g_address;
                 const std::string k = kKeys[key];
                 if (k == "DONE") {
                     if (g_pad == 2) coop::RequestNickname(g_name_edit);
                     g_pad = 0;
                 } else if (k == "DELETE") {
                     if (!field.empty()) field.pop_back();
+                } else if (g_pad != 2 && RoomCodes()) {
+                    g_code = CodeOf(g_code + k);
                 } else if (field.size() < (g_pad == 2 ? size_t(coop::kNicknameCharacters) : size_t(40))) {
                     field += g_pad == 2 ? k : std::string(1, char(std::tolower(uint8_t(k[0]))));
                 }
@@ -231,7 +248,9 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
         case 3:  // HOST: start, stop, or leave a game joined
             if (step && hosting) coop::RequestStop();
             else if (step && joined) coop::RequestStop();
-            else if (step) {
+            else if (step && RoomCodes()) {
+                coop::RequestOnline(coop::Role::Host);
+            } else if (step) {
                 {
                     std::lock_guard lock(g_lock);
                     g_public.clear();
@@ -241,7 +260,13 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             }
             put(hosting ? "STOP HOSTING" : joined ? "LEAVE" : "START HOSTING");
             break;
-        case 4: {  // YOUR ADDRESS: A copies it
+        case 4: {  // YOUR ADDRESS: A copies it (ROOM CODE: the room's code)
+            if (RoomCodes()) {
+                const std::string code = hosting && s.online ? ShowCode(s.room_code) : "";
+                if (step && !code.empty()) SDL_SetClipboardText(code.c_str()), copied_ms = now_ms();
+                put(!hosting ? "-" : code.empty() ? "MAKING THE ROOM..." : now_ms() - copied_ms < 1500 ? "COPIED" : code);
+                break;
+            }
             std::string pub;
             {
                 std::lock_guard lock(g_lock);
@@ -253,11 +278,14 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             put(!hosting ? "-" : share.empty() ? "FINDING..." : now_ms() - copied_ms < 1500 ? "COPIED" : share);
             break;
         }
-        case 5:  // JOIN ADDRESS (typed on the panel's keyboard beside the menu)
-            put(g_address.empty() ? "-" : g_address);
+        case 5:  // JOIN ADDRESS (typed on the panel's keyboard beside the menu; ROOM CODE: the code)
+            if (RoomCodes()) put(g_code.empty() ? "-" : ShowCode(g_code));
+            else put(g_address.empty() ? "-" : g_address);
             break;
         case 6:  // PASTE ADDRESS
-            if (step) {
+            if (step && RoomCodes()) {
+                if (char* clip = SDL_GetClipboardText()) g_code = CodeOf(clip), SDL_free(clip);
+            } else if (step) {
                 if (char* clip = SDL_GetClipboardText()) {
                     g_address.clear();
                     for (const char* c = clip; *c && g_address.size() < 40; c++)
@@ -267,7 +295,13 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             }
             put("PRESS A");
             break;
-        case 7: {  // CONNECT
+        case 7: {  // CONNECT (ROOM CODE: JOIN ROOM)
+            if (RoomCodes()) {
+                const bool ok = g_code.size() == 8;
+                if (step && ok && !s.running && !s.pending) g_pad = 0, coop::RequestOnline(coop::Role::Join, g_code);
+                put(!ok ? "TYPE OR PASTE A CODE" : s.running || s.pending ? "-" : "PRESS A");
+                break;
+            }
             std::string host;
             uint16_t port = 0;
             const bool ok = SplitAddress(g_address, host, port);
@@ -356,6 +390,15 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             }
             if (step && confirm) g_ask = 2;
             put(std::string(kDifficultyName[g_difficulty]) + " - PRESS A");
+            break;
+        case 19:  // CONNECTION: DIRECT IP or ROOM CODE (user 2026-12-16), changed while not in a game
+            if (step && !s.running && !s.pending) {
+                std::lock_guard<std::recursive_mutex> ui(app::UiLock());
+                Opt().coop_room_codes = !Opt().coop_room_codes;
+                app::Save();
+                g_pad = 0;
+            }
+            put(!RoomCodes() ? "DIRECT IP" : s.online_available ? "ROOM CODE" : "ROOM CODE (NOT IN THIS BUILD)");
             break;
         default:
             break;
@@ -459,7 +502,9 @@ void VrCoopBelowPanel(float em) {
     const int64_t now = int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now().time_since_epoch()).count());
     const ImVec4 gold(1.0f, 0.85f, 0.3f, 1.0f), dim(0.65f, 0.7f, 0.72f, 1.0f);
-    ImGui::TextColored(ImVec4(0.6f, 0.9f, 1.0f, 1.0f), "CO-OP   %s", s.error.empty() ? s.status.c_str() : s.error.c_str());
+    const bool codes = RoomCodes();
+    ImGui::TextColored(ImVec4(0.6f, 0.9f, 1.0f, 1.0f), "CO-OP  (%s)   %s", codes ? "ROOM CODE" : "DIRECT IP",
+                       s.error.empty() ? s.status.c_str() : s.error.c_str());
     ImGui::Separator();
     if (!ImGui::BeginTable("##coopcols", 2, ImGuiTableFlags_BordersInnerV)) return;
     ImGui::TableSetupColumn("##l", ImGuiTableColumnFlags_WidthStretch, 1.15f);
@@ -473,9 +518,21 @@ void VrCoopBelowPanel(float em) {
             std::lock_guard lock(g_lock);
             pub = g_public;
         }
-        if (hosting && pub.empty() && !g_asking) AskPublicAddress();
+        if (codes) {
+            // ROOM CODE: the room the host made, its code to send (no address, no router)
+            const std::string code = hosting && s.online ? ShowCode(s.room_code) : "";
+            ImGui::TextUnformatted("YOUR ROOM CODE");
+            if (!s.online_available) ImGui::TextColored(gold, "(room codes aren't in this build: use DIRECT IP)");
+            else ImGui::TextColored(gold, "%s", !hosting ? "(start hosting to get one)" : code.empty() ? "(making the room...)" : code.c_str());
+            ImGui::BeginDisabled(code.empty());
+            if (ImGui::Button(now - copied_ms < 1500 ? "COPIED##code" : "COPY##code", ImVec2(w * 0.48f, em * 2)))
+                SDL_SetClipboardText(code.c_str()), copied_ms = now;
+            ImGui::EndDisabled();
+        }
+        if (hosting && !codes && pub.empty() && !g_asking) AskPublicAddress();
         const std::string lan = LocalAddress(), port = std::to_string(hosting ? s.port : Opt().coop_port);
         const std::string share = hosting && !pub.empty() ? pub + ":" + port : "";
+        if (!codes) {
         ImGui::TextUnformatted("YOUR ADDRESS");
         ImGui::TextColored(gold, "%s", !hosting ? "(start hosting to get it)" : share.empty() ? "(finding it...)" : share.c_str());
         ImGui::BeginDisabled(share.empty());
@@ -486,19 +543,42 @@ void VrCoopBelowPanel(float em) {
         if (ImGui::Button("COPY WI-FI ADDRESS##lan", ImVec2(w * 0.5f, em * 2)) && !lan.empty())
             SDL_SetClipboardText((lan + ":" + port).c_str()), copied_ms = now;
         ImGui::TextColored(dim, "same Wi-Fi: %s:%s", lan.empty() ? "-" : lan.c_str(), port.c_str());
+        }
         ImGui::Separator();
         // the name and the join address, each changed on its own (user 2026-12-10): CHANGE opens the keyboard on a
         // copy of it, SAVE writes it (the name to the options and the game's menu's YOUR NAME row), CANCEL leaves it
         const float bw = (w - 8) / 3;
         auto open = [&](int which) {
             editing = which;
-            edit = which == 1 ? (s.nickname == "Player" ? std::string() : s.nickname) : g_address;
+            edit = which == 1 ? (s.nickname == "Player" ? std::string() : s.nickname) : codes ? g_code : g_address;
         };
         ImGui::TextUnformatted("YOUR NAME");
         ImGui::TextColored(gold, "%s", editing == 1 ? (edit + "_").c_str() : s.nickname.c_str());
         if (ImGui::Button(editing == 1 ? "CANCEL##nm" : "CHANGE NAME##nm", ImVec2(bw, em * 2)))
             editing == 1 ? (void)(editing = 0) : open(1);
         ImGui::Separator();
+        if (codes) {
+            // ROOM CODE: the host's code, typed or pasted, then JOIN ROOM
+            ImGui::TextUnformatted("JOIN CODE");
+            ImGui::TextColored(gold, "%s", editing == 2 ? (ShowCode(edit) + "_").c_str() : g_code.empty() ? "-" : ShowCode(g_code).c_str());
+            if (ImGui::Button(editing == 2 ? "CANCEL##cd" : "CHANGE CODE##cd", ImVec2(bw, em * 2)))
+                editing == 2 ? (void)(editing = 0) : open(2);
+            ImGui::SameLine(0, 4);
+            if (ImGui::Button("PASTE##cd", ImVec2(bw, em * 2))) {
+                if (char* clip = SDL_GetClipboardText()) {
+                    (editing == 2 ? edit : g_code) = CodeOf(clip);
+                    SDL_free(clip);
+                }
+            }
+            ImGui::SameLine(0, 4);
+            ImGui::BeginDisabled(g_code.size() != 8 || in_game || editing || !s.online_available);
+            if (ImGui::Button("JOIN ROOM##cd", ImVec2(bw, em * 2))) {
+                g_pad = 0;
+                LOGR("coop: JOIN ROOM %s (the panel)", g_code.c_str());
+                coop::RequestOnline(coop::Role::Join, g_code);
+            }
+            ImGui::EndDisabled();
+        } else {
         ImGui::TextUnformatted("JOIN ADDRESS");
         ImGui::TextColored(gold, "%s", editing == 2 ? (edit + "_").c_str() : g_address.empty() ? "-" : g_address.c_str());
         if (ImGui::Button(editing == 2 ? "CANCEL##ad" : "CHANGE ADDRESS##ad", ImVec2(bw, em * 2)))
@@ -530,10 +610,11 @@ void VrCoopBelowPanel(float em) {
             coop::RequestStart(coop::Role::Join, host, jport);
         }
         ImGui::EndDisabled();
+        }
         if (editing) {
             ImGui::Separator();
             const bool naming = editing == 1;
-            const size_t most = naming ? size_t(coop::kNicknameCharacters) : size_t(40);
+            const size_t most = naming ? size_t(coop::kNicknameCharacters) : codes ? size_t(8) : size_t(40);
             static const char* const kRows[] = {"1234567890", "qwertyuiop", "asdfghjkl:", "zxcvbnm.-"};
             const float key = std::min(w / 10.4f, em * 2.6f);
             for (int r = 0; r < 4; r++) {
@@ -541,8 +622,10 @@ void VrCoopBelowPanel(float em) {
                     char label[16];
                     std::snprintf(label, sizeof label, "%c##ck%d", char(std::toupper(uint8_t(*k))), r * 16 + int(k - kRows[r]));
                     if (k != kRows[r]) ImGui::SameLine(0, 2);
-                    if (ImGui::Button(label, ImVec2(key, em * 2)) && edit.size() < most)
-                        edit += naming ? char(std::toupper(uint8_t(*k))) : *k;
+                    if (ImGui::Button(label, ImVec2(key, em * 2)) && edit.size() < most) {
+                        if (codes && !naming) edit = CodeOf(edit + *k);  // (the code's letters alone)
+                        else edit += naming ? char(std::toupper(uint8_t(*k))) : *k;
+                    }
                 }
             }
             if (ImGui::Button("DELETE##ck", ImVec2(bw, em * 2)) && !edit.empty()) edit.pop_back();
@@ -550,10 +633,12 @@ void VrCoopBelowPanel(float em) {
             if (ImGui::Button("CLEAR##ck", ImVec2(bw, em * 2))) edit.clear();
             ImGui::SameLine(0, 4);
             ImGui::BeginDisabled(naming && edit.empty());
-            if (ImGui::Button(naming ? "SAVE NAME##ck" : "SAVE ADDRESS##ck", ImVec2(bw, em * 2))) {
+            if (ImGui::Button(naming ? "SAVE NAME##ck" : codes ? "SAVE CODE##ck" : "SAVE ADDRESS##ck", ImVec2(bw, em * 2))) {
                 if (naming) {
                     coop::RequestNickname(edit);
                     LOGR("coop: name changed to %s (the panel)", edit.c_str());
+                } else if (codes) {
+                    g_code = CodeOf(edit);
                 } else {
                     g_address = edit;
                     std::lock_guard<std::recursive_mutex> ui(app::UiLock());
@@ -581,12 +666,20 @@ void VrCoopBelowPanel(float em) {
         ImGui::Separator();
         ImGui::TextUnformatted("HOW TO CONNECT");
         ImGui::PushTextWrapPos(0);
+        if (codes) {
+            ImGui::TextColored(dim, "1. One player hosts: HOST in the menu to the left. A room code shows: COPY it and send it to the others.");
+            ImGui::TextColored(dim, "2. The others type or PASTE it under JOIN CODE and press JOIN ROOM.");
+            ImGui::TextColored(dim, "3. Works over any internet connection: no router setup, no addresses.");
+            ImGui::TextColored(dim, "4. Everyone needs a build from the same disc. Quest, PCVR and Steam Frame can play together.");
+            ImGui::TextColored(dim, "5. The host picks the mission and starts it; everyone follows.");
+        } else {
         ImGui::TextColored(dim, "1. One player hosts: HOST in the menu to the left, then COPY and send the address to the others.");
         ImGui::TextColored(dim, "2. The others type or PASTE it under JOIN ADDRESS and press CONNECT.");
         ImGui::TextColored(dim, "3. Same Wi-Fi: use the Wi-Fi address, or GAMES ON THIS WI-FI in the menu to the left.");
         ImGui::TextColored(dim, "4. Over the internet the host forwards UDP port %u on the router to the host's headset.",
                            unsigned(Opt().coop_port));
         ImGui::TextColored(dim, "5. The host picks the mission and starts it; everyone follows.");
+        }
         ImGui::PopTextWrapPos();
     }
     ImGui::EndTable();

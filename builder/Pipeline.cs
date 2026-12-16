@@ -1006,6 +1006,14 @@ public sealed class Pipeline {
         return true;
     }
 
+    // co-op's room codes: the add-on and epic's library (the release zip's prebuilt\eos, built by the maintainer with
+    // epic's sdk) beside the game, which loads them at run time; without them ROOM CODE says it isn't in this build
+    void CopyRoomCodes(string target) {
+        string dir = Path.Combine(Root, "prebuilt", "eos", target);
+        if (!Directory.Exists(dir)) { Log("Room codes: not in this build (no prebuilt\\eos\\" + target + "); DIRECT IP works."); return; }
+        foreach (string f in Directory.EnumerateFiles(dir)) File.Copy(f, Path.Combine(DistDir, Path.GetFileName(f)), true);
+    }
+
     static void FreshDir(string d) {
         // (the game updating itself from the headset has this folder as its working one: emptied, not removed)
         try {
@@ -1041,6 +1049,7 @@ public sealed class Pipeline {
         // the release zip's loader is a dll (a source-built one is linked in)
         string oxr = Path.Combine(DesktopTools, "openxr", "x64", "bin", "openxr_loader.dll");
         if (File.Exists(oxr)) File.Copy(oxr, Path.Combine(DistDir, "openxr_loader.dll"), true);
+        CopyRoomCodes("win64");
         if (UseMingw) {
             // llvm-mingw's c++ runtime (libc++, libunwind, winpthreads) beside the exe
             string rt = Path.Combine(Mingw, "x86_64-w64-mingw32", "bin");
@@ -1075,6 +1084,7 @@ public sealed class Pipeline {
         File.Copy(bin, Path.Combine(DistDir, "BlackXR"));
         // sdl built here, by its soname (libSDL3.so.0) as well as its full name
         foreach (string so in Directory.EnumerateFiles(build, "libSDL3.so*")) File.Copy(so, Path.Combine(DistDir, Path.GetFileName(so)), true);
+        CopyRoomCodes("linux-arm64");
         string full = Directory.EnumerateFiles(build, "libSDL3.so.0.*").FirstOrDefault();
         if (full != null) File.Copy(full, Path.Combine(DistDir, "libSDL3.so.0"), true);
         // the openxr loader from the sysroot (glibc, libstdc++, zlib and the vulkan loader are the Steam Runtime's own)

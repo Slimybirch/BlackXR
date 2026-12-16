@@ -4432,3 +4432,24 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   files back. `FreshDir` empties a folder it can't remove (the game's working folder). The panel's "Update now"
   (menu.cpp) and its progress go on the TV (`room::PanelQuad`). Steam Frame standalone can't rebuild on the headset
   (the game is cross-built on the PC): its notice still says to rebuild there.
+
+## 2026-12-16: co-op room codes (epic online services), beside DIRECT IP
+- The CO-OP page's top row CONNECTION (`Opt().coop_room_codes`, black.toml `coop_room_codes`): DIRECT IP or ROOM CODE.
+  menu.cpp has two row lists of one length (`kCoopRows`, `kCoopCodeRows`, row id `kCoopConnection` = CoopRow 19);
+  options_menu.cpp refills the page when the list changes. ROOM CODE: HOST makes a room, ROOM CODE shows and copies it,
+  JOIN CODE / PASTE CODE / JOIN ROOM; the window beside the menu (VrCoopBelowPanel) switches with it.
+- The transport is the co-op mod's EOS code (MIT), moved into an add-on with a C interface (`src/game/coop_eos_abi.h`):
+  `eos_plugin/` builds `blackxr_eos.dll` / `libblackxr_eos.so` with the EOS SDK 1.20.1.3 (`S:\tools\eos`) and the ids
+  compiled in from `coop-online.toml` (git-ignored). `coop_online.cpp` loads it at run time (beside the exe; android
+  from the apk's libs); without it ROOM CODE says it isn't in the build. Epic's headers and ids are never in the source.
+- `powershell -File eos_plugin\build.ps1` builds win64, linux-arm64 (steam frame) and android-arm64 and stages
+  `prebuilt\eos\` (git-ignored): package.py puts win64/linux-arm64 in the release zip, the Builder copies them into
+  dist (`CopyRoomCodes`), app/build.gradle adds the aar, the android add-on and a generated `eos_login_protocol_scheme`
+  string (android.useAndroidX now true; desugaring and epic's androidx dependencies on). BlackActivity calls
+  `EOSSDK.init` by reflection.
+- Epic's platform must be created on the thread that ticks it (the main loop): made at start-up (the `--coop-online`
+  switch from `dev_coop_args`) it crashed in its first tick (0xC0000005). coop::Init now posts a RequestOnline.
+- Tested 2026-12-16: PCVR on the Meta XR Simulator hosted (sign-in, room 9V5KUGDK open), the Quest joined it by the
+  code (`dev_coop_args`: `--coop-online <code>`): "joined room", "coop: joined EOS:...", the host saw player 1 join.
+  Quest add-on and EOSSDK.init work. Not tested: a mission played over it, the menu pages on screen, Steam Frame.
+

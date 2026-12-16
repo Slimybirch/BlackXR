@@ -284,7 +284,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
-             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps };
+             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps, kCoopConnection };
 
 using rows::Kind;
 using rows::Row;
@@ -400,6 +400,7 @@ constexpr Row kVrGraphicsRows[] = {
 // selectable): vr_coop.cpp CoopRow gives each row's value and acts on it
 constexpr Row kCoopRows[] = {
     {Kind::Value, kCoopStatus, "STATUS"},
+    {Kind::Value, kCoopConnection, "CONNECTION"},
     {Kind::Value, kCoopHost, "HOST"},
     {Kind::Value, kCoopShare, "YOUR ADDRESS"},
     {Kind::Value, kCoopMission, "MISSION"},
@@ -414,6 +415,26 @@ constexpr Row kCoopRows[] = {
     {Kind::Value, kCoopName, "YOUR NAME"},
     {Kind::Value, kCoopPort, "PORT"},
 };
+// the same rows with ROOM CODE as the CONNECTION (user 2026-12-16: both kept, picked at the top): the code in place
+// of the addresses; the same length, so the page swaps them in place
+constexpr Row kCoopCodeRows[] = {
+    {Kind::Value, kCoopStatus, "STATUS"},
+    {Kind::Value, kCoopConnection, "CONNECTION"},
+    {Kind::Value, kCoopHost, "HOST"},
+    {Kind::Value, kCoopShare, "ROOM CODE"},
+    {Kind::Value, kCoopMission, "MISSION"},
+    {Kind::Value, kCoopMode, "MODE"},
+    {Kind::Value, kCoopStart, "START MISSION"},
+    {Kind::Heading, -1, "JOIN"},
+    {Kind::Value, kCoopAddress, "JOIN CODE"},
+    {Kind::Value, kCoopPaste, "PASTE CODE"},
+    {Kind::Value, kCoopConnect, "JOIN ROOM"},
+    {Kind::Value, kCoopFind, "GAMES ON THIS WI-FI"},
+    {Kind::Heading, -1, "YOU"},
+    {Kind::Value, kCoopName, "YOUR NAME"},
+    {Kind::Value, kCoopPort, "PORT"},
+};
+static_assert(std::size(kCoopRows) == std::size(kCoopCodeRows));
 // after a map is picked where ONSLAUGHT runs (user 2026-12-09: STANDARD MISSION or ONSLAUGHT), before its difficulty
 constexpr Row kModeRows[] = {
     {Kind::Value, kModeStandard, "STANDARD MISSION"},
@@ -937,7 +958,7 @@ bool g_row_confirm = false;  // rows::SetConfirm
 // steps the value first when step is not zero
 std::string RowText(int id, int step, Settings& s = Get()) {
     char text[64] = "";
-    if (id >= kCoopStatus && id <= kOnsBlackOps) {
+    if (id >= kCoopStatus && id <= kCoopConnection) {
         ::game::CoopRow(id - kCoopStatus, step, std::exchange(g_row_confirm, false), text);
         return text;
     }
@@ -1487,7 +1508,7 @@ const rows::Row* rows::Page(int page, size_t* count) {
     }
     if (page == kCoopPage) {
         *count = std::size(kCoopRows);
-        return kCoopRows;
+        return ::game::Opt().coop_room_codes ? kCoopCodeRows : kCoopRows;
     }
     if (page == kModePage) {
         *count = std::size(kModeRows);

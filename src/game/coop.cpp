@@ -1419,6 +1419,9 @@ void Init() {
     // --coop-world 5: no level flow; 4: no partner's body; 3: no host enemies; 2: deaths and triggers; 1: deaths
     // only; 0: no world sync
     if (net::Arg("--coop-world", v) && !v.empty()) g_world_stage = std::atoi(v.c_str());
+    // (online: started on the main loop's thread, as the menu's HOST does: epic's platform is ticked there, and one
+    // made on this start-up thread crashed in its first tick)
+    if (g_cfg.online && g_cfg.role != Role::Off) RequestOnline(g_cfg.role, g_cfg.host), g_cfg.role = Role::Off;
     StartSession();
     PublishSession();
 }
