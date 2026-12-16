@@ -85,7 +85,7 @@ struct Material { float4 colour; float4 params; float4 rect; };  // params: roug
 [[vk::binding(0, 1)]] Texture2D Tex;
 [[vk::binding(1, 1)]] SamplerState Smp;
 struct PC { float4 r0, r1, r2, r3; float4 m0, m1, m2; uint mat; uint pad; };
-[[vk::push_constant]] PC pc;
+[[vk::push_constant]] ConstantBuffer<PC> pc;  // (a plain "PC pc" lands in $Global, a uniform at binding 4)
 
 struct VO {
     float4 pos : SV_Position;
@@ -120,6 +120,9 @@ float3 Spot(float3 p, float3 n, float3 v, float rough, float4 lpos, float4 ldir,
 
 // the lamp's shadow: its map seen straight down from the bulb (90 degrees), 3x3 taps
 float LampShadow(float3 p, float ndl) {
+#ifdef NO_SHADOW
+    return 1.0;
+#else
     float3 d = p - F.lamp_pos.xyz;
     float depth = -d.y;
     if (depth < 0.1) return 1.0;
@@ -131,6 +134,7 @@ float LampShadow(float3 p, float ndl) {
         for (int x = -1; x <= 1; x++)
             lit += depth <= Shadow.Load(int3(clamp(c + int2(x, y), 0, 1023), 0)) + bias ? 1.0 : 0.0;
     return lit / 9.0;
+#endif
 }
 
 float3 Aces(float3 x) {
@@ -146,6 +150,7 @@ float4 ps(VO i, bool front : SV_IsFrontFace) : SV_Target {
         base.rgb *= pow(t.rgb, 2.2);
         base.a *= t.a;
     }
+#ifndef NO_STILLS
     if ((flags & 8u) && m.params.w >= 0.0) {
         // a print's or a dossier's picture: a still from the game's films once one's been taken for its slot
         uint s = uint(m.params.w);
@@ -155,6 +160,7 @@ float4 ps(VO i, bool front : SV_IsFrontFace) : SV_Target {
             base.rgb = m.colour.rgb * pow(Stills.SampleLevel(Smp, c, 0).rgb, 2.2) * 0.9;
         }
     }
+#endif
     float3 c;
     if (flags & 32u) {
         c = F.ember.rgb;                      // the cigarette's ember
@@ -216,6 +222,8 @@ struct VulkanBackend::RoomGpu {
     // the films' stills (4x4 slots, kept on disk), the lamp's shadow map, the smoke's square
     Image stills, shadow, shadow_depth;
     VkPipeline shadow_pipe = VK_NULL_HANDLE;
+    int variant = 0;   // RoomPipelines: the shader's variant the driver took (1 no shadow, 2 no stills, 3 neither)
+    std::string src;
     Buffer readback, sq;
     uint32_t mask = 0, next = 0;
     uint64_t save_at = 0;
@@ -432,10 +440,30 @@ bool VulkanBackend::RoomLoad() {
 bool VulkanBackend::RoomPipelines(VkFormat color) {
     RoomGpu& r = *room_;
     if (r.opaque && r.pipe_fmt == color) return true;
+    // (a driver that refuses the full shader: tried again without the lamp's shadow, then without the stills;
+    // the room drawn plainer rather than not at all, and the log says which it took)
+    static const char* const kVariants[] = {"", "#define NO_SHADOW\n", "#define NO_STILLS\n",
+                                            "#define NO_SHADOW\n#define NO_STILLS\n"};
+    for (int v = r.variant; v < 4; v++) {
+        r.src = std::string(kVariants[v]) + kRoomShader;
+        r.variant = v;
+        if (RoomPipeline(color)) {
+            if (v) LOGR("room: drawn with its shader's variant %d (%s)", v, v == 1 ? "no shadow" : v == 2 ? "no stills" : "neither");
+            r.pipe_fmt = color;
+            return true;
+        }
+        for (VkPipeline* p : {&r.opaque, &r.blend, &r.shadow_pipe})
+            if (*p) vkDestroyPipeline(dev_, *p, nullptr), *p = VK_NULL_HANDLE;
+    }
+    return false;
+}
+
+bool VulkanBackend::RoomPipeline(VkFormat color) {
+    RoomGpu& r = *room_;
     uint64_t hv = 0, hp = 0;
-    VkShaderModule vs = Module(kRoomShader, "vs", vkshader::Stage::Vertex, hv);
-    VkShaderModule fs = Module(kRoomShader, "ps", vkshader::Stage::Pixel, hp);
-    if (!vs || !fs) return false;
+    VkShaderModule vs = Module(r.src, "vs", vkshader::Stage::Vertex, hv);
+    VkShaderModule fs = Module(r.src, "ps", vkshader::Stage::Pixel, hp);
+    if (!vs || !fs) return LOGR("room: its shaders (vs %d, ps %d) didn't compile", vs != 0, fs != 0), false;
     VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT, st[0].module = vs, st[0].pName = "vs";
@@ -471,28 +499,30 @@ bool VulkanBackend::RoomPipelines(VkFormat color) {
     pi.stageCount = 2, pi.pStages = st, pi.pVertexInputState = &vi, pi.pInputAssemblyState = &ia, pi.pViewportState = &vp;
     pi.pRasterizationState = &rs, pi.pMultisampleState = &ms, pi.pDepthStencilState = &ds, pi.pColorBlendState = &cb;
     pi.pDynamicState = &dy, pi.layout = r.layout;
-    if (vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.opaque) != VK_SUCCESS) return false;
+    if (VkResult e = vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.opaque); e != VK_SUCCESS)
+        return LOGR("room: the opaque pipeline failed (%d, colour %d, depth %d, dynamic %d)", int(e), int(color), int(depth_fmt_), int(dynamic_)), false;
     // the see-through: glass, the papers' worn edges: blended over, no depth written
     ba.blendEnable = VK_TRUE;
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA, ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = ba.alphaBlendOp = VK_BLEND_OP_ADD;
     ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ds.depthWriteEnable = VK_FALSE;
-    if (vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.blend) != VK_SUCCESS) return false;
+    if (VkResult e = vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.blend); e != VK_SUCCESS)
+        return LOGR("room: the blend pipeline failed (%d)", int(e)), false;
     // the lamp's shadow map: the opaque's vertices, its depth out as a float
     if (!r.shadow_pipe) {
         uint64_t hd = 0;
-        VkShaderModule ds_fs = Module(kRoomShader, "psd", vkshader::Stage::Pixel, hd);
-        if (!ds_fs) return false;
+        VkShaderModule ds_fs = Module(r.src, "psd", vkshader::Stage::Pixel, hd);
+        if (!ds_fs) return LOGR("room: its shadow shader didn't compile"), false;
         st[1].module = ds_fs, st[1].pName = "psd";
         ba.blendEnable = VK_FALSE;
         ds.depthWriteEnable = VK_TRUE;
         const VkFormat sf = VK_FORMAT_R32_SFLOAT;
         ri.pColorAttachmentFormats = &sf;
         if (!dynamic_) pi.renderPass = Pass(sf, depth_fmt_);
-        if (vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.shadow_pipe) != VK_SUCCESS) return false;
+        if (VkResult e = vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.shadow_pipe); e != VK_SUCCESS)
+            return LOGR("room: the shadow pipeline failed (%d)", int(e)), false;
     }
-    r.pipe_fmt = color;
     return true;
 }
 

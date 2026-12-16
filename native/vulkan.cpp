@@ -1734,6 +1734,7 @@ private:
     RoomGpu* room_ = nullptr;
     bool RoomLoad();
     bool RoomPipelines(VkFormat color);
+    bool RoomPipeline(VkFormat color);
     bool DrawRoom(uint32_t index, int eye);
     void RoomCapture(Target* t);
     void RenderUi();

@@ -10,6 +10,8 @@
 #include <cstring>
 #include <filesystem>
 #include <atomic>
+#include <cctype>
+#include <SDL3/SDL.h>
 
 #include "app/app.h"
 #include "core/log.h"
@@ -211,9 +213,19 @@ Mat4 Mul(const Mat4& a, const Mat4& b) {
     return r;
 }
 
+// only in a test build for now (it fails on the Quest and on PCVR): the ragdoll apk (its package folder) or a
+// desktop exe in a folder named ragdoll; the released builds keep the plain theater screen
 bool Enabled() {
+    static const bool test = [] {
+        std::string p = app::ExeDir().string();
+        if (const char* b = SDL_GetBasePath()) p += b;
+        std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        const bool on = p.find("ragdoll") != std::string::npos;
+        LOGR("room: %s", on ? "on (the test build)" : "off (the test build alone has it)");
+        return on;
+    }();
     static const bool off = std::filesystem::exists(app::ExeDir() / "dev_noroom");
-    return !off && xr::Stereo();
+    return test && !off && xr::Stereo();
 }
 
 void Leave() {
