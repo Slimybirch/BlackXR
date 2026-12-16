@@ -1,8 +1,0 @@
-- PCVR / Steam Frame: **the Builder's "SDL3 is missing from third_party/SDL" and "build.ninja not found" errors are fixed**: the build now fetches SDL3 itself (git, or its source zip when git can't run), and a configure that stopped partway is started over.
-- All: **the menus, films and loading screens sit in an interrogation room**: a lamp that casts shadows, a turning ceiling fan, the cigarette's smoke, a TV cart that plays the films (the logos start close and back away to the TV), and the menus on a folder you lift by pointing at it (trigger or A keeps it up, its arrow puts it down). Stills from the story films fill the photos and the dossier as you watch them. The menu music plays only while the folder is up.
-- PCVR: **update from inside the headset**: when a new release is out, VR SETTINGS shows **Update now**; it rebuilds with the Builder, shows the progress on the room's TV, then restarts into the new version (the Builder must have built once on this PC).
-- All: **melee by your hand alone**: a fast swing hits an enemy within that hand's reach, no canned swing.
-- All: **3D audio**: sounds stay put as you turn your head, above, below and behind sound different, far gunfire is duller.
-- Quest: **smoother frames**: the CPU and GPU are held at sustained high.
-- Reaching down for a weapon on the ground no longer takes a grenade; the hip still gives one.
-- Co-op: **a health bar under each partner's name tag**; **the partner's body is Naszran Town's squad mate** on every level; **rockets and launcher grenades come only from the launcher**, the same on both copies.
