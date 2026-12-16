@@ -2,6 +2,7 @@
 // translated shaders are HLSL, which glslang turns into SPIR-V (vk_shader.cpp).
 #include <deque>
 #include <condition_variable>
+#include <cstring>
 #include <zlib.h>
 
 #include "room.h"
