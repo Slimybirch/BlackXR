@@ -115,6 +115,7 @@ struct Tag {
     float distance;
     char name[kNicknameBytes];
     bool down, paused;
+    int health;  // blackquest: percent, -1 unknown (a build that doesn't send it)
 };
 int Tags(Tag* out, int max);
 bool ProbeMarker(Marker& m);   // the probe's self test: a point ahead of the eye, on the crosshair when all is right

@@ -3,6 +3,18 @@
 #include <deque>
 #include <condition_variable>
 #include <zlib.h>
+
+#include "room.h"
+#include "game/room_assets.h"
+
+// the room's embedded files by name, for room.cpp's sounds (the arrays live in this file alone)
+namespace room {
+bool Asset(const char* name, const unsigned char*& data, size_t& size) {
+    for (const auto& f : room_assets::kFiles)
+        if (!std::strcmp(f.name, name)) return data = f.data, size = f.size, true;
+    return false;
+}
+}  // namespace room
 #include <vulkan/vulkan.h>
 
 #include <SDL3/SDL.h>
@@ -1716,6 +1728,13 @@ private:
     // present
     bool AcquireImage(uint32_t& index);
     void DrawFrame(Target* t, uint32_t index);
+    // the interrogation room in the eyes while the game is in its menus, films or loading (room_draw.inc)
+    struct RoomGpu;
+    RoomGpu* room_ = nullptr;
+    bool RoomLoad();
+    bool RoomPipelines(VkFormat color);
+    bool DrawRoom(uint32_t index, int eye);
+    void RoomCapture(Target* t);
     void RenderUi();
     void UploadGammaRamp();
     void UploadSkin();
@@ -5349,10 +5368,25 @@ void VulkanBackend::Present(const Surface& front) {
         if (theater) scene_proj_ok_[0] = scene_proj_ok_[1] = false;
         bool got[2] = {};
         uint32_t idx[2] = {};
+        bool room_eyes = false;
         if (theater) {
             got[0] = got[1] = begun && xr::AcquireScreen(xr::kTheater, idx[0]);
             if (got[0]) DrawFrame(eyes[0], idx[0]);
+            // the room around it (room.h): both eyes, the game's frame then on the folder or the TV (xr.cpp)
+            if (got[0] && room::Enabled()) {
+                static auto last = std::chrono::steady_clock::now();
+                auto now_t = std::chrono::steady_clock::now();
+                room::Update(std::chrono::duration<float>(now_t - last).count());
+                last = now_t;
+                uint32_t ei[2] = {};
+                room_eyes = xr::AcquireScreen(0, ei[0]);
+                if (room_eyes && !xr::AcquireScreen(1, ei[1])) xr::ReleaseScreen(0), room_eyes = false;
+                // (a room that failed to load or draw: its eyes released undrawn and not shown, the plain screen)
+                if (room_eyes && !(DrawRoom(ei[0], 0) && DrawRoom(ei[1], 1))) xr::ReleaseScreen(0), xr::ReleaseScreen(1), room_eyes = false;
+                if (room_eyes) RoomCapture(eyes[0]);  // a still for the papers, now and then
+            }
         } else {
+            room::Leave();
             // (the eyes in turns: this frame's eye alone, the other keeps its last picture)
             const bool alt = alt_frame_;
             for (int e = 0; e < 2; e++) {
@@ -5399,6 +5433,8 @@ void VulkanBackend::Present(const Surface& front) {
         if (panel) xr::ReleaseScreen(xr::kPanel);
         for (int e = 0; e < 2 && !theater; e++)
             if (got[e]) xr::ReleaseScreen(e);
+        if (room_eyes) xr::ReleaseScreen(0), xr::ReleaseScreen(1);
+        xr::SetRoomEyes(room_eyes);
         xr::EndFrame(alt_frame_ && !theater ? (got[0] || got[1]) : got[0] && got[1], theater, panel, card && want_card,
                      card && want_tip, card && want_score);
         // the next frame's eye, in turns
@@ -5515,6 +5551,8 @@ std::unique_ptr<Backend> CreateBackend() {
 void WaitGpuFrame(uint64_t n) {
     if (g_vulkan) g_vulkan->WaitGpuFrame(n);
 }
+
+#include "room_draw.inc"
 
 }  // namespace gpu
 

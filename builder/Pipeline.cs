@@ -980,7 +980,12 @@ public sealed class Pipeline {
         string build = Path.Combine(Root, dir);
         string generated = Path.Combine(Root, "generated", "game").Replace('\\', '/');
         string xbe = Path.Combine(Root, "assets", "default.xbe").Replace('\\', '/');
-        if (!File.Exists(Path.Combine(build, "CMakeCache.txt"))) {
+        // (a configure that failed leaves a cache but no build.ninja: "ninja: build.ninja not found". start it over)
+        if (File.Exists(Path.Combine(build, "CMakeCache.txt")) && !File.Exists(Path.Combine(build, "build.ninja"))) {
+            Log("The last configure of " + what + " didn't finish: starting it over.");
+            File.Delete(Path.Combine(build, "CMakeCache.txt"));
+        }
+        if (!File.Exists(Path.Combine(build, "build.ninja"))) {
             Progress(40, "Configuring " + what);
             if (Exec(Cmake, "-S . -B " + dir + " -G Ninja -DCMAKE_BUILD_TYPE=Release " + configure +
                             " \"-DXBE_GENERATED=" + generated + "\" \"-DXBE_IMAGE=" + xbe + "\"", Root, env, null) != 0) {
@@ -1002,7 +1007,13 @@ public sealed class Pipeline {
     }
 
     static void FreshDir(string d) {
-        if (Directory.Exists(d)) Directory.Delete(d, true);
+        // (the game updating itself from the headset has this folder as its working one: emptied, not removed)
+        try {
+            if (Directory.Exists(d)) Directory.Delete(d, true);
+        } catch (IOException) {
+            foreach (string f in Directory.EnumerateFiles(d)) File.Delete(f);
+            foreach (string s in Directory.EnumerateDirectories(d)) Directory.Delete(s, true);
+        }
         Directory.CreateDirectory(d);
     }
 

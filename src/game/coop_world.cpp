@@ -1556,6 +1556,75 @@ void PartnerTriggers(X86Context& ctx, uint32_t mgr) {
 
 }  // namespace coop::world
 
+namespace game {
+int VrTakeMelee();                                        // vr_body.cpp
+bool VrHandWorld(int hand, float* pos, float* vel);       // vr_gun.cpp
+void TestEvent(const std::string& name);                // vr_totest.cpp
+}
+namespace weapons { bool DiscFile(const std::string& path, std::vector<uint8_t>& out); }  // weapons.cpp
+namespace sound { void CueAdpcm(const uint8_t* p, uint32_t len, uint32_t rate, float gain); }  // mixer.cpp
+
+namespace coop::world {
+
+// a melee by the hand alone (user 2026-12-15: the hand's own swing, the damage where it hits, none of the game's
+// swing): the living enemy (team not 0, the player's) whose body (its feet +0xA0 up to 1.8 m) is nearest the swinging
+// hand within kReach takes the game's melee hit 0x1DFA90 (as a B press's), along the hand's way; the frame of play's
+// bullet step (0x1E28C0) calls this
+// the game's own melee sound, "meleeGun" in the character foley bank Sound\Banks\Anim.awd (its entries as a gun's
+// .db: 0x0043CDC0, +4 the rate, +12 the adpcm bytes, +0x40 their place in the file, +0x60 the name), read once
+void MeleeSound() {
+    static std::vector<uint8_t> awd;
+    static uint32_t at = 0, len = 0, rate = 0;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        if (weapons::DiscFile("Sound\\Banks\\Anim.awd", awd))
+            for (size_t o = 0; o + 0x70 <= awd.size(); o += 4) {
+                uint32_t magic;
+                std::memcpy(&magic, &awd[o], 4);
+                if (magic != 0x0043CDC0 || std::strncmp(reinterpret_cast<const char*>(&awd[o + 0x60]), "meleeGun", 9)) continue;
+                std::memcpy(&rate, &awd[o + 4], 4);
+                std::memcpy(&len, &awd[o + 12], 4);
+                std::memcpy(&at, &awd[o + 0x40], 4);
+                len -= len % 36;
+                if (uint64_t(at) + len > awd.size()) len = 0;
+                break;
+            }
+        LOGR("vr melee: the game's meleeGun sound %s (%u bytes at %u Hz)", len ? "found" : "not found", len, rate);
+    }
+    if (len) sound::CueAdpcm(awd.data() + at, len, rate, 0.9f);
+}
+
+void HandMelee(X86Context& ctx) {
+    int h = game::VrTakeMelee() - 1;
+    if (h < 0 || !R32(kWorld)) return;
+    float at[3], vel[3];
+    if (!game::VrHandWorld(h, at, vel)) return;
+    constexpr float kReach = 0.7f;
+    uint32_t best = 0;
+    float best_d = kReach * kReach;
+    for (const Npc& n : g_npcs) {
+        if (!n.alive || !n.ch || R32(n.ch + kCharState) != 0 || R32(n.ch + kCharTeam) == 0 || coop::npcs::IsBody(n.ch)) continue;
+        const float* f = &G<float>(n.ch + kCharPos);
+        const float y = std::clamp(at[1], f[1], f[1] + 1.8f);
+        const float d[3] = {at[0] - f[0], at[1] - y, at[2] - f[2]};
+        const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (dd < best_d) best_d = dd, best = n.ch;
+    }
+    LOGR("vr melee: %s hand, %s", h ? "left" : "right", best ? "a hit" : "nothing in reach");
+    if (!best) return;
+    float l = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+    float dir[4] = {l > 1e-3f ? vel[0] / l : 0, l > 1e-3f ? vel[1] / l : 0, l > 1e-3f ? vel[2] / l : 1, 0};
+    if (!g_dir) g_dir = mem::AllocSystem(16, 16);
+    std::memcpy(HostPtr(g_dir), dir, 16);
+    static constexpr hle::Map kMeleeMap = hle::Make({hle::ecx, hle::stack, hle::stack, hle::stack, hle::stack});
+    hle::Call(ctx, kMeleeHit, kMeleeMap, {best, 0, g_dir, 0, Player()});
+    MeleeSound();
+    game::TestEvent("vr_hand_melee");
+}
+
+}  // namespace coop::world
+
 using namespace coop::world;
 
 // A script's objective action, thiscall; one actor argument, ret 4.
@@ -1722,10 +1791,33 @@ namespace game { bool VrLauncherAim(uint32_t& matrix, uint32_t& vel); }  // vr_g
 // vr_gun.cpp: the launched grenade out of the barrel in the hand
 namespace game { bool VrGrenadeAim(X86Context& ctx, uint32_t& matrix, uint32_t& vel); }
 
+// (user 2026-12-15: a partner's rocket also came out of the partner's body here, its launcher aimed by the body's
+// arms at the ground, and killed the player) a partner's body is an ally AI and its own weapon logic can launch: its
+// projectiles (ally side, not a replay of the partner's, starting at a body) are dropped; the partner's real ones come
+// as events (FireProjectile). The skipped call returns 0, its arguments popped as its ret does
+bool BodysOwn(uint32_t side, uint32_t matrix) {
+    if (g_applying || g_rocket_replay || side != kAllySide || !matrix) return false;
+    const float at[3] = {G<float>(matrix + 0x30), G<float>(matrix + 0x34), G<float>(matrix + 0x38)};
+    if (!coop::npcs::NearBody(at, 1.5f)) return false;
+    static int told = 0;
+    if (told++ < 20) LOGR("coop: a partner's body's own projectile dropped at %.1f %.1f %.1f", double(at[0]), double(at[1]), double(at[2]));
+    return true;
+}
+// an enemy's rocket or launcher grenade (side 0): the host's are sent (as its hand grenades are), and on a copy whose
+// enemies are the host's puppets their own are dropped, the host's arriving as events
+bool EnemySent(uint32_t side) { return side == 0 && g_stage >= 4 && coop::npcs::HostsEnemies() && SendsProjectiles(); }
+bool PuppetsOwn(uint32_t side) { return side == 0 && !g_applying && !g_rocket_replay && g_net && g_stage >= 4 && coop::npcs::Puppets(); }
+void SkipCall(X86Context& ctx, uint32_t args) {
+    ctx.eax = 0;
+    ctx.esp += 4 + args;
+}
+
 // A grenade made, edi the maker; &matrix, &velocity, side (ret 0xC): the player's (side 3) go to the partner
 X86_EXTERN_FUNC(__imp__sub_001DCE60);
 X86_FUNC(sub_001DCE60) {
     PROBE("grenade made: side %u from %08X", R32(ctx.esp + 0xC), R32(ctx.esp));
+    if (BodysOwn(R32(ctx.esp + 0xC), R32(ctx.esp + 4)) || PuppetsOwn(R32(ctx.esp + 0xC))) return SkipCall(ctx, 0xC);
+    if (EnemySent(R32(ctx.esp + 0xC))) SendProjectile(0, 0, R32(ctx.esp + 4), R32(ctx.esp + 8), 0, 0);
     if (R32(ctx.esp + 0xC) == kPlayerSide && !g_applying && xr::Active()) {
         // from the barrel in the hand (sent to a co-op partner as fired)
         uint32_t m = R32(ctx.esp + 4), v = R32(ctx.esp + 8);
@@ -1742,6 +1834,7 @@ X86_FUNC(sub_001DCE60) {
 X86_EXTERN_FUNC(__imp__sub_001DD000);
 X86_FUNC(sub_001DD000) {
     uint32_t side = R32(ctx.esp + 0xC);
+    if (BodysOwn(side, R32(ctx.esp + 4))) return SkipCall(ctx, 0x10);
     bool mine = side == kPlayerSide && SendsProjectiles();
     // an enemy's (side 0) on the host: its puppet on the joining copy throws none of its own
     bool enemy = side == 0 && g_stage >= 4 && coop::npcs::HostsEnemies() && SendsProjectiles();
@@ -1753,6 +1846,8 @@ X86_FUNC(sub_001DD000) {
 X86_EXTERN_FUNC(__imp__sub_001E35F0);
 X86_FUNC(sub_001E35F0) {
     PROBE("rocket made: side %u from %08X", ctx.edi, R32(ctx.esp));
+    if (BodysOwn(ctx.edi, R32(ctx.esp + 4)) || PuppetsOwn(ctx.edi)) return SkipCall(ctx, 0x10);
+    if (EnemySent(ctx.edi)) SendProjectile(1, 0, R32(ctx.esp + 4), R32(ctx.esp + 8), R32(ctx.esp + 0xC), R32(ctx.esp + 0x10));
     if (ctx.edi == kPlayerSide && !g_rocket_replay && xr::Active()) {
         // from the tube in the hand (sent to a co-op partner as fired)
         uint32_t matrix = R32(ctx.esp + 4), vel = R32(ctx.esp + 8);

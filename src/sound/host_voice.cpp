@@ -1,5 +1,6 @@
 // host voices (host_voice.h): a voice made in the mixer's table without a DirectSound buffer behind it, its samples
 // in guest memory as the mixer reads every voice's, freed once it has played out
+#include <atomic>
 #include "sound/host_voice.h"
 
 #include "sound/sound.h"
@@ -47,6 +48,7 @@ bool PlayHost(const int16_t* pcm, uint32_t frames, uint32_t rate, const float po
     v.data = v.owned = data;
     v.bytes = v.play_len = v.loop_len = bytes;
     v.is3d = true;
+    v.host = true;
     v.p[0] = pos[0], v.p[1] = pos[1], v.p[2] = pos[2];
     v.min_dist = min_dist, v.max_dist = max_dist;
     // the crosstalk bins: a mono 3D voice's two ears feed the left and right pairs (mixer.cpp RowOf)
@@ -56,6 +58,34 @@ bool PlayHost(const int16_t* pcm, uint32_t frames, uint32_t rate, const float po
     v.playing = true;
     g_host.push_back(obj);
     return true;
+}
+
+uint32_t StartLoop(const int16_t* pcm, uint32_t frames, uint32_t rate, float volume) {
+    const float ahead[3] = {0, 0, 1};
+    if (!PlayHost(pcm, frames, rate, ahead, 1.0f, 1e9f, volume, 1.0f)) return 0;
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    const uint32_t obj = g_host.back();
+    Voice* v = Find(obj);
+    if (!v) return 0;
+    v->looping = true;
+    v->loop_start = 0;
+    v->mode = 1;  // head relative: its place in the listener's own axes
+    return obj;
+}
+
+void SetLoop(uint32_t loop, const float rel[3], float volume) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = loop ? Find(loop) : nullptr) v->p[0] = rel[0], v->p[1] = rel[1], v->p[2] = rel[2], v->volume = volume;
+}
+
+// the game's own voices' gain (1 as they are): the room's menus heard only with the folder up (native/room.cpp)
+std::atomic<float> g_game_gain{1.0f};
+void SetGameGain(float gain) { g_game_gain.store(gain, std::memory_order_relaxed); }
+
+void StopLoop(uint32_t loop) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = loop ? Find(loop) : nullptr) v->playing = false;
+    Reap();
 }
 
 bool Listener(float out[3]) {

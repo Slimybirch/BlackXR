@@ -190,6 +190,7 @@ bool VrGrenadeZone(const xr::Hand& h, const float* head) {
 bool VrCrouchedLast() { return g_crouched_last.load(std::memory_order_relaxed); }
 
 bool VrOffHandBusy();  // vr_reload.cpp: the off hand at a reload
+float VrStandTop();    // vr_body.cpp: the standing head height
 bool VrMagInHand();
 bool VrLeftOnGun();    // vr_gun.cpp
 
@@ -209,8 +210,16 @@ bool VrGrenadeGrip(bool grip, bool grip_was, const xr::Hand* right, const xr::Ha
     float dl[3] = {};
     if (left && left->ok)
         for (int i = 0; i < 3; i++) dl[i] = left->pos[i] - head[i];
-    const bool right_take = press && right && right->ok && AtWaist(d, yaw, crouched);
-    const bool left_take = !right_take && lpress && AtLeftHip(dl, yaw, crouched) && !VrOffHandBusy() &&
+    // (user 2026-12-15: a grenade was taken when reaching down for a weapon on the ground: stooping brings the head
+    // down too, which put the hand near the floor in the waist zone) no grenade from a hand this near the floor: more
+    // than kFloorGuard under the standing head height, about 0.45 m over the floor; the hip stays over it even crouched
+    constexpr float kFloorGuard = 1.25f;
+    const float top = VrStandTop();
+    const bool low = right && right->ok && top > -1e8f && right->pos[1] < top - kFloorGuard;
+    if (press && low && AtWaist(d, yaw, crouched)) LOGR("vr grenade: no take, the hand %.2f m under the standing head (reaching down)", double(top - right->pos[1]));
+    const bool right_take = press && right && right->ok && !low && AtWaist(d, yaw, crouched);
+    const bool left_low = left && left->ok && top > -1e8f && left->pos[1] < top - kFloorGuard;
+    const bool left_take = !right_take && lpress && !left_low && AtLeftHip(dl, yaw, crouched) && !VrOffHandBusy() &&
                            !VrMagInHand() && !VrLeftOnGun();
     if (hold == kHoldGun && (right_take || left_take)) {
         uint32_t me = R32(kWorld) ? R32(kWorld) + kWorldPlayer : 0;  // the player

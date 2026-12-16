@@ -1129,6 +1129,11 @@ constexpr uint32_t kFilmPlaying = 0x1C;  // the last state
 constexpr uint32_t kMovieFrameLength = 0x54;
 constexpr uint32_t kMovieClockStep = 0x5C;
 
+namespace room { bool Shown(); }  // native/room.cpp
+std::atomic<uint32_t> g_room_film{~0u};
+std::atomic<int64_t> g_room_seen{0}, g_room_started{0}, g_room_skipped{0};
+std::atomic<bool> g_room_intro{false};
+
 // The film player, one for every film: a film ends on a press unless the film table marks it as menu background,
 // the logos (LO_) and the film after pressing start (02_) as they begin when intros are skipped
 void SkipVideo(X86Context&, uint8_t*) {
@@ -1144,11 +1149,30 @@ void SkipVideo(X86Context&, uint8_t*) {
         G<float>(movie + kMovieFrameLength) = G<float>(kGameFrameTime);
         G<float>(movie + kMovieClockStep) = G<float>(game_object + kGameClockStep);
     }
+    // the room's folder shows the menus without their background film (the user): stopped as it plays
+    if (background && state >= 2 && state <= kFilmPlaying && room::Shown()) G<uint8_t>(player + kFilmStop) = 1;
     if (background || state < 2 || state > kFilmPlaying) return;
     std::string name = ReadCString(player + kFilmName, 8);
     bool intro = name.rfind("LO_", 0) == 0 || name.rfind("02_", 0) == 0;
     if (pressed || (game::Opt().skip_intros && intro)) G<uint8_t>(player + kFilmStop) = 1;
+    // the room's TV (native/room.cpp): this film, seen now; a new film when it changes or ran out a while ago
+    const int64_t now = SteadyNowMs();
+    if (film != g_room_film.load() || now - g_room_seen.load() > 1000) {
+        g_room_film = film, g_room_started = now, g_room_skipped = 0;
+        g_room_intro = intro;
+    }
+    if (pressed && !g_room_skipped.load()) g_room_skipped = now;
+    g_room_seen = now;
 }
+
+// the room's TV (native/room.cpp, render thread): a film playing (seen in the last 300 ms), not the menus' background
+namespace game {
+bool RoomFilm(bool& intro, int64_t& started_ms, int64_t& skipped_ms) {
+    if (SteadyNowMs() - g_room_seen.load() > 300) return false;
+    intro = g_room_intro.load(), started_ms = g_room_started.load(), skipped_ms = g_room_skipped.load();
+    return true;
+}
+}  // namespace game
 
 // A weapon switch over the shoulder takes the next carried gun, never the one on the ground (user 2026-12-02). The
 // game takes the pickup the player stands by (the world's +0x5848) in the player's controls (0x1EC450: the action's

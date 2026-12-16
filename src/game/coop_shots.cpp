@@ -618,6 +618,7 @@ X86_EXTERN_FUNC(__imp__sub_001E28C0);
 X86_FUNC(sub_001E28C0) {
     audible::Frame();  // the enemies' wider hearing, the distant shots due (audible.cpp)
     uint32_t world = R32(kWorld);
+    if (world) coop::world::HandMelee(ctx);  // a hand's melee swing (vr)
     if (world) coop::world::Tick(ctx);  // the partner's world events, after the characters' update
     for (int player = 0; player < coop::kMaxPlayers; player++) {
         coop::PartnerScope scope(player);

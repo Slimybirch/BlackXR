@@ -1,7 +1,9 @@
 // decoding, levels and the mix
+#include <atomic>
 #include <chrono>
 
 #include "sound/sound.h"
+#include "xr.h"
 
 namespace sound {
 
@@ -387,12 +389,130 @@ bool BufferFrame(Voice& v, const Region& region, float s[2]) {
     return true;
 }
 
+// ---- blackquest: binaural sound in the headset (user 2026-12-15) ------------------------------------------------------
+// The game's 3D pass is the original's light HRTF: a delay between the ears and a level from a table, on the horizontal
+// plane, its listener turned once a game frame. In the headset a mono 3D voice is placed instead by:
+// 1. the listener turned by the head itself each mix block: the game's heading (its body and stick turns) plus the
+//    head's yaw since the game last set it, and the head's own pitch (ListenerNow);
+// 2. a spherical head (Brown and Duda's structural model): Woodworth's interaural delay, each ear's head shadow (a
+//    one-pole shelf by the angle to that ear) and two pinna echoes by azimuth and elevation, so above, below and behind
+//    sound different;
+// 3. distance: the air's low pass falling with distance, and a near ear louder for a sound within a metre.
+// The voice's level is the game's own (its attenuation and mix bins), moved onto the two ears.
+struct Binaural {
+    float itd = 0;            // samples, above 0 the left ear later
+    float shadow[2][3] = {};  // per ear: b0, b1, a1
+    float pinna[2][2] = {};   // two echoes: delay (samples), gain
+    float air = 0;            // the one pole's coefficient
+    float near[2] = {1, 1};   // per ear
+};
+
+bool BinauralOn(const Voice& v) { return v.is3d && v.mode != 2 && v.channels == 1 && xr::Active() && xr::Stereo(); }
+
+// the listener's front and top now
+void ListenerNow(float front[3], float top[3]) {
+    float f[3] = {g_front[0], 0, g_front[2]};
+    float l = std::sqrt(f[0] * f[0] + f[2] * f[2]);
+    if (l < 1e-5f) f[0] = 0, f[2] = 1, l = 1;
+    f[0] /= l, f[2] /= l;
+    float yaw = 0, pitch = 0;
+    bool head = xr::HeadAngles(yaw, pitch);
+    // turned right by the head's turn since the game's (its yaw grows to the left); right = up x front, as Locate's
+    const float d = head && g_set_head ? -(yaw - g_set_yaw) : 0.0f;
+    const float r[3] = {f[2], 0, -f[0]};
+    float t[3] = {f[0] * std::cos(d) + r[0] * std::sin(d), 0, f[2] * std::cos(d) + r[2] * std::sin(d)};
+    if (!head) pitch = 0;
+    const float cp = std::cos(pitch), sp = std::sin(pitch);
+    front[0] = t[0] * cp, front[1] = sp, front[2] = t[2] * cp;
+    top[0] = -t[0] * sp, top[1] = cp, top[2] = -t[2] * sp;
+}
+
+Binaural PlaceBinaural(const Voice& v) {
+    Binaural b;
+    float d[3] = {v.p[0], v.p[1], v.p[2]}, front[3], top[3];
+    const bool rel = v.mode == 1;
+    if (rel) front[0] = 0, front[1] = 0, front[2] = 1, top[0] = 0, top[1] = 1, top[2] = 0;
+    else {
+        for (int i = 0; i < 3; i++) d[i] -= g_listener[i];
+        ListenerNow(front, top);
+    }
+    const float right[3] = {top[1] * front[2] - top[2] * front[1], top[2] * front[0] - top[0] * front[2],
+                            top[0] * front[1] - top[1] * front[0]};
+    float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    float u[3] = {0, 0, 1};
+    if (dist > 1e-4f) u[0] = d[0] / dist, u[1] = d[1] / dist, u[2] = d[2] / dist;
+    const float x = u[0] * right[0] + u[1] * right[1] + u[2] * right[2];  // to the right
+    const float y = u[0] * top[0] + u[1] * top[1] + u[2] * top[2];        // up
+    const float z = u[0] * front[0] + u[1] * front[1] + u[2] * front[2];  // ahead
+    constexpr float kPi = 3.14159265f, kHead = 0.0875f, kSound = 343.0f;
+    const float fs = float(audio::kRate);
+    // Woodworth: (a/c)(theta + sin theta), theta the lateral angle
+    const float lat = std::asin(std::clamp(x, -1.0f, 1.0f));
+    b.itd = (kHead / kSound) * (lat + std::sin(lat)) * fs;
+    // each ear's head shadow: alpha by the angle between the sound and the ear's axis (0 facing it)
+    const float w0 = kSound / kHead, beta = 2 * w0, K = 2 * fs;
+    for (int e = 0; e < 2; e++) {
+        const float facing = e == 0 ? -x : x;  // the left ear faces -right
+        const float theta = std::acos(std::clamp(facing, -1.0f, 1.0f)) * 180 / kPi;
+        const float alpha = 1.05f + 0.95f * std::cos(std::min(theta, 150.0f) / 150.0f * kPi);
+        const float a0 = 1 + K / beta, a1 = 1 - K / beta;
+        b.shadow[e][0] = (1 + alpha * K / beta) / a0;
+        b.shadow[e][1] = (1 - alpha * K / beta) / a0;
+        b.shadow[e][2] = a1 / a0;
+    }
+    // pinna echoes (Brown and Duda, two of their five, half strength): tau = A cos(az/2) sin(D (90 - el)) + B samples
+    // at 44.1 kHz, az from ahead, el up
+    const float az = std::atan2(x, z) * 180 / kPi, el = std::asin(std::clamp(y, -1.0f, 1.0f)) * 180 / kPi;
+    static const float kEcho[2][4] = {{0.25f, 1, 2, 1}, {-0.5f, 5, 4, 0.5f}};  // rho, A, B, D
+    for (int k = 0; k < 2; k++) {
+        const float tau = kEcho[k][1] * std::cos(az / 2 * kPi / 180) * std::sin(kEcho[k][3] * (90 - el) * kPi / 180) + kEcho[k][2];
+        b.pinna[k][0] = std::max(tau, 0.0f) * fs / 44100.0f;
+        b.pinna[k][1] = kEcho[k][0];
+    }
+    // the air: the high end fading with distance
+    const float fc = std::clamp(22000.0f / (1 + dist / 25.0f), 2500.0f, 20000.0f);
+    b.air = std::exp(-2 * kPi * fc / fs);
+    // within a metre the near ear is louder, the far one softer
+    if (dist < 1.0f) {
+        const float n = (1 - dist) * std::fabs(x);
+        b.near[x > 0 ? 1 : 0] = 1 + n;
+        b.near[x > 0 ? 0 : 1] = 1 - 0.3f * n;
+    }
+    return b;
+}
+
+// the game's level of the voice (its loudest on the front pair, any row) on the two ears, its sends kept
+void BinauralGains(Gains& g, const Binaural& b) {
+    float level = 0;
+    for (uint32_t r = 0; r < kRows; r++)
+        level = std::max({level, g.out[r][audio::FrontLeft], g.out[r][audio::FrontRight]});
+    for (uint32_t r = 0; r < kRows; r++)
+        for (uint32_t o = 0; o < kOuts; o++) g.out[r][o] = 0;
+    g.out[kLeftEar][audio::FrontLeft] = level * b.near[0];
+    g.out[kRightEar][audio::FrontRight] = level * b.near[1];
+}
+
+// one ear: the voice's history at the ear's delay with the pinna's echoes, through the head shadow and the air
+float BinauralEar(Voice& v, const Binaural& b, int e, float delay) {
+    float s = EarAt(v, delay);
+    for (int k = 0; k < 2; k++) s += b.pinna[k][1] * EarAt(v, delay + b.pinna[k][0]);
+    const float* c = b.shadow[e];
+    float y = c[0] * s + c[1] * v.shadow_x[e] - c[2] * v.shadow_y[e];
+    if (!std::isfinite(y)) y = 0;
+    v.shadow_x[e] = s, v.shadow_y[e] = y;
+    v.air_y[e] = (1 - b.air) * y + b.air * v.air_y[e];
+    return v.air_y[e];
+}
+
 // one voice's block into the mix and the reverb send
 void MixVoice(Voice& v, float* out, float* send, uint32_t frames) {
     Place at = Locate(v);
     Gains g = Levels(v, at);
     bool ears = at.on && v.channels == 1;
-    float itd = Itd(at.azimuth, audio::IsSurround());
+    const bool bin = ears && BinauralOn(v);
+    Binaural bp;
+    if (bin) bp = PlaceBinaural(v), BinauralGains(g, bp);
+    float itd = bin ? bp.itd : Itd(at.azimuth, audio::IsSurround());
     if (!v.has_gain) v.itd = itd;
     float itd_step = (itd - v.itd) / float(frames);
     Gains dg = UpdateRamp(v, g, frames);
@@ -410,8 +530,13 @@ void MixVoice(Voice& v, float* out, float* send, uint32_t frames) {
         if (ears) {
             v.itd += itd_step;
             PushEar(v, s[0]);
-            s[kLeftEar] = EarAt(v, v.itd);
-            s[kRightEar] = EarAt(v, -v.itd);
+            if (bin) {
+                s[kLeftEar] = BinauralEar(v, bp, 0, v.itd);
+                s[kRightEar] = BinauralEar(v, bp, 1, -v.itd);
+            } else {
+                s[kLeftEar] = EarAt(v, v.itd);
+                s[kRightEar] = EarAt(v, -v.itd);
+            }
         }
         MixFrame(lanes, s, out + i * kOuts, send[i]);
         v.pos += step;
@@ -564,6 +689,8 @@ void MixCues(float* out, uint32_t frames) {
     std::erase_if(g_cues, [](auto& c) { return c.second >= c.first.size(); });
 }
 
+extern std::atomic<float> g_game_gain;  // host_voice.cpp
+
 // the device clips once, after the fold to stereo sums the speakers
 void Render(float* out, uint32_t frames) {
     std::memset(out, 0, frames * kOuts * sizeof(float));
@@ -572,7 +699,11 @@ void Render(float* out, uint32_t frames) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        // the game's own under the room's gain (host_voice.cpp); its ramp smooths the change
+        const float keep = v.volume;
+        if (!v.host) v.volume *= g_game_gain.load(std::memory_order_relaxed);
         MixVoice(v, out, send.data(), frames);
+        v.volume = keep;
     }
     g_reverb.Run(send.data(), out, frames);
     MixCues(out, frames);

@@ -85,6 +85,13 @@ int VrSilencerWhere();     // 0 none, 1 on the ground, 2 in the inventory
 
 namespace app {
 std::string UpdateNotice();  // native/ui.cpp: an update's notice for the panel (a Quest), "" none
+}  // namespace app
+namespace host {  // native/update.cpp: pcvr's update from the headset
+bool CanUpdateHere();
+void StartUpdate();
+int UpdateState(std::string& what);  // -1 none, 0..100, 101 done, -2 failed
+}  // namespace host
+namespace app {
 
 
 Settings DefaultSettings();  // native/main.cpp: a phone's first run, unlimited frame rate and vsync off
@@ -1356,6 +1363,13 @@ void DrawPanel() {
     const bool open = ImGui::Begin("##settings", nullptr, kFlags);
     if (open && xr::Active() && !::game::Opt().vr_setup_done) {
         DrawSetup(em);  // the first launch's cards, until done or skipped
+    } else if (std::string what; open && host::UpdateState(what) != -1) {
+        // the update (pcvr): on the room's TV (room.cpp), its progress
+        const int pct = host::UpdateState(what);
+        DrawTitle("UPDATING BLACK XR");
+        ImGui::TextWrapped("%s", what.c_str());
+        if (pct >= 0) ImGui::ProgressBar(std::min(pct, 100) / 100.0f, ImVec2(-1, em * 1.6f));
+        if (pct == -2 && ImGui::Button("Try again", ImVec2(-1, em * 2.4f))) host::StartUpdate();
     } else if (open && xr::Active() && game::VrCoopBelow()) {
         game::VrCoopBelowPanel(em);
     } else if (open) {
@@ -1363,6 +1377,8 @@ void DrawPanel() {
         // (a Quest: an update's notice, here since an Android dialog isn't seen in the headset)
         if (std::string notice = UpdateNotice(); !notice.empty())
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", notice.c_str());
+        // (pcvr: rebuilt from here by the Builder, then restarted)
+        if (host::CanUpdateHere() && ImGui::Button("Update now", ImVec2(-1, ImGui::GetFrameHeight() * 1.4f))) host::StartUpdate();
         // (user 2026-12-09: the panel keeps only what the game's menus haven't: the cheats used in a mission, the guns,
         // the dev tools. Co-op is the title menu's CO-OP page now, its tab gone; dev_coop_tab still opens it)
         static const int tab = std::filesystem::exists(ExeDir() / "dev_coop_tab") ? 1 : 0;

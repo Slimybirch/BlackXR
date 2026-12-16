@@ -169,7 +169,7 @@ struct VrBody {
     uint32_t weapon_lo, weapon_hi;
     float hand[2][3], fwd[2][3], up[2][3];
     uint8_t hands;
-    uint8_t pad[3];
+    uint8_t pad[3];  // blackquest: pad[0] the player's health, percent + 1 (0 unknown: older builds send 0)
 };
 #pragma pack(pop)
 static_assert(sizeof(VrAim) == 36, "VrAim is on the wire");
@@ -390,6 +390,22 @@ void SendHello(uint64_t now) {
     Hello h{Make(kHello, now), {}};
     std::memcpy(h.xbe_sha1, kImageSha1, sizeof h.xbe_sha1);
     SendCurrent(&h, sizeof h);
+}
+
+// blackquest (user 2026-12-15): this player's health for its partners' name tags, as a percent of the most it has
+// had in this level, + 1 (0 unknown); dead (or down) 1
+uint8_t LocalHealthByte() {
+    uint32_t world = R32(kWorld);
+    if (!world) return 0;
+    static float most = 0;
+    static int8_t level = -1;
+    const int8_t now_level = G<int8_t>(world + kWorldLevel);
+    if (now_level != level) level = now_level, most = 0;
+    const float h = G<float>(world + kWorldPlayer + 0x2F0);
+    if (!std::isfinite(h)) return 0;
+    if (life::Down() || h <= 0) return 1;
+    most = std::max(most, h);
+    return uint8_t(1 + std::clamp(int(std::lround(h / most * 100)), 0, 100));
 }
 
 // blackquest (user 2026-12-04): a partner's state as it changes, for what led up to a drop: its loads (a reload is
@@ -742,6 +758,7 @@ void SendOne(uint64_t now) {
     g_local_vr.h = Make(kVrAim, now);
     SendCurrent(&g_local_vr, sizeof g_local_vr);
     g_local_body.h = Make(kVrBody, now);
+    g_local_body.pad[0] = LocalHealthByte();
     SendCurrent(&g_local_body, sizeof g_local_body);
     if (g_cfg.role == Role::Host && s.mission_ready && g_remote.mission_ready && g_remote.joining == 2 &&
         s.level == g_remote.level && s.difficulty == g_remote.difficulty && s.stage == g_remote.stage) {
@@ -1537,6 +1554,8 @@ void GatherTags() {
             float dx = at[0] - eye[0], dy = at[1] - eye[1], dz = at[2] - eye[2];
             t.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
             t.down = from.down != 0, t.paused = paused;
+            t.health = g_remote_body.pad[0] ? int(g_remote_body.pad[0]) - 1 : -1;
+            if (t.down) t.health = 0;
         }
     std::lock_guard lock(g_tags_lock);
     std::copy(tags, tags + n, g_tags);

@@ -1,5 +1,6 @@
 // IDirectSound: listener, effects image, work pump
 #include "sound/sound.h"
+#include "xr.h"
 #include "xbe/xbe.h"
 #include "xdk/layout.h"
 
@@ -147,6 +148,9 @@ HLE_STDCALL(IDirectSound_SetOrientation, 8) {
         g_front[i] = F32(a[1 + i]);
         g_top[i] = F32(a[4 + i]);
     }
+    float yaw, pitch;
+    g_set_head = xr::HeadAngles(yaw, pitch);
+    g_set_yaw = yaw;
     return 0;
 }
 HLE_STDCALL(DirectSoundDoWork, 0) {

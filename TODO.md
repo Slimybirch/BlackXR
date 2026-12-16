@@ -245,7 +245,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] the magazine sounds: AkUnld0 / AkLd0, PstUnld0 / PstLd0 on eject (A, by hand, knocked) and seat (built
       2026-11-22, not yet heard)
 - [x] (dropped, user 2026-12-02: no gun tested is missing a sound) AkLd1 / PstLd0b / PstCockP1
-- [ ] later: the rack sound synced to the hand (the pull's part as it goes back, the release's when let go; held
+- [x] (done, user 2026-12-14) later: the rack sound synced to the hand (the pull's part as it goes back, the release's when let go; held
       back longer, the release waits); the AK's is already two sounds (AkCock0, AkCock1)
 - [x] (2026-11-27, built) button prompts in the Quest's names: hints (kVrButtons), pickups, the menus' plain labels
       ("(RT/A) CONFIRM", "(B) BACK", no coloured icons). Was: find the prompt text
@@ -304,7 +304,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] the throw's sound as the grenade leaves the hand, only then (built, not heard): the game's GrdPin.dav
 - [x] 5. (built, not seen) the world's grenade draw (stride 24, 220 vertices, 479 indices: found by a dev throw)
       drawn as the M67 with its texture
-- [ ] co-op (user, 2026-11-23): giving ammo to another player: the magazine taken at the chest can be dropped on the
+- [x] (dropped, user 2026-12-14: ammo is easy to find) co-op (user, 2026-11-23): giving ammo to another player: the magazine taken at the chest can be dropped on the
       ground for them (any time, whatever gun is out); better, handed over: it stays in the hand till their hand
       meets it
 - [ ] sounds (user, 2026-11-23): a magazine landing on the ground, and one taken from the chest (from the game's files
@@ -355,7 +355,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [ ] co-op (user, 2026-11-24): the player gets a body, the same model as the AI on the player's side (the friendly
       soldiers); now only the first-person arms are drawn, no body (the game has none for the player in first person)
 - [x] two-handed holds: the Uzi one-handed as the game's (no fore-grip, user), the Mac-10's spot in kGrips (vr_gun.cpp)
-- [ ] (user 2026-12-09) the front end in the game's own menus, no second window (plan):
+- [x] (dropped, user 2026-12-14: the separate window is needed to type, copy and paste a code) (user 2026-12-09) the front end in the game's own menus, no second window (plan):
   - [ ] the side panel keeps only the cheats usable in a mission; every VR setting moves into the game's options as
         pages of its own (VR SETTINGS, CONTROLS, ENEMIES...), built as options_menu.cpp's pages are (copies of the
         game's button clips, rows from menu.cpp)
@@ -442,7 +442,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
   - [ ] the same model every mission, mission one's (type 1E): only levels 00, 04, 06, 07 have it (StLevel.bin);
         the rest need it loaded from level 00's files (the level format's research; the user put it after the rest)
   - [x] (built 2026-12-04, not run) the body's hold by the gun's kind: made with the partner's pistol (BodyTick, IsPistol)
-- [ ] giving ammo to another player (see Phase 6's list); grenades host-synced (NOTES)
+- [x] (dropped, user 2026-12-14: ammo is easy to find) giving ammo to another player (see Phase 6's list); grenades host-synced (NOTES)
 - [ ] footsteps in co-op (idea from Peterson047/BLACK-XBEMultiplayer, binary only, no source or licence: the idea,
       not code): a partner's steps heard in 3D from the game's own step sounds, walking and running, silent crouched
 - [x] (dropped, user 2026-12-04) a VR-only multiplayer mode: every player is already in VR
@@ -492,7 +492,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [ ] other missions' enemy classes (SHK, SHD, COM, ELT) loaded into level 0: their type definitions, models and
       animations from another level's StLevel.bin (a loader like weapons.cpp's other-level Guns.bin): research
 - [ ] co-op: the waves' count and game over shared with the joining copy (now each copy keeps its own lives)
-- [ ] more maps (Available()), the wave's pickups (random guns, health packs at markers)
+- [x] (dropped, user 2026-12-14) more maps (Available()), the wave's pickups (random guns, health packs at markers)
 
 ## Barrel reticle (user, 2026-11-24)
 - [x] (built, not run) a ring and dot 20 m down the barrel in each eye (the filter's Overlay, vr_gun.cpp VrReticle);
@@ -560,7 +560,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
       g_grl_take_fwd; the M16+M203's ride, off_back = -0.13 x VrSlide, is the pattern)
 
 ## Co-op (user 2026-12-08)
-- [ ] (user 2026-12-10) a partner's held gun drawn with its real model (the game's world model of the gun it holds, as a dropped gun's): the pistol grip is right but the gun in the partner's hand is flat, without detail
+- [x] (done, user 2026-12-14: the right model shows) (user 2026-12-10) a partner's held gun drawn with its real model (the game's world model of the gun it holds, as a dropped gun's): the pistol grip is right but the gun in the partner's hand is flat, without detail
 - [ ] a health bar under each partner's name tag (vr_tags.cpp): small, made of little segments like the game's own
       health bar, colour-coded the same way as the game's (its colours by how much is left); the partner's health
       sent with the tag's data (coop)
@@ -574,3 +574,24 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [ ] Venture (the Quest emulator for PC VR): someone else is testing it; the user reports back. First test then: import
       the PC-built game APK with the game files, read its log (storage path, OpenXR extensions, controller bindings).
       The alternative: a native Windows OpenXR build (no emulation).
+
+## From the user's list (2026-12-14)
+- [ ] (shipped v0.6.9, untested) co-op: the partner's gun 10 cm lower; distant gunfire and enemies hearing 3x as far
+- [ ] co-op: the shotgun behaves differently for the guest: needs a co-op run with the guest firing it and both logs ("coop: shot" lines)
+- [ ] melee on every gun: only the hand's own movement, with sound and damage where it hits; the Walther's melee animation still plays and its off-hand arm freaks out
+- [ ] ejection ports on the wrong side for guns modelled with the port on the left (dropped 2026-12-09, back on the user's list); shells out of the gun's own port
+- [ ] on the headset: test the first-launch build, the rebuild after an update, the HD conversion
+- [ ] co-op: grenades and rockets synced between players
+- [ ] Onslaught in co-op: player two gets mission 1's tags and friendly AI, and no wrist store
+- [ ] Onslaught AI: some enemies shoot, some don't; hearing and vision more aggressive, converging inside the perimeter, searching, shooting when they find the player(s)
+- [ ] lighting and frame rate: ideas from the TimeSplitters 2 VR repo
+- [ ] co-op: teammate names in 3D
+- [x] (done, user 2026-12-14) M249: lift the top cover by hand to reload; its right side
+- [ ] magnum: the speed loader at the chest; a game animation still takes over the hands
+- [ ] Onslaught at a random place on any level: a 100 m invisible wall (smaller on small levels), enemies spawn outside and hunt inward
+- [ ] binaural 3D audio (the TimeSplitters 2 repo; scope it first)
+- [ ] a VR-only multiplayer mode
+
+- [ ] co-op: the same partner body on every level: level 3's co-op body everywhere
+- [ ] PCVR / Steam Frame: update from inside VR: the game checks GitHub at launch, and on yes runs the Builder headless (a --build CLI with a desktop target, the tools kept from the first run), shows its progress on the VR panel, then restarts into the new exe; the Builder only run by hand once per device (the Quest already works this way)
+- [ ] the update room (design: UPDATE_ROOM.md, the interrogation room, also the cutscene theater and the game's menus on its CRT, zoomed in): while an update builds (PCVR, Steam Frame, Quest), the player sits in a 3D room styled after the game's look but made of our own models and textures, no game assets (the game isn't built yet), with the panel showing the progress bar, the current step and the release's What's Changed list

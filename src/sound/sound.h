@@ -83,6 +83,7 @@ struct Voice {
     std::deque<Packet> packets;
     // levels
     float volume = 1;
+    bool host = false;  // the host's own (host_voice.cpp): not the game's, not under the room's game gain
     float headroom = 1;
     uint8_t nbins = 0;
     uint8_t bin[8] = {};
@@ -99,6 +100,8 @@ struct Voice {
     float itd = 0;
     float ear[kEarLength] = {};
     uint32_t ear_pos = 0;
+    // blackquest: the binaural filters' state per ear (head shadow in and out, the air's low pass)
+    float shadow_x[2] = {}, shadow_y[2] = {}, air_y[2] = {};
     // ADPCM block cache: the block read last, and the block read before it when this mix block decoded that one
     int64_t block = -1;
     int64_t spare_block = -1;
@@ -129,6 +132,10 @@ inline std::map<uint32_t, Voice> g_voices;
 inline float g_listener[3] = {};
 inline float g_front[3] = {0, 0, 1};
 inline float g_top[3] = {0, 1, 0};
+// blackquest: the headset's yaw when the game last set the listener's orientation (the listener turns with the head
+// between game frames, mixer.cpp ListenerNow)
+inline float g_set_yaw = 0;
+inline bool g_set_head = false;
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 inline std::deque<Done> g_done;

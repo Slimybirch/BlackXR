@@ -60,6 +60,51 @@ static class Program {
                 Environment.Exit(ok ? 0 : 1);
             }
         }
+        // --update-build <pcvr|steamframe> --log <file> [--no-apply]: the game's own update (native/update.cpp, pcvr):
+        // the release laid over the folder, then the target rebuilt from the disc the window last used, no window;
+        // "== N% what" lines, then "== OK" or "== FAILED" (a new Builder carries on with --no-apply)
+        {
+            string[] a = Environment.GetCommandLineArgs();
+            int ub = Array.IndexOf(a, "--update-build"), l = Array.IndexOf(a, "--log");
+            if (ub > 0 && ub + 1 < a.Length) {
+                string logFile = l > 0 && l + 1 < a.Length ? a[l + 1] : Path.Combine(root, "out", "ingame_update.log");
+                string self = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+                var w = new StreamWriter(logFile, Array.IndexOf(a, "--no-apply") > 0) { AutoFlush = true };
+                Action<string> log = line => { lock (w) w.WriteLine(line); };
+                var settings = Settings.Load();
+                bool hdRedo = Array.IndexOf(a, "--hd-redo") > 0;
+                if (Array.IndexOf(a, "--no-apply") < 0) {
+                    log("== 1% Downloading the update");
+                    Release r = Updater.Check(root, out string err);
+                    if (r == null) log(err ?? "No newer release to apply.");
+                    else {
+                        if (!Updater.Apply(root, r, log, out bool changed)) { log("== FAILED"); w.Close(); Environment.Exit(1); }
+                        hdRedo = r.HdRedo;
+                        if (changed) {
+                            // the new Builder builds: its code may differ
+                            w.Close();
+                            var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(self,
+                                "--update-build " + a[ub + 1] + " --log \"" + logFile + "\" --no-apply" + (hdRedo ? " --hd-redo" : "")) { UseShellExecute = false, WorkingDirectory = root });
+                            p.WaitForExit();
+                            Environment.Exit(p.ExitCode);
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(settings.Iso) || !File.Exists(settings.Iso)) {
+                    log("The disc the Builder last used wasn't found: run the Builder once on this PC.");
+                    log("== FAILED");
+                    w.Close();
+                    Environment.Exit(1);
+                }
+                var pipe = new Pipeline(root) { BuildFor = a[ub + 1] == "steamframe" ? Pipeline.Target.SteamFrame : Pipeline.Target.Pcvr, HdRedo = hdRedo };
+                pipe.Log = log;
+                pipe.Progress = (pc, what) => log("== " + Math.Max(2, pc) + "% " + what);
+                bool ok = pipe.Run(settings.Iso, hdRedo ? settings.HdPack : "", null);
+                log(ok ? "== OK" : "== FAILED");
+                w.Close();
+                Environment.Exit(ok ? 0 : 1);
+            }
+        }
         // --contact <dumps> <map> <prefix>: contact sheets of the textures the upscaler would take, numbered (sorting)
         {
             string[] a = Environment.GetCommandLineArgs();

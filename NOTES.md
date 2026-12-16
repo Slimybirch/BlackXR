@@ -4364,3 +4364,71 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   by name, so the new names don't stop old installs updating.
 - The Builder's exe is rebuilt at the next release (its new texts are only in the source now).
 - (after) The repo renamed BlackXR (gh repo rename); origin set to github.com/Slimybirch/BlackXR; the updaters' and README's addresses changed to it (old installs reach it through GitHub's redirect).
+
+## 2026-12-15: hand melee, Quest clocks, Naszran Town's body on every level
+- **Hand melee** (user: only the hand's swing): the gesture no longer presses B. vr_body.cpp queues the hand
+  (VrTakeMelee); coop_world.cpp HandMelee, from the bullet step 0x1E28C0, finds the living enemy (team != 0) whose
+  feet (+0xA0) to 1.8 m up is within 0.7 m of the hand (VrHandWorld) and calls the melee hit 0x1DFA90 (thiscall
+  victim; 0, &dir, 0, attacker; the hand's way as dir). Sound: Sound\Banks\Anim.awd "meleeGun" (found by a disc scan;
+  entry as a gun .db's: 0x0043CDC0, +4 rate 24000, +12 19616 bytes, +0x40 0x22400 an offset in the file, +0x60 the
+  name; Xbox ADPCM mono). Anim.awd also has meleePunch, hit1, hit2. The AK's .db names "melee" / "meleeGun".
+- **Quest clocks** (from the TimeSplitters 2 VR port, GPL: ideas only): XR_EXT_performance_settings CPU and GPU at
+  SUSTAINED_HIGH, XR_KHR_android_thread_settings marks the frame-beginning thread RENDERER_MAIN (xr.cpp ApplyPerformance).
+- **Naszran Town = level 5** (kMissionLevel). Its squad mate CAE is type 0x1F (name A8F68000:53B10FBC at
+  0x288A10+0x1F*8), only in Levels\Level_05\Stg_0001\StLevel.bin. The level loader (0x1EE051 pushes the path
+  0x28F458) requests it through 0x1F37E0 with the callback 0x1D3830 (relocates via 0xB6030, ebx the buffer, then
+  files it in the resource manager's table +0xD14.. kind 0x0B, id level|stage<<8), finds it with 0x1F3CC0 (edi kind,
+  esi id), calls 0x144FC0 (makes it the level's own: [obj+0x288]; not for a second package) and the type loader
+  0x1C4C30 (pool, [package+0xC] the resource set, flag; ret 0xC): flag 1 sets pool+0x8528 and loads every type the
+  set has; flag 0 only those the current set lacks. 0xB6030 relocates and, through 0xB5E10, registers the set's
+  TEXTURE / MODELS dictionaries in 0x2D45D8 +0xC64 / +0xC90. coop_npcs.cpp EnsureCae does 0xB6030 and 0x1C4C30(...,0)
+  on a copy of level 5's package, once a level, and MakeBody uses 0x1F; the last level's registrations inside the
+  buffer are cleared first. Not run yet.
+- **Binaural sound** (user 2026-12-15, steps 1-3): mixer.cpp MixVoice, for a mono 3D voice in the headset
+  (BinauralOn): the listener from ListenerNow (the game's heading from IDirectSound_SetOrientation's front, turned
+  by the head's yaw since that call, device.cpp records xr::HeadAngles there; pitch the head's own); PlaceBinaural:
+  Woodworth ITD (a 0.0875 m, c 343), Brown-Duda head shadow per ear (alpha 1.05 + 0.95 cos(theta/150 * 180),
+  bilinear at 48 kHz), two of their pinna echoes at half strength ((0.25,1,2,1), (-0.5,5,4,0.5)), the air's one-pole
+  low pass at 22000/(1 + d/25) Hz (2.5-20 kHz), near ear up to x2 within 1 m. The voice's level is the game's
+  loudest front-pair gain over its rows, put on the ears (BinauralGains); reverb sends kept. Elsewhere (flat, PC
+  without a headset) the original's light HRTF as before.
+
+## 2026-12-15: the interrogation room in the game (UPDATE_ROOM.md; prototype out/room)
+- Assets: out/room's exporter (room.js exportRoom, ?export: no stills) -> tools/pack_room.py -> assets_room/
+  (meshes.z: 'BXRM' records, texNN.png <= 512 px, hum.pcm the bulb's hum from the user's royalty-free
+  lightsound.mp3, 10 s 22.05 kHz mono) -> tools/embed_room.py -> <build>/game/room_assets.h (CMake ROOM_ASSETS),
+  read through room::Asset (vulkan.cpp). Nothing game-derived ships; the fan's sound is synthesized (room.cpp FanPcm).
+- native/room.cpp: placement (the chair under the head, the table ahead; the floor from the stage on pcvr, else a
+  1.62 m standing eye), the folder (pointer ray on the open folder: lifts; trigger/A edge: stays; the down arrow),
+  the film on the TV (hooks.cpp SkipVideo -> game::RoomFilm: not the menus' background film; intros LO_/02_ zoom
+  from 0.9 m ahead to the TV over 9 s, 0.45 s once skipped), the fan by its sound loop's clock (2.062 s a blade).
+- native/room_draw.inc (in vulkan.cpp): its own pipeline layout and HLSL (glslang, checked with the SDK's
+  glslangValidator), lamp/duct/door/over-door/TV spots, sky ambient, fog, ACES; drawn into both eye images in the
+  theater branch; xr.cpp EndFrame (g_room_eyes) submits the eyes + the game's screen quad on the folder or TV + the
+  co-op panel quad on the right page; the pointer follows (g_screen_pose). dev_noroom turns it off; a load or
+  pipeline failure falls back to the plain theater screen.
+- host_voice.cpp StartLoop/SetLoop/StopLoop: head-relative (DS3D mode 1) looping host voices.
+- Not yet: stills captured from the game's films onto the papers; the menu music only with the folder up; the
+  menus' background film hidden on the folder; no shadows or smoke in the game's room yet. Then B (in-headset
+  updater, PCVR/Steam Frame).
+
+### A's gaps filled, and B (2026-12-15, later)
+- Stills: `RoomCapture` (room_draw.inc) blits the game's frame (its middle 75%, the films' bars off) into a 4x4 atlas
+  of 256x192 slots every 6 s of a story film (`room::StillDue`: not the logos, not skipped, from 2.5 s in); slots fill
+  in order, then round-robin; the atlas is read back and saved to `room_stills.bin` (ExeDir: 'BXRS', mask, next,
+  BGRA) 8 frames later and loaded at the next start. The shader draws a slot over a mesh's still rect (flag 8,
+  material `params.w` the slot, `rect` its place) once its bit is in the frame's `stills.x`.
+- Menu music: `sound::SetGameGain` scales every voice that isn't the host's own (`Voice::host`) in `Render`; the room
+  sets it from the folder's lift (films 1, `Leave` 1).
+- Background film: `SkipVideo` (hooks.cpp) sets the player's stop byte (+0x1B9) on a film the table marks as menu
+  background while `room::Shown()`. Untested: whether the front end restarts it each frame or settles on none.
+- Shadows: the lamp's map, R32F 1024x1024, straight down from the bulb (90 degrees, near 0.1, far 6), drawn once a
+  frame before the left eye from the opaque lit meshes (`psd`); 3x3 taps in `LampShadow`. Smoke: 12 camera-facing
+  puffs from the ember's mesh centre, materials 240-251 (alpha written each frame).
+- B (pcvr): `host::StartUpdate` (update.cpp) moves BlackXR.exe and its dlls from dist\pcvr to out\pcvr_running (a
+  running image can be moved, not replaced), runs `BlackQuestBuilder.exe --update-build pcvr --log
+  out\ingame_update.log` (Program.cs: Updater.Check/Apply, a changed Builder carries on with `--no-apply`, then the
+  Pipeline with the window's saved disc), reads its "== N%" lines; OK: starts the new exe and exits; failed: moves the
+  files back. `FreshDir` empties a folder it can't remove (the game's working folder). The panel's "Update now"
+  (menu.cpp) and its progress go on the TV (`room::PanelQuad`). Steam Frame standalone can't rebuild on the headset
+  (the game is cross-built on the PC): its notice still says to rebuild there.

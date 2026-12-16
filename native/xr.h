@@ -101,6 +101,8 @@ bool RenderEye(int eye, EyeView& out);
 // frame (this paces the game at the display's rate) and says whether to draw one. AcquireScreen gives the image
 // to draw (eye 0 or 1, or kTheater); after the draw's submit, ReleaseScreen; EndFrame always, with the screen shown
 // when it was drawn: the theater screen, or in stereo both eyes
+// render thread, before EndFrame: this frame's eye images hold the interrogation room (native/room.h)
+void SetRoomEyes(bool on);
 bool BeginFrame();
 bool AcquireScreen(int eye, uint32_t& index);
 void ReleaseScreen(int eye);
@@ -156,6 +158,8 @@ void SetMenuPlane(const float* centre, const float* fwd, float half_w, float hal
 bool GameMenuPointer(float& u, float& v, bool& theater, bool& trigger);
 // the laser's ends (local space) while a menu is up and the ray meets the game's menu plane or the settings panel
 bool PointerBeam(float* from, float* to);
+// the right controller's pointer (local space: origin, unit direction), its trigger and A; false untracked (room.cpp)
+bool RightAim(float origin[3], float dir[3], float& trigger, bool& a);
 
 // the app quitting (sdl's thread): the session and instance handed back to the runtime first
 void Shutdown();

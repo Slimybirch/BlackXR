@@ -124,7 +124,11 @@ bool VrShoulderSwitching() {
     return at && NowMs() - at < 1500;
 }
 
+std::atomic<int> g_melee_hand{0};
 bool VrMeleeHidden() { return NowMs() < g.melee_hide_until; }
+
+// a hand's melee swing asked for (1 the right, 2 the left), taken once by the game thread
+int VrTakeMelee() { return g_melee_hand.exchange(0, std::memory_order_relaxed); }
 void VrToggleGunFingers();  // vr_gun.cpp
 
 bool VrMenuOverPlay(bool hints = false);
@@ -155,6 +159,8 @@ float VrViewLift() {
 }
 void VrCalibrateHeight() { g_calibrate.store(true); }
 float VrStandingHeight() { return g_standing.load(std::memory_order_relaxed); }
+// the standing head height (the highest seen, in the hands' space), for the grenade take's floor guard
+float VrStandTop() { return g.top; }
 float VrVignette() { return g_vignette.load(std::memory_order_relaxed); }
 
 // The user's touch scheme in play: the right stick up/down is the d-pad's (firing mode / health pack), the right grip
@@ -271,7 +277,9 @@ void VrControls(input::Pad& pad) {
         if (dl < 0.05f) continue;
         float away = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / dl;
         if (away > kMeleeSpeed) {
-            g.melee_until = now + kPulse;
+            // (user 2026-12-15: only the hand's own swing, none of the game's: no B, which plays the gun's melee clip
+            // and moved both arms) the hit is made where this hand is, on the game thread (coop_world.cpp HandMelee)
+            g_melee_hand.store(h + 1, std::memory_order_relaxed);
             g.melee_ready = now + kMeleeRearm;
         }
     }

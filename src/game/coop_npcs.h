@@ -24,6 +24,7 @@ void LevelReset();
 bool IsBody(uint32_t ch);  // the partner's body: no world event, no puppet
 int BodyOf(uint32_t ch);   // blackquest: whose body it is (the partner's player number), -1 none
 uint32_t Body();           // the partner's body's character, 0 when none
+bool NearBody(const float* p, float r);  // blackquest: near any partner's body (its own projectiles are dropped)
 bool Puppets();            // joining copy: the host's enemies are puppets here now (the host heard)
 bool HostsEnemies();
 void SetAttackerFix(bool on);  // the test channel       // host: its enemies are the partner's puppets

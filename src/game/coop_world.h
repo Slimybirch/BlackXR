@@ -32,7 +32,8 @@ std::vector<uint8_t> MissionSnapshot(); // objective rows, counters and collecte
 bool RestoreMissionSnapshot(const uint8_t* data, size_t bytes);
 
 void Tick(X86Context& ctx);  // the partner's events applied, once a frame of play
-uint32_t LiveCharacter(uint64_t name);  // this copy's live character of that spawner, 0 none
+uint32_t LiveCharacter(uint64_t name);
+void HandMelee(X86Context& ctx);  // a vr hand's melee swing: the game's hit on the enemy in reach  // this copy's live character of that spawner, 0 none
 bool Applying();                        // inside a call that plays the partner's event
 void SendMelee(uint64_t name, uint32_t dir);
 bool DevKill(X86Context& ctx, uint32_t ch, const float* dir);  // blackquest, ragdoll.cpp's dev_ragdoll_kill

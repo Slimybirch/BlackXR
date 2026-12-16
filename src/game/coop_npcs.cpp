@@ -30,6 +30,8 @@
 #include "game/onslaught.h"
 #include "xdk/hle.h"
 
+namespace weapons { bool DiscFile(const std::string& path, std::vector<uint8_t>& out); }  // weapons.cpp
+
 using namespace kernel;
 using layout::kWorld;
 
@@ -128,7 +130,7 @@ constexpr uint32_t kPoolTypes = 0x7A20;  // the character types of 0x40, +0 thei
 constexpr uint32_t kBodyName = 0xC0FFEE00, kBodyNameHi = 0x00C00B0D;
 // the squad mates, a soldier: the first loaded; then, for a mission with none of them (the last, 8), one of its own
 // soldiers' (an ally all the same: team 0)
-constexpr uint32_t kBodyTypes[] = {0x1E, 0x1D, 0x1F, 0x25, 0x24, 0x26, 0x27, 0x29, 0x2A, 0x28};
+constexpr uint32_t kBodyTypes[] = {0x1F, 0x1E, 0x1D, 0x25, 0x24, 0x26, 0x27, 0x29, 0x2A, 0x28};
 constexpr uint64_t kBodyRetryMs = 2000;
 constexpr uint64_t kBodyGoneMs = 3000;  // the partner gone from this level that long (not paused in it): let go
 constexpr float kBodyRun = 6.5f;
@@ -234,6 +236,64 @@ void NoBody(const char* why) {
     LOGR("coop: no partner's body yet: %s", why);
 }
 
+// ---- the co-op body from Naszran Town on every level (user 2026-12-15: its squad mate CAE, type 0x1F) -------------
+// CAE's definition, model, textures and animations are only in level 5's Levels\Level_05\Stg_0001\StLevel.bin. On
+// another level that package is read into a guest buffer of our own and treated as the level loader treats its own
+// (0x1EE057..0x1EE107): 0xB6030 (ebx the package) relocates it in place and registers its TEXTURE and MODELS
+// dictionaries in the resource manager's lists (0x2D45D8 +0xC64 / +0xC90, 11 slots each); not 0x144FC0, which the
+// loader calls next: it makes the package the level's own ([obj+0x288], its sections); then the type loader 0x1C4C30 (pool, the package's
+// resource set [+0xC], 0): with 0 it fills only the pool's types the level's own set lacks, CAE among them, and
+// leaves the level's own soldiers as they are. Once a level; the dictionaries it registered go at the next level
+constexpr uint32_t kCaeType = 0x1F;
+constexpr uint32_t kResourceManager = 0x2D45D8;
+uint32_t g_cae_buf = 0, g_cae_cap = 0, g_cae_size = 0;
+int g_cae_level = -100;
+bool g_cae_ok = false;
+
+bool InCae(uint32_t va) { return g_cae_buf && va >= g_cae_buf && va < g_cae_buf + g_cae_size; }
+
+bool EnsureCae(X86Context& ctx, uint32_t pool) {
+    uint32_t world = R32(kWorld);
+    int level = world ? G<int8_t>(world + 0x5AEC) : -1;
+    if (level == g_cae_level) return g_cae_ok;
+    g_cae_level = level, g_cae_ok = false;
+    uint32_t res = R32(kResourceManager);
+    if (!res || level < 0 || level == 5) return false;
+    // the last level's registrations, if the game hasn't cleared them
+    for (uint32_t list : {0xC64u, 0xC90u})
+        for (int i = 0; i < 11; i++)
+            if (InCae(R32(res + list + i * 4))) W32(res + list + i * 4, 0);
+    auto free_slots = [&](uint32_t list) { int n = 0; for (int i = 0; i < 11; i++) n += R32(res + list + i * 4) == 0; return n; };
+    if (free_slots(0xC64) < 4 || free_slots(0xC90) < 4) {
+        LOGR("coop: naszran body: no dictionary room (%d %d free)", free_slots(0xC64), free_slots(0xC90));
+        return false;
+    }
+    std::vector<uint8_t> d;
+    if (!weapons::DiscFile("Levels\\Level_05\\Stg_0001\\StLevel.bin", d) || d.size() < 0x20) {
+        LOGR("coop: naszran body: level 5's StLevel.bin not read");
+        return false;
+    }
+    if (g_cae_cap < d.size()) {
+        g_cae_buf = mem::AllocContiguous(uint32_t(d.size()), 0, 0xFFFFFFFF, 0x1000);
+        g_cae_cap = g_cae_buf ? uint32_t(d.size()) : 0;
+    }
+    if (!g_cae_buf) {
+        LOGR("coop: naszran body: no memory for %zu bytes", d.size());
+        return false;
+    }
+    g_cae_size = uint32_t(d.size());
+    std::memcpy(HostPtr(g_cae_buf), d.data(), d.size());  // as on disc: relocated in place
+    static constexpr hle::Map kFix = hle::Make({hle::ebx});
+    hle::Call(ctx, 0xB6030, kFix, {g_cae_buf});
+    static constexpr hle::Map kTypes = hle::Make({hle::stack, hle::stack, hle::stack});
+    hle::Call(ctx, 0x1C4C30, kTypes, {pool, R32(g_cae_buf + 0x0C), 0});
+    const uint32_t t = pool + kPoolTypes + kCaeType * 0x40;
+    g_cae_ok = R32(t) && InCae(R32(t + 0x38));
+    LOGR("coop: naszran body: level 5's package loaded for level %d (%u bytes): CAE %s", level, g_cae_size,
+         g_cae_ok ? "ready" : "not found");
+    return g_cae_ok;
+}
+
 void MakeBody(X86Context& ctx, const float feet[3]) {
     uint32_t pool = R32(kPool), ai = R32(kAi);
     if (!pool || !ai || !R32(ai + kAiFreeControl) || BehaviourFree(ai) < kBodyHeadroom) return NoBody("no ai room");
@@ -253,6 +313,8 @@ void MakeBody(X86Context& ctx, const float feet[3]) {
             break;
         }
     }
+    // CAE (Naszran Town's) on every level: the level's own when it has it (level 5), else level 5's package's
+    if (type != kCaeType && EnsureCae(ctx, pool)) type = kCaeType;
     if (!type) return NoBody("no body type in this level");
     static constexpr hle::Map kRoomMap = hle::Make({hle::edx});
     if (!(hle::Call(ctx, kMakeRoom, kRoomMap, {pool}) & 0xFF)) return NoBody("no room");  // a free entry of [0x2D45F4]+0x2960
@@ -559,6 +621,18 @@ bool IsBody(uint32_t ch) { return BodyIndex(ch) >= 0; }
 int BodyOf(uint32_t ch) { return BodyIndex(ch); }
 
 uint32_t Body() { return BodyAlive() ? g_body : 0; }
+
+// a point within r metres (across the ground, its height up to 2.2 m over the feet) of any partner's body
+bool NearBody(const float* p, float r) {
+    for (int i = 0; i < coop::kMaxPlayers; i++) {
+        uint32_t ch = g_body_states[i].character;
+        if (BodyIndex(ch) != i) continue;
+        const float* f = &G<float>(ch + kCharPos);
+        float dx = p[0] - f[0], dz = p[2] - f[2], dy = p[1] - f[1];
+        if (dx * dx + dz * dz <= r * r && dy > -0.5f && dy < 2.2f) return true;
+    }
+    return false;
+}
 
 bool Puppets() { return Owning(); }
 

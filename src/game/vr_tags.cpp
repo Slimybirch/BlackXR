@@ -69,7 +69,10 @@ void VrTagsUi() {
         ImVec2 ns = ImGui::CalcTextSize(t.name);
         ImGui::SetWindowFontScale(30.0f / em);
         ImVec2 ls = ImGui::CalcTextSize(line);
-        float top = (H - ns.y - ls.y) / 2;
+        // (user 2026-12-15) the health bar under it: small, in segments like the game's own
+        const bool bar = t.health >= 0;
+        constexpr float kBarH = 16, kBarGap = 6;
+        float top = (H - ns.y - ls.y - (bar ? kBarH + kBarGap : 0)) / 2;
         ImGui::SetWindowFontScale(scale);
         ImGui::SetCursorPos(ImVec2((W - ns.x) / 2, top));
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(245, 245, 245, 255));
@@ -82,6 +85,24 @@ void VrTagsUi() {
                                                         : IM_COL32(170, 175, 185, 255));
         ImGui::TextUnformatted(line);
         ImGui::PopStyleColor();
+        if (bar) {
+            // ten slanted segments, lit up to the health, green to amber to red as it falls
+            constexpr int kSegments = 10;
+            constexpr float kBarW = 300, kSlant = 6, kSegGap = 4;
+            const ImVec2 wp = ImGui::GetWindowPos();
+            const float x0 = wp.x + (W - kBarW) / 2, y0 = wp.y + top + ns.y + ls.y + kBarGap;
+            const float seg = (kBarW - kSegGap * (kSegments - 1)) / kSegments;
+            const int lit = (t.health * kSegments + 99) / 100;  // any health lights one
+            const ImU32 on = t.health > 60 ? IM_COL32(110, 215, 90, 255) : t.health > 30 ? IM_COL32(240, 190, 60, 255)
+                                                                                         : IM_COL32(240, 80, 70, 255);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            for (int k = 0; k < kSegments; k++) {
+                const float x = x0 + k * (seg + kSegGap);
+                const ImU32 c = k < lit ? on : IM_COL32(70, 74, 82, 200);
+                dl->AddQuadFilled(ImVec2(x + kSlant, y0), ImVec2(x + seg + kSlant, y0), ImVec2(x + seg, y0 + kBarH),
+                                  ImVec2(x, y0 + kBarH), c);
+            }
+        }
         ImGui::End();
         ImGui::PopStyleColor(2);
         ImGui::PopStyleVar(3);

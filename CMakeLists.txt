@@ -110,8 +110,33 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/build_info.h CONTENT
 
 # dependencies: SDL3 from the checkout Gradle makes (its Java side goes into the APK), the rest fetched
 set(SDL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL)
+# (the desktop builds have no Gradle: git clone it here, or failing that download the source archive, no git needed)
+set(SDL_TAG release-3.4.16)
 if(NOT EXISTS ${SDL_DIR}/CMakeLists.txt)
-    message(FATAL_ERROR "SDL3 is missing from ${SDL_DIR}: the Gradle build clones it")
+    file(REMOVE_RECURSE ${SDL_DIR})
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        message(STATUS "SDL3: cloning ${SDL_TAG}")
+        execute_process(COMMAND ${GIT_EXECUTABLE} clone -q --depth 1 --branch ${SDL_TAG}
+                                https://github.com/libsdl-org/SDL.git ${SDL_DIR} RESULT_VARIABLE sdl_git)
+    endif()
+    if(NOT EXISTS ${SDL_DIR}/CMakeLists.txt)
+        message(STATUS "SDL3: downloading the ${SDL_TAG} source archive")
+        file(REMOVE_RECURSE ${SDL_DIR})
+        set(sdl_zip ${CMAKE_CURRENT_BINARY_DIR}/sdl-${SDL_TAG}.zip)
+        file(DOWNLOAD https://github.com/libsdl-org/SDL/archive/refs/tags/${SDL_TAG}.zip ${sdl_zip}
+             STATUS sdl_dl TLS_VERIFY ON)
+        list(GET sdl_dl 0 sdl_dl_code)
+        if(sdl_dl_code EQUAL 0)
+            file(ARCHIVE_EXTRACT INPUT ${sdl_zip} DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+            file(RENAME ${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL-${SDL_TAG} ${SDL_DIR})
+            file(REMOVE ${sdl_zip})
+        endif()
+    endif()
+    if(NOT EXISTS ${SDL_DIR}/CMakeLists.txt)
+        message(FATAL_ERROR "SDL3 is missing from ${SDL_DIR} and couldn't be fetched (git or download): clone "
+                            "https://github.com/libsdl-org/SDL (tag ${SDL_TAG}) there by hand")
+    endif()
 endif()
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
@@ -160,6 +185,13 @@ add_custom_command(OUTPUT ${VR_TOTEST}
                    COMMENT "Embedding TOTEST.md")
 
 # the clips of distant gunfire (src/game/audible.cpp), assets_audio/distant_shots.bin made by tools/make_distant_shots.py
+set(ROOM_ASSETS ${CMAKE_CURRENT_BINARY_DIR}/game/room_assets.h)
+file(GLOB ROOM_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_room/*)
+add_custom_command(OUTPUT ${ROOM_ASSETS}
+                   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_room.py
+                           ${CMAKE_CURRENT_SOURCE_DIR}/assets_room ${ROOM_ASSETS}
+                   DEPENDS ${ROOM_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_room.py
+                   COMMENT "the interrogation room's meshes and textures")
 set(DISTANT_SHOTS ${CMAKE_CURRENT_BINARY_DIR}/game/distant_shots.h)
 add_custom_command(OUTPUT ${DISTANT_SHOTS}
                    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
@@ -169,7 +201,7 @@ add_custom_command(OUTPUT ${DISTANT_SHOTS}
 
 # on-device: the same sources and settings as a static library, main_host, in place of libmain.so
 set(HOST_LIST ${RUNTIME_SOURCES} ${GAME_HOST_SOURCES} ${ANDROID_SOURCES} ${GEN_SOURCES} ${IMGUI_SOURCES}
-    ${CMAKE_CURRENT_BINARY_DIR}/image_sha1.cpp ${VR_STOCKS} ${VR_TOTEST} ${DISTANT_SHOTS})
+    ${CMAKE_CURRENT_BINARY_DIR}/image_sha1.cpp ${VR_STOCKS} ${VR_TOTEST} ${DISTANT_SHOTS} ${ROOM_ASSETS})
 if(BLACKQUEST_ONDEVICE)
     set(HOST_TARGET main_host)
     add_library(${HOST_TARGET} STATIC ${HOST_LIST})

@@ -3,9 +3,11 @@
 // recentering itself. Everything here runs on the Vulkan render thread except ApplyPad (game thread), Shutdown
 // (sdl's thread) and the watch thread, which reads the runtime's events while the game is paused and draws nothing.
 #include "xr.h"
+#include "room.h"
 
 #ifdef __ANDROID__
 #include <jni.h>
+#include <unistd.h>
 #endif
 #include <vulkan/vulkan.h>
 
@@ -69,6 +71,7 @@ uint32_t g_screen_images = 0;  // the quad screen's, after both eyes' in g_image
 // last in g_images, from g_panel_first
 XrSwapchain g_panel = XR_NULL_HANDLE;
 bool g_refresh_ext = false;  // XR_FB_display_refresh_rate enabled
+bool g_perf_ext = false, g_thread_ext = false;  // XR_EXT_performance_settings, XR_KHR_android_thread_settings (Quest)
 size_t g_panel_first = SIZE_MAX;
 VkExtent2D g_eye_extent{};
 // the views the frame being drawn is drawn with (located a frame ahead: draws run before the present that waits
@@ -505,12 +508,12 @@ bool Init() {
     ai.applicationVM = vm;
     ai.applicationActivity = keep;
     // (and the display's refresh rate, when the runtime offers it: VR SETTINGS)
-    const char* exts[3] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char* exts[5] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     uint32_t ext_count = 2;
     const void* next = &ai;
 #else
     // desktop: the system loader needs no init and the instance no activity
-    const char* exts[2] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char* exts[4] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     uint32_t ext_count = 1;
     const void* next = nullptr;
 #endif
@@ -522,6 +525,14 @@ bool Init() {
         for (const auto& p : props)
             if (!std::strcmp(p.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME))
                 exts[ext_count++] = XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME, g_refresh_ext = true;
+#ifdef __ANDROID__
+            // the Quest's clocks and cores (user 2026-12-15, from the TimeSplitters 2 VR port's ideas: its CPU and
+            // GPU held at sustained high, the renderer's thread marked for the compositor's scheduling)
+            else if (!std::strcmp(p.extensionName, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME))
+                exts[ext_count++] = XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME, g_perf_ext = true;
+            else if (!std::strcmp(p.extensionName, XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME))
+                exts[ext_count++] = XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME, g_thread_ext = true;
+#endif
     }
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO, next};
     std::strcpy(ci.applicationInfo.applicationName, "Black XR");
@@ -821,6 +832,7 @@ bool g_menu_plane = false;     // the paused menu's plane in play (vulkan.cpp Hu
 XrPosef g_menu_pose{{0, 0, 0, 1}, {0, 0, 0}};
 XrExtent2Df g_menu_size{};
 bool g_theater_up = false;     // the theater screen shown (its pose: g_screen_pose)
+bool g_room_eyes = false;      // this frame's eyes hold the interrogation room (room.h): the theater's layers go into it
 XrPosef g_screen_pose{{0, 0, 0, 1}, {0, 0, 0}};
 XrExtent2Df g_screen_size{};
 bool g_panel_up = false;       // the settings panel shown (its pose: g_ui_pose)
@@ -870,6 +882,21 @@ bool GameMenuPointer(float& u, float& v, bool& theater, bool& trigger) {
     float t;
     if (!c.live || PointerHit(c, u, v, t, theater) != 1) return false;
     trigger = c.trigger[1] > 0.5f;
+    return true;
+}
+
+bool RightAim(float origin[3], float dir[3], float& trigger, bool& a) {
+    Controls c;
+    {
+        std::lock_guard lock(g_controls_lock);
+        c = g_controls;
+    }
+    if (!c.live || !c.aim_ok[1]) return false;
+    XrQuaternionf aq{c.aim[1][0], c.aim[1][1], c.aim[1][2], c.aim[1][3]};
+    XrVector3f d = Rotate(aq, {0, 0, -1});
+    origin[0] = c.aim_pos[1][0], origin[1] = c.aim_pos[1][1], origin[2] = c.aim_pos[1][2];
+    dir[0] = d.x, dir[1] = d.y, dir[2] = d.z;
+    trigger = c.trigger[1], a = c.a;
     return true;
 }
 
@@ -969,6 +996,7 @@ bool RenderEye(int eye, EyeView& out) {
 }
 
 void ApplyRefreshRate();  // (below)
+void ApplyPerformance();  // (below)
 
 bool BeginFrame() {
     g_frame_begun = false;
@@ -1057,6 +1085,7 @@ bool BeginFrame() {
     }
     ReadControls();
     ApplyRefreshRate();
+    ApplyPerformance();
     if (!fs.shouldRender) g_no_render.fetch_add(1, std::memory_order_relaxed);
     return fs.shouldRender;
 }
@@ -1102,6 +1131,34 @@ void ApplyRefreshRate() {
         XrResult r = request(g_session, best);
         LOGR("xr: refresh rate %.0f Hz asked (%s; offered %u)", best, XR_SUCCEEDED(r) ? "ok" : ResultName(r), n);
     }
+}
+
+// once a session: the Quest's CPU and GPU asked to hold sustained high (its default lets them drop and rise, which the
+// recompiled game's CPU-heavy frames feel as hitches), and this thread (the one that begins each frame: the renderer's)
+// marked as the renderer's main for the headset's scheduler
+void ApplyPerformance() {
+#ifdef __ANDROID__
+    static XrSession done = XR_NULL_HANDLE;
+    if (!g_session || done == g_session) return;
+    done = g_session;
+    if (g_perf_ext) {
+        PFN_xrPerfSettingsSetPerformanceLevelEXT set = nullptr;
+        xrGetInstanceProcAddr(g_instance, "xrPerfSettingsSetPerformanceLevelEXT", reinterpret_cast<PFN_xrVoidFunction*>(&set));
+        if (set) {
+            XrResult c = set(g_session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT);
+            XrResult g = set(g_session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT);
+            LOGR("xr: performance levels sustained high: cpu %s, gpu %s", ResultName(c), ResultName(g));
+        }
+    }
+    if (g_thread_ext) {
+        PFN_xrSetAndroidApplicationThreadKHR set = nullptr;
+        xrGetInstanceProcAddr(g_instance, "xrSetAndroidApplicationThreadKHR", reinterpret_cast<PFN_xrVoidFunction*>(&set));
+        if (set) {
+            XrResult r = set(g_session, XR_ANDROID_THREAD_TYPE_RENDERER_MAIN_KHR, uint32_t(gettid()));
+            LOGR("xr: renderer thread %d marked: %s", int(gettid()), ResultName(r));
+        }
+    }
+#endif
 }
 
 XrSwapchain Chain(int eye) {
@@ -1172,6 +1229,8 @@ void SetIcons(const float (*at)[3], const float* size) {
         if (at) std::memcpy(g_icon_at[i], at[i], sizeof g_icon_at[i]);
     }
 }
+
+void SetRoomEyes(bool on) { g_room_eyes = on; }
 
 void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool score) {
     g_last_theater.store(theater || !Stereo(), std::memory_order_relaxed);
@@ -1394,6 +1453,50 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
     quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
     quad.subImage.swapchain = g_screen;
     quad.subImage.imageRect = {{0, 0}, {int32_t(kScreenW), int32_t(kScreenH)}};
+    if (g_room_eyes && g_views_valid) {
+        // the interrogation room (room.h): the eyes drawn with it, the game's frame on the folder (the menus) or the
+        // TV (films), the co-op panel on the folder's right page; the pointer follows the screen where it is
+        from_play = true;  // (leaving the room: the plain theater screen goes in front of the head again)
+        XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
+                                                  {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+        for (int e = 0; e < 2; e++) {
+            pv[e].pose = g_render_views[e].pose, pv[e].fov = g_render_views[e].fov;
+            pv[e].subImage.swapchain = g_eye_chain[e];
+            pv[e].subImage.imageRect = {{0, 0}, {int32_t(g_eye_extent.width), int32_t(g_eye_extent.height)}};
+        }
+        XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+        proj.space = g_local, proj.viewCount = 2, proj.views = pv;
+        float p[3], q[4], sz[2];
+        const bool show = room::ScreenQuad(p, q, sz);
+        if (show) quad.pose = {{q[0], q[1], q[2], q[3]}, {p[0], p[1], p[2]}}, quad.size = {sz[0], sz[1]};
+        XrCompositionLayerQuad side = quad;
+        side.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        side.subImage.swapchain = g_panel;
+        const bool on_page = panel && room::PanelQuad(p, q, sz);
+        if (on_page) side.pose = {{q[0], q[1], q[2], q[3]}, {p[0], p[1], p[2]}}, side.size = {sz[0], sz[1]};
+        const XrCompositionLayerBaseHeader* rl[3];
+        uint32_t n = 0;
+        rl[n++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj);
+        if (show) rl[n++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad);
+        if (on_page) rl[n++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&side);
+        g_ui_pose = on_page ? side.pose : quad.pose, g_ui_size = on_page ? side.size : quad.size;
+        {
+            std::lock_guard lock(g_menu_lock);
+            g_panel_up = on_page, g_theater_up = show && drawn;
+            g_screen_pose = quad.pose, g_screen_size = quad.size;
+        }
+        XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
+        ei.displayTime = g_display_time;
+        ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        ei.layerCount = drawn ? n : 0;
+        ei.layers = rl;
+        FrameReport(ei.layerCount);
+        XrResult r = xrEndFrame(g_session, &ei);
+        if (XR_FAILED(r)) LOG_FIRST(4, "xr: xrEndFrame failed (%s)", ResultName(r));
+        g_render_views[0] = g_next_views[0];
+        g_render_views[1] = g_next_views[1];
+        return;
+    }
     if (from_play && g_views_valid) {
         from_play = false;
         const XrPosef& h = g_render_views[0].pose;
