@@ -1,0 +1,8 @@
+- All: **Onslaught anywhere**: start Onslaught on any mission; it picks an open-sky arena up to 100 m across (smaller only where walls stop it), and doors stay shut so you're never boxed in.
+- All: **SECTION** row on the Onslaught menu: pick which part of a mission you fight in (missions with more than one part).
+- All: **random time of day** in Onslaught (night, overcast morning or afternoon; night levels stay night); co-op partners get the host's.
+- All: **enemies are aggressive**: they come straight at you without stop-start, fire once they see you, also target co-op partners, arrive in 2-3 groups from different directions, and throw grenades.
+- All: Onslaught shows **ONSLAUGHT and "survive the waves"** instead of the mission's name and objectives, with the in-game clock matching the time of day.
+- All: the Onslaught hud's **WAVE, ENEMIES, LIVES and SCORE** labels show again; the **$** sits higher.
+- All: the far-away gunshot **pop** only plays for shots over 100 m away.
+- All: the CO-OP page shows **only the mission's name**.

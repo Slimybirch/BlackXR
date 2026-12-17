@@ -284,7 +284,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
-             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps, kCoopConnection };
+             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps, kCoopConnection, kOnsSection };
 
 using rows::Kind;
 using rows::Row;
@@ -442,6 +442,7 @@ constexpr Row kModeRows[] = {
 };
 // ONSLAUGHT's own difficulty page (user 2026-12-10): each difficulty with its waves, locked till the one before is won
 constexpr Row kOnsRows[] = {
+    {Kind::Value, kOnsSection, "SECTION"},  // (user 2026-12-16: where in the level, 1-3; mission 1 its start alone)
     {Kind::Value, kOnsEasy, "EASY"},
     {Kind::Value, kOnsNormal, "NORMAL"},
     {Kind::Value, kOnsHard, "HARD"},
@@ -958,7 +959,7 @@ bool g_row_confirm = false;  // rows::SetConfirm
 // steps the value first when step is not zero
 std::string RowText(int id, int step, Settings& s = Get()) {
     char text[64] = "";
-    if (id >= kCoopStatus && id <= kCoopConnection) {
+    if (id >= kCoopStatus && id <= kOnsSection) {
         ::game::CoopRow(id - kCoopStatus, step, std::exchange(g_row_confirm, false), text);
         return text;
     }

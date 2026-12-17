@@ -87,6 +87,9 @@ X86_FUNC(sub_000D8B80) {
         g_tframe = mem::AllocSystem(0x40, 16), g_text = mem::AllocSystem(0x40, 16);
         std::memcpy(HostPtr(g_tframe), HostPtr(frame), 0x40);
         std::memcpy(HostPtr(g_text), HostPtr(text), 0x40);
+        // (headset 2026-12-16: the first now the caption's, scale 0 as it grows in: every word drawn at 0, unseen;
+        // waiting for a sized one left the stand-in strips up, no wave or enemies) the size of the earlier runs'
+        if (G<float>(g_tframe + 8) < 1.0f) G<float>(g_tframe + 8) = G<float>(g_tframe + 12) = 5.333f;
         game::g_hud_font = g_nframe != 0;
         LOGR("ons hud: the text font borrowed (%08X, scale %.3f)", R32(text), double(G<float>(frame + 8)));
     }

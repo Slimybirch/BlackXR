@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -170,6 +171,13 @@ struct Foe {
     float goal[3] = {}, last_at[3] = {}, hp_was = 0;
     uint64_t seen_at = 0, hit_at = 0, order_at = 0, moved_at = 0, crouch_at = 0, think_at = 0, rest_until = 0;
     bool sees = false, arrived = false;
+    bool los = false;   // a clear line to a player now (the nearest seen: target, its eye target_eye)
+    bool fire = false;  // in its burst: the game's fight, the target forced on its perception (SeenTarget)
+    uint32_t target = 0;
+    float target_eye[3] = {};
+    uint64_t burst_at = 0, burst_ms = 0, cover_until = 0;  // the burst's start and length; to cover until
+    uint64_t around_until = 0, stand_at = 0, grenade_at = 0;
+    float chase[3] = {};  // the player's place its straight run was given for (the steps toward it, MoveTo)  // round the player to another side (as near as its way goes, no line there)
 };
 
 enum class Phase { Waiting, Spawning, Fighting, Prize, Break, Over };
@@ -208,6 +216,27 @@ uint64_t g_down_at = 0;
 std::deque<std::string> g_hints;
 std::mt19937 g_rng{std::random_device{}()};
 uint32_t g_disarmed = 0;
+// onslaught anywhere (user 2026-12-16): on any level but Veblensk City Street (level 0, left as it is), the fight at a
+// random place among the level's enemy spawners, inside an invisible wall (100 m, smaller on small levels); the
+// enemies come from spawners outside it and hunt inward (Think). A joining copy takes the host's place
+bool g_anywhere = false, g_center_set = false;
+float g_center[3] = {}, g_radius = 100.0f;
+// the time of day (user 2026-12-16: random, not always night): 0 night, 1 an overcast morning, 2 mid afternoon; picked
+// as each level loads (the host's or offline), a joining copy taking the host's (coop's onslaught byte, 2 + it)
+std::atomic<int> g_look{0}, g_look_now{0};
+bool g_look_pending = false;
+// a wave's groups (user 2026-12-16: they all came from near each other; a few here and a few there): 2-3 places
+// round the fight, 60 degrees apart at least; each spawn from near the next group in turn
+std::vector<std::array<float, 3>> g_groups;
+uint32_t g_group_next = 0;
+uint32_t g_unit_target = 0;  // onslaught's section: the unit stepped on to before the arena is picked (0 none)
+uint64_t g_unit_since = 0;  // the arena set: the scene's look of its place to apply (BeforeLogic)
+constexpr const char* kLookTime[] = {"23:40hrs", "07:10hrs", "15:20hrs"};
+constexpr const char* kLookName[] = {"night", "an overcast morning", "mid afternoon"};
+// the levels lit as night by the game itself (user 2026-12-16: the border crossing, mission 2): night left as theirs,
+// the day looks a lift
+bool NightLevel(int level) { return level == 1; }
+uint64_t g_wall_hint = 0;
 
 // the prize: its choices (render thread draws them, the gun hand's ray picks one)
 std::mutex g_prize_lock;
@@ -277,12 +306,16 @@ int BehaviourFree() {
     return n;
 }
 
-// the level's enemy spawners (descriptor kind 3-9)
+// the level's enemy spawners (descriptor kind 3-9); anywhere: only the current unit's list (g_unit_list: the manager's
+// two lists are the two loaded units', as the triggers'; simulator 2026-12-16, section 2: the arena at a unit 1
+// spawner's place, the enemies from unit 2's 218 m off with no way between)
+int g_unit_list = -1;
 std::vector<uint32_t> EnemySpawners() {
     std::vector<uint32_t> out;
     uint32_t mgr = R32(kLogic);
     if (!mgr) return out;
     for (uint32_t list = 0; list < 2; list++) {
+        if (g_unit_list >= 0 && int(list) != g_unit_list) continue;
         uint32_t n = G<uint16_t>(mgr + 0x18 + list * 2), array = R32(mgr + 0x78 + list * 4);
         for (uint32_t i = 0; array && i < n && i < 4096; i++) {
             uint32_t s = R32(array + i * 4);
@@ -373,7 +406,9 @@ bool SeenByAny(X86Context& ctx, const float* feet) {
 // player, not too far; a far one for the snipers). The ones with a clear line to the player far ahead (user
 // 2026-12-09: the enemies idled: a level's own idle too till they see the player; one in sight fights, the ragdoll
 // test's pinned enemies shot at once)
-uint32_t PickSpawner(X86Context& ctx, const float* feet, bool far) {
+float Flat(const float* a, const float* b) { return std::hypot(a[0] - b[0], a[2] - b[2]); }
+
+uint32_t PickSpawner(X86Context& ctx, const float* feet, bool far, bool inside_ok = false) {
     std::vector<uint32_t> all = EnemySpawners();
     std::vector<std::pair<uint32_t, float>> w;
     float sum = 0;
@@ -399,15 +434,22 @@ uint32_t PickSpawner(X86Context& ctx, const float* feet, bool far) {
         // (user 2026-12-10: none made where any player can see it, 360 degrees: a spawner whose place is unknown, or
         // seen by a player, or within 12 m of one, is skipped; it was the reverse, the ones in sight wanted)
         if (!at || SeenByAny(ctx, at)) continue;
-        {
+        if (g_anywhere && g_center_set) {
+            // (anywhere: from outside the wall, the nearer it the likelier; inside only when outside has none free)
+            const float out = Flat(at, g_center) - g_radius;
+            if (out < 0 && !inside_ok) continue;
+            weight = out < 40 ? 8.0f : out < 80 ? 2.0f : 0.3f;
+        } else {
             float d = Dist(at, feet);
             weight = far ? (d < 25 ? 0.5f : d < 80 ? 5.0f : 0.5f)
                          : (d < 45 ? 8.0f : d < 70 ? 2.0f : d < 110 ? 0.3f : 0.05f);
         }
+        if (!g_groups.empty()) weight *= Flat(at, g_groups[g_group_next % g_groups.size()].data()) < 30.0f ? 12.0f : 0.15f;
         w.push_back({s, weight});
         sum += weight;
     }
     if (w.empty() || sum <= 0) return 0;
+    g_group_next++;
     float r = std::uniform_real_distribution<float>(0, sum)(g_rng);
     for (auto& [s, x] : w) {
         if (r < x) return s;
@@ -695,6 +737,51 @@ void MoveTo(X86Context& ctx, Foe& f, const float* goal, Order why) {
     f.order = why, f.order_at = NowMs(), f.arrived = false;
 }
 
+// a grenade thrown at a player's feet (user 2026-12-16: enemies throw them too): the game's maker 0x1DD000 (stdcall
+// mtx, velocity, 3, 0; edi the pool [0x2D1998]: hooks.cpp's for the player's), from its hand 1.6 m up, on a path
+// that lands at the feet in 0.9-1.8 s
+uint64_t g_grenade_at = 0;
+bool ThrowAt(X86Context& ctx, Foe& f, const float* feet) {
+    const uint32_t pool = R32(0x2D1998);
+    if (!pool) return false;
+    // (simulator 2026-12-16: one blew up another enemy in cover 8 m from the player) none near where it lands
+    for (const Foe& o : g_foes)
+        if (o.ch != f.ch && Alive(o) && Dist(&G<float>(o.ch + kCharPos), feet) < 8.0f) return false;
+    const float* at = &G<float>(f.ch + kCharPos);
+    float from[3] = {at[0], at[1] + 1.6f, at[2]};
+    const float dx = feet[0] - from[0], dy = feet[1] + 0.2f - from[1], dz = feet[2] - from[2];
+    const float flat = std::hypot(dx, dz);
+    if (flat < 1) return false;
+    from[0] += dx / flat * 0.5f, from[2] += dz / flat * 0.5f;  // (out of its own body)
+    const float t = std::clamp(flat / 12.0f, 0.9f, 1.8f), g = 9.81f;
+    const float v[4] = {(dx - dx / flat * 0.5f) / t, (dy + 0.5f * g * t * t) / t, (dz - dz / flat * 0.5f) / t, 0};
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(0x80, 16);
+    const float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, from[0], from[1], from[2], 1};
+    std::memcpy(HostPtr(buf), m, sizeof m);
+    std::memcpy(HostPtr(buf + 0x40), v, sizeof v);
+    static constexpr hle::Map kMake = hle::Make({hle::edi, hle::stack, hle::stack, hle::stack, hle::stack});
+    hle::Call(ctx, 0x1DD000, kMake, {pool, buf, buf + 0x40, 3, 0});
+    static int told = 0;
+    if (told++ < 30)
+        LOGR("onslaught ai: %08X throws a grenade %.0f m (%.1f s, v %.1f %.1f %.1f)", f.ch, double(flat), double(t),
+             double(v[0]), double(v[1]), double(v[2]));
+    return true;
+}
+
+// the mover given its own place: it stands (the gun's readying, action 31, waits for that)
+void StandStill(X86Context& ctx, Foe& f) {
+    const uint32_t ctl = R32(f.ch + kCharControl);
+    if (!ctl) return;
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(16, 16);
+    const float* at = &G<float>(f.ch + kCharPos);
+    const float v[4] = {at[0], at[1], at[2], 1.0f};
+    std::memcpy(HostPtr(buf), v, 16);
+    static constexpr hle::Map kMap = hle::Make({hle::ecx, hle::eax, hle::stack, hle::stack});
+    hle::Call(ctx, kMoveTo, kMap, {ctl + kMover, buf, 0, 0});
+}
+
 // there: our run popped (its record's done byte, brain +0x20 + index * 0x94 + 8: 0x187290 pops a done top), the
 // game's own fight goes on from there
 void Arrive(Foe& f) {
@@ -715,8 +802,9 @@ void Crouch(X86Context& ctx, Foe& f) {
 // a spot near the enemy the player can't see it at crouched, from where it can still fight: 16 ways round it at 3-9 m,
 // on a floor, 8-35 m from the player, not where another of ours is going. Half cover (seen standing, hidden
 // crouched) best, then full; the nearer the better
-bool FindCover(X86Context& ctx, const Foe& f, const float* eye, float* out) {
+bool FindCover(X86Context& ctx, const Foe& f, const float* eye, float* out, bool toward = false) {
     const float* at = &G<float>(f.ch + kCharPos);
+    const float now_d = Dist(at, eye);
     float best = 1e9f;
     const float a0 = std::uniform_real_distribution<float>(0, 6.2832f)(g_rng);
     for (float r : {3.0f, 5.0f, 7.0f, 9.0f})
@@ -727,6 +815,7 @@ bool FindCover(X86Context& ctx, const Foe& f, const float* eye, float* out) {
             c[1] = y;
             const float dp = Dist(c, eye);
             if (dp < 8.0f || dp > 35.0f) continue;
+            if (toward && dp > now_d - 1.0f) continue;  // (after a burst: nearer the player)
             bool taken = false;
             for (const Foe& o : g_foes)
                 taken |= &o != &f && o.order == Order::Cover && Dist(o.goal, c) < 2.0f;
@@ -780,6 +869,26 @@ bool PlayerWeak(uint32_t p) {
 }
 
 // one enemy's turn (about every 0.8 s each)
+// every player an enemy may shoot: this copy's (up) and each co-op partner's body on this copy (user 2026-12-16),
+// their characters and eyes
+int Targets(uint32_t* chars, float (*eyes)[3]) {
+    int n = 0;
+    if (const uint32_t p = Player(); p && R32(p + kCharState) == 0) {
+        const float* f = &G<float>(p + kCharPos);
+        chars[n] = p, eyes[n][0] = f[0], eyes[n][1] = f[1] + 1.6f, eyes[n][2] = f[2], n++;
+    }
+    for (int i = 0; i < coop::kMaxPlayers && coop::Networked(); i++) {
+        coop::PartnerScope scope(i);
+        const uint32_t body = coop::npcs::Body();
+        float f[3];
+        if (!body || R32(body + kCharState) != 0 || !coop::PartnerFeet(f)) continue;
+        chars[n] = body, eyes[n][0] = f[0], eyes[n][1] = f[1] + 1.6f, eyes[n][2] = f[2], n++;
+    }
+    return n;
+}
+
+constexpr uint64_t kBurstMs = 5000, kBurstMoreMs = 3000, kReloadMs = 4000;
+
 void Think(X86Context& ctx, Foe& f, uint64_t now) {
     // (on since 2026-12-10, user: the spawns hidden from every player need it to come and find them;
     // dev_onslaught_noai leaves the game's own AI alone)
@@ -794,7 +903,34 @@ void Think(X86Context& ctx, Foe& f, uint64_t now) {
     // 0x19C0E0), or a clear line within 60 m; heard: the player firing within 35 m
     const uint32_t ctl = R32(f.ch + kCharControl);
     const bool engaged = R32(ctl + 0x280) != 0xFFFFFFFFu;
-    f.sees = engaged || (d < 60.0f && ClearLine(ctx, head, eye));
+    // its gun readied (action 31, 0x19D470: weapon +0x04 with the character, only once the mover stands, +0x850 0 or
+    // 8): no order of ours, the mover stopped (user 2026-12-16, headset: they came in and never fired, 31 on top for
+    // 20 s at 4-18 m while our chase kept them moving; the simulator's player stood still and they fired)
+    {
+        uint32_t ti;
+        if (TopAction(ctl, ti) == 31) {
+            const uint32_t st = R32(ctl + 0x850);
+            if (st != 0 && st != 8 && now - f.stand_at > 700) StandStill(ctx, f), f.stand_at = now;
+            f.order = Order::None;
+            return;
+        }
+    }
+    // (user 2026-12-16: every enemy a player can see shoots) the nearest player with a clear line within 45 m
+    {
+        uint32_t chars[coop::kMaxPlayers + 1];
+        float eyes[coop::kMaxPlayers + 1][3];
+        const int n = Targets(chars, eyes);
+        // (within 45 m: simulator 2026-12-16, open ground, in sight at 110-118 m they stood and never came; past it
+        // they come on as unseen; was 150 m)
+        float best = 45.0f;
+        f.target = 0;
+        for (int i = 0; i < n; i++) {
+            const float di = Dist(head, eyes[i]);
+            if (di < best && ClearLine(ctx, head, eyes[i])) best = di, f.target = chars[i], std::memcpy(f.target_eye, eyes[i], 12);
+        }
+        f.los = f.target != 0;
+    }
+    f.sees = engaged || f.los;
     const uint32_t wc = R32(p + 0x29C);
     const bool heard = d < 35.0f * audible::HearScale() && wc && R32(wc + 0xD8) == 1;
     if (f.sees || heard) {
@@ -830,17 +966,78 @@ void Think(X86Context& ctx, Foe& f, uint64_t now) {
                      double(now - f.order_at) / 1000.0, double(Dist(at, f.goal)), R32(ctl + 0x850));
             // (refused, state 2 blocked or 3 busy firing: left to the game's own fight 3 s, not ordered again each
             // turn)
-            const uint32_t st = R32(ctl + 0x850);
-            if (st == 2 || st == 3) f.rest_until = now + 3000;
+            // (user 2026-12-16, headset: sent again at once they looked confused) left to the game's fight 3 s when
+            // it can shoot; else sent again (stop, go, stop)
+            if (engaged && f.los) f.rest_until = now + 3000;
             f.order = Order::None;
         }
-        if (engaged && running && (f.order == Order::Search || now - f.order_at > 4000)) {
+        if (engaged && f.los && running && now >= f.cover_until && (f.order == Order::Search || now - f.order_at > 4000)) {
             Arrive(f);
             f.order = Order::None;
         }
     }
     float to[3];
+    // (user 2026-12-16) in sight: a burst of 5-8 s, no run of ours over the game's fight (it fires only from under
+    // none), the seen player forced as its perception's target (SeenTarget); then 4 s to cover nearer that player
+    // (to reload), then again. The moves below only for the ones out of sight
+    if (f.los && now >= f.cover_until) {
+        if (!f.burst_at) {
+            f.burst_at = now, f.burst_ms = kBurstMs + std::uniform_int_distribution<uint64_t>(0, kBurstMoreMs)(g_rng);
+            // a grenade as a burst starts: 8-28 m, 35%, one an enemy each 15 s, one in all each 5 s
+            const float dt = Dist(at, f.target_eye);
+            if (dt > 8 && dt < 28 && now - f.grenade_at > 15000 && now - g_grenade_at > 5000 &&
+                std::uniform_int_distribution<int>(0, 99)(g_rng) < 35) {
+                const float feet[3] = {f.target_eye[0], f.target_eye[1] - 1.6f, f.target_eye[2]};
+                if (ThrowAt(ctx, f, feet)) f.grenade_at = g_grenade_at = now;
+            }
+        }
+        if (now - f.burst_at < f.burst_ms) {
+            f.fire = true;
+            {
+                static int told = 0;
+                static std::unordered_map<uint32_t, uint64_t> said;
+                uint32_t ti;
+                if (told < 120 && now - said[f.ch] > 1500) {
+                    told++, said[f.ch] = now;
+                    const uint32_t top = TopAction(ctl, ti);
+                    LOGR("onslaught ai: %08X firing? top action %u, +0x280 %d, perception %08X, %.0f m, its health %.0f", f.ch,
+                         top, int(R32(ctl + 0x280)), R32(ctl + 0x704), double(Dist(at, f.target_eye)), double(hp));
+                }
+            }
+            if (f.order != Order::None) Arrive(f), f.order = Order::None;
+            return;
+        }
+        f.fire = false, f.burst_at = 0, f.cover_until = now + kReloadMs;
+        const float* te = f.target_eye;
+        const float dt = Dist(at, te);
+        if (FindCover(ctx, f, te, to, true)) MoveTo(ctx, f, to, Order::Cover);
+        else if (dt > 12.0f) {
+            const float k = 5.0f / dt;  // none nearer: 5 m in
+            const float c[3] = {at[0] + (te[0] - at[0]) * k, at[1], at[2] + (te[2] - at[2]) * k};
+            MoveTo(ctx, f, c, Order::Cover);
+        } else Crouch(ctx, f);
+        static int told = 0;
+        if (told++ < 30) LOGR("onslaught ai: %08X burst over, to cover %.0f m from its target", f.ch, double(dt));
+        return;
+    }
+    f.fire = false;
+    if (!f.los) f.burst_at = 0;
+    if (now < f.cover_until) {  // on its way to cover, or down behind it
+        if (f.order == Order::Cover && f.arrived && now - f.crouch_at > 2000) Crouch(ctx, f);
+        return;
+    }
     if (now < f.rest_until) return;
+    // the game's own fight has it (its perception, no clear line of ours) within 40 m: left to it (user 2026-12-16,
+    // headset: our rushes over it were ended by the game within a second and sent again, back and forth)
+    // (simulator 2026-12-16: left to it they stood 40 s at 27 m with no line, never firing) no line of ours: the game's
+    // chosen one dropped (+0x280 -1: its fight stands it still) and on at the player below; forced back once in sight
+    // (within 20 m the game's fight kept: simulator 2026-12-16, 12-14 m below a ledge, our line blocked, they never
+    // shot while dropped)
+    if (engaged && !f.los && d > 20.0f) W32(ctl + 0x280, 0xFFFFFFFFu);
+    if (engaged && !f.los && d <= 20.0f) {
+        if (f.order != Order::None) Arrive(f), f.order = Order::None;
+        return;
+    }
     // 1. the player weak: the rushers (and anyone within 15 m who sees it) close in
     if (PlayerWeak(p) && (f.role == Role::Rush || (f.sees && d < 25.0f)) && d > 4.0f) {
         if (f.order != Order::Rush || now - f.order_at > 1500) {
@@ -850,14 +1047,35 @@ void Think(X86Context& ctx, Foe& f, uint64_t now) {
         }
         return;
     }
-    // 2. not seen for 1.5 s: search, the last known place first, then round it
-    if (!f.sees && now - f.seen_at > 1500) {
-        const bool known = g_known_at && now - g_known_at < 45000;
-        const float* target = known ? g_known : pl;  // (nothing known: toward the player's part of the map)
-        if (f.order != Order::Search || f.arrived || now - f.order_at > 12000) {
-            if (f.order == Order::Search && f.arrived && AroundPoint(ctx, target, to)) MoveTo(ctx, f, to, Order::Search);
-            else if (known) MoveTo(ctx, f, target, Order::Search);
-            else if (AroundPoint(ctx, target, to)) MoveTo(ctx, f, to, Order::Search);
+    // 2. not seen: straight at the nearest player, the goal kept fresh (user 2026-12-16: no stop, go, stop; was the
+    // last known place, then round it)
+    if (!f.los) {
+        const float* goal = pl;
+        {
+            uint32_t chars[coop::kMaxPlayers + 1];
+            float eyes[coop::kMaxPlayers + 1][3];
+            const int n = Targets(chars, eyes);
+            float best = 1e9f;
+            for (int i = 0; i < n; i++)
+                if (const float di = Dist(at, eyes[i]); di < best) best = di, goal = &G<float>(chars[i] + kCharPos);
+        }
+        // (simulator 2026-12-16: they stopped 14-19 m off, as near as their way went, with no line) stalled there 3 s:
+        // round to another side of the player 6 s
+        if (now < f.around_until && !f.arrived) return;
+        if (f.order == Order::Search && now - f.order_at > 2000 && (f.arrived || now - f.moved_at > 3000) &&
+            now >= f.around_until) {
+            float to2[3];
+            if (AroundPoint(ctx, goal, to2)) {
+                MoveTo(ctx, f, to2, Order::Search);
+                f.around_until = now + 6000;
+                return;
+            }
+        }
+        // (the next 12 m step given before the last one ends: no stop between them)
+        if (f.order != Order::Search || f.arrived || now - f.order_at > 2500 || Dist(f.chase, goal) > 4.0f ||
+            Dist(at, f.goal) < 5.0f) {
+            MoveTo(ctx, f, goal, Order::Search);
+            std::memcpy(f.chase, goal, 12);
         }
         return;
     }
@@ -939,6 +1157,7 @@ bool SpawnOne(X86Context& ctx, int wave) {
     int kind = PickKind(wave);
     const Kind& kd = kKinds[kind];
     uint32_t s = PickSpawner(ctx, feet, kd.far);
+    if (!s && g_anywhere) s = PickSpawner(ctx, feet, kd.far, true);
     if (!s) {
         static uint64_t told = 0;
         if (NowMs() - told > 5000) told = NowMs(), LOGR("onslaught: no spawner free (%zu enemy spawners)", EnemySpawners().size());
@@ -1006,9 +1225,11 @@ bool SpawnOne(X86Context& ctx, int wave) {
 int WaveTotal(int wave) { return std::min(kWaveMax, 4 + 2 * (wave - 1)); }
 int WaveAlive(int wave) { return std::min(kMaxAlive, 2 + wave); }
 
+void PickGroups();
 void StartWave(int wave) {
     g_wave = wave;
     g_total = WaveTotal(wave);
+    PickGroups();
     g_made = g_killed = 0;
     g_left = g_total;
     g_foes.clear();
@@ -1169,8 +1390,159 @@ bool PlayerDown() {
     return InPlay() && (st == 2 || st == 3);
 }
 
+// --- anywhere: the arena
+std::vector<std::array<float, 3>> SpawnerPlaces() {
+    std::vector<std::array<float, 3>> out;
+    for (uint32_t s : EnemySpawners()) {
+        uint32_t place = R32(s + 0x20);
+        if (!place) continue;
+        const float* at = &G<float>(place + 0x10);
+        if (std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]) && std::fabs(at[0]) < 1e5f &&
+            std::fabs(at[2]) < 1e5f)
+            out.push_back({at[0], at[1], at[2]});
+    }
+    return out;
+}
+
+void PickGroups() {
+    g_groups.clear(), g_group_next = 0;
+    const uint32_t p = Player();
+    if (!p) return;
+    const float* c = g_anywhere && g_center_set ? g_center : &G<float>(p + kCharPos);
+    std::vector<std::array<float, 3>> ok;
+    for (auto& q : SpawnerPlaces()) {
+        const float d = Flat(q.data(), c);
+        if (g_anywhere && g_center_set ? (d > g_radius && d < g_radius + 80) : (d > 25 && d < 110)) ok.push_back(q);
+    }
+    if (ok.empty()) return;
+    auto angle = [&](const std::array<float, 3>& q) { return std::atan2(q[0] - c[0], q[2] - c[2]); };
+    const size_t want = g_total >= 6 ? 3 : 2;
+    g_groups.push_back(ok[std::uniform_int_distribution<size_t>(0, ok.size() - 1)(g_rng)]);
+    while (g_groups.size() < want) {
+        float best = 0;
+        size_t pick = ok.size();
+        for (size_t i = 0; i < ok.size(); i++) {
+            float sep = 10;
+            for (auto& g : g_groups) {
+                float a = std::fabs(angle(ok[i]) - angle(g));
+                sep = std::min(sep, std::min(a, 6.2832f - a));
+            }
+            if (sep > best) best = sep, pick = i;
+        }
+        if (pick == ok.size() || best < 1.05f) break;  // (60 degrees)
+        g_groups.push_back(ok[pick]);
+    }
+    std::string s;
+    for (auto& g : g_groups) s += " " + std::to_string(int(std::lround(angle(g) * 57.3f))) + "deg";
+    LOGR("onslaught: wave %d's groups:%s (of %zu places)", g_wave.load(), s.c_str(), ok.size());
+}
+
+// the wall's radius: 100 m always (user 2026-12-16: the level's own edges stop it where it can't reach 100 m; was the
+// 40th percentile of the spawners' distances, 25-100 m, too small)
+float ArenaRadius(const float*, const std::vector<std::array<float, 3>>&) { return 100.0f; }
+
+void TeleportTo(const float* at) {
+    uint32_t world = R32(kWorld), p = Player();
+    if (!world || !p) return;
+    float* feet = &G<float>(p + kCharPos);
+    float* last = &G<float>(world + kWorldLastPos);
+    for (int i = 0; i < 3; i++) feet[i] = last[i] = at[i];
+}
+
+void SetArena(const float* c, const std::vector<std::array<float, 3>>& places, const char* how) {
+    std::memcpy(g_center, c, 12);
+    g_radius = ArenaRadius(c, places);
+    g_center_set = true;
+    g_look_pending = true;
+    std::memcpy(g_start, c, 12);  // (lives come back here)
+    TeleportTo(c);
+    LOGR("onslaught: anywhere on level %d at %.1f %.1f %.1f, the wall %.0f m (%s; %zu enemy spawners)", Level(),
+         double(c[0]), double(c[1]), double(c[2]), double(g_radius), how, places.size());
+    game::TestEvent("onslaught_anywhere");
+}
+
+// the host's (or offline) pick: a spawner's place with the most others within 100 m, at random among the top half
+// open sky over a place: no roof within 30 m up (user 2026-12-16: put in a building whose doors only the script
+// opens, no way out)
+bool Outdoors(X86Context& ctx, const float* p) {
+    const float a[3] = {p[0], p[1] + 1.7f, p[2]}, b[3] = {p[0], p[1] + 30.0f, p[2]};
+    return ClearLine(ctx, a, b);
+}
+
+void PickArena(X86Context& ctx) {
+    {
+        // the current unit's slot: its list of spawners
+        g_unit_list = -1;
+        const uint32_t world = R32(kWorld), current = world ? R32(world + 0x5AF0) : 0;
+        int list = -1;
+        for (uint32_t k = 0; world && k < 2; k++)
+            if (R32(world + 0x49D0 + k * 0x880 + 0x08) == current) list = int(k);
+        g_unit_list = list;
+        const uint32_t mgr = R32(kLogic);
+        LOGR("onslaught: anywhere: unit %u in slot %d; spawner lists %u and %u long", current, list,
+             mgr ? G<uint16_t>(mgr + 0x18) : 0, mgr ? G<uint16_t>(mgr + 0x1A) : 0);
+    }
+    auto places = SpawnerPlaces();
+    {
+        std::vector<std::array<float, 3>> out;
+        for (auto& q : places) if (Outdoors(ctx, q.data())) out.push_back(q);
+        LOGR("onslaught: anywhere: %zu of %zu spawner places under open sky", out.size(), places.size());
+        if (!out.empty()) places.swap(out);
+    }
+    if (places.empty()) {
+        LOGR("onslaught: anywhere: no spawner places, the level's start kept");
+        return;
+    }
+    std::vector<std::pair<int, size_t>> by;
+    for (size_t i = 0; i < places.size(); i++) {
+        int n = 0;
+        for (auto& q : places) n += Flat(places[i].data(), q.data()) < 100.0f;
+        by.push_back({n, i});
+    }
+    std::sort(by.begin(), by.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    const size_t top = std::max<size_t>(1, by.size() / 2);
+    const size_t pick = by[std::uniform_int_distribution<size_t>(0, top - 1)(g_rng)].second;
+    SetArena(places[pick].data(), places, "picked");
+}
+
+// every tick: a joining copy finds the host's place (the spawner place nearest the host once its waves run); the wall
+void ArenaTick(uint64_t now) {
+    if (!g_center_set) {
+        int wave = 0, left = 0;
+        bool over = false;
+        float f[3];
+        if (RunsWaves() || !coop::OnslaughtHost(wave, left, over) || wave < 1) return;
+        {
+            coop::PartnerScope scope(0);  // (the host is player 0)
+            if (!coop::PartnerFeet(f)) return;
+        }
+        auto places = SpawnerPlaces();
+        if (places.empty()) return;
+        size_t best = 0;
+        for (size_t i = 1; i < places.size(); i++)
+            if (Flat(places[i].data(), f) < Flat(places[best].data(), f)) best = i;
+        SetArena(places[best].data(), places, "the host's");
+        return;
+    }
+    uint32_t world = R32(kWorld), p = Player();
+    if (!world || !p || PlayerDown()) return;
+    float* feet = &G<float>(p + kCharPos);
+    const float d = Flat(feet, g_center);
+    if (d <= g_radius) return;
+    // past the wall: held at it
+    const float k = g_radius / d;
+    float* last = &G<float>(world + kWorldLastPos);
+    feet[0] = last[0] = g_center[0] + (feet[0] - g_center[0]) * k;
+    feet[2] = last[2] = g_center[2] + (feet[2] - g_center[2]) * k;
+    if (now - g_wall_hint > 6000) {
+        g_wall_hint = now;
+        Hint("THE FIGHT IS HERE: TURN BACK");
+        game::TestEvent("onslaught_wall");
+    }
+}
+
 // the first frame of play: where the mission starts
-void Start() {
+void Start(X86Context& ctx) {
     uint32_t world = R32(kWorld), p = Player();
     std::memcpy(g_start, &G<float>(p + kCharPos), 12);
     g_start_yaw = G<float>(world + kWorldController + kControllerYaw);
@@ -1192,6 +1564,20 @@ void Start() {
          double(g_start[1]), double(g_start[2]), double(g_start_yaw), EnemySpawners().size(),
          RunsWaves() ? "this copy runs the waves" : "the host runs the waves");
     game::TestEvent("onslaught_start");
+    // (user 2026-12-16: the border crossing's "day" was a lighter night: its sky stays night) night levels: night
+    if (NightLevel(Level()) && RunsWaves()) g_look = 0, g_look_now = 0;
+    LOGR("onslaught: the time of day %s (%s)", kLookName[g_look_now.load()], kLookTime[g_look_now.load()]);
+    g_anywhere = Level() != 0, g_center_set = false, g_unit_list = -1;
+    g_unit_target = 0;
+    if (g_anywhere && RunsWaves()) {
+        // (user 2026-12-16: anywhere in the level, sections 1-3 in the menu) section n: n - 1 units on from the start
+        const uint32_t unit = world ? R32(world + 0x5AF0) : 0;
+        if (const uint32_t info = world ? R32(world + 0x5AF4) : 0) LearnUnits(Level(), G<uint8_t>(info + 0x11));
+        if (Section() > 1 && unit) {
+            g_unit_target = unit + uint32_t(Section() - 1), g_unit_since = NowMs();
+            LOGR("onslaught: section %d: from unit %u on to %u", Section(), unit, g_unit_target);
+        } else PickArena(ctx);
+    }
 }
 
 // dev_onslaught_prize_<n>: the prize card's choice n (0-3) made 3 s after it's up, for tests without hands
@@ -1328,6 +1714,56 @@ void WaveTick(X86Context& ctx, uint64_t now) {
 
 }  // namespace
 
+int Look() { return g_look.load(); }
+std::atomic<int> g_section{1};
+int Section() {
+    // dev_onslaught_section_<n>: that section, for tests without the menu
+    static const int dev = [] {
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(app::ExeDir(), ec)) {
+            std::string n = e.path().filename().string();
+            if (n.rfind("dev_onslaught_section_", 0) == 0 && n.size() > 22) return std::clamp(std::atoi(n.c_str() + 22), 1, 3);
+        }
+        return 0;
+    }();
+    return dev ? dev : g_section.load();
+}
+void SetSection(int s) { g_section = std::clamp(s, 1, 8); }
+
+// each level's units (sections), learned as it loads (world+0x5AF4 +0x11), kept in onslaught_units.txt ("level
+// count" lines; user 2026-12-16: every part of a mission selectable); 0 not known yet
+std::mutex g_units_lock;
+std::map<int, int>& UnitsKnown() {
+    static std::map<int, int> m = [] {
+        std::map<int, int> r;
+        r[1] = 5;  // (mission 2: simulator 2026-12-16)
+        if (FILE* f = std::fopen((app::ExeDir() / "onslaught_units.txt").string().c_str(), "r")) {
+            int l, c;
+            while (std::fscanf(f, "%d %d", &l, &c) == 2) r[l] = c;
+            std::fclose(f);
+        }
+        return r;
+    }();
+    return m;
+}
+int SectionCount(int level) {
+    std::lock_guard lock(g_units_lock);
+    auto& m = UnitsKnown();
+    auto it = m.find(level);
+    return it == m.end() ? 0 : it->second;
+}
+void LearnUnits(int level, int count) {
+    std::lock_guard lock(g_units_lock);
+    auto& m = UnitsKnown();
+    if (count <= 0 || m[level] == count) return;
+    m[level] = count;
+    if (FILE* f = std::fopen((app::ExeDir() / "onslaught_units.txt").string().c_str(), "w")) {
+        for (auto& [l, c] : m) std::fprintf(f, "%d %d\n", l, c);
+        std::fclose(f);
+    }
+    LOGR("onslaught: level %d has %d units (sections)", level, count);
+}
+
 void SetRequested(bool on) {
     g_requested = on;
     LOGR("onslaught: %s for the next load", on ? "asked" : "off");
@@ -1341,7 +1777,13 @@ bool Requested() {
     return g_requested || dev || test_build;
 }
 
-bool Available(int level) { return level == 0; }
+bool Available(int level) { return level >= 0 && level < 16; }
+
+// asked for on this level: level 0 also by the dev marker and the test build (Requested), the others by the menu alone
+bool Wanted(int level) {
+    static const bool any = Dev("dev_onslaught_anywhere");  // (tests without hands: every level's)
+    return Available(level) && (level == 0 ? Requested() : g_requested.load() || any);
+}
 
 bool Active() { return g_active; }
 
@@ -1354,6 +1796,13 @@ bool BlockSpawners() { return g_active; }
 bool BlockScript() { return g_active; }
 
 bool Finishing() { return g_active && g_finishing; }
+
+uint32_t SeenTarget(uint32_t ch) {
+    if (!g_active || !ch) return 0;
+    for (const Foe& f : g_foes)
+        if (f.ch == ch && f.fire && Alive(f)) return f.target;
+    return 0;
+}
 
 void Status2(int& score, int& kills) { score = g_score, kills = g_kills; }
 
@@ -1405,17 +1854,67 @@ bool NoAllies() {
 // every death held (user 2026-12-10): the last life's ends in the end page (Finish)
 bool HoldDeath() { return g_active && PlayerDown() && !g_finishing; }
 
-void BeforeLogic(uint32_t mgr) {
+void BeforeLogic(X86Context& ctx, uint32_t mgr) {
     static const bool keep = Dev("dev_onslaught_keep_triggers");  // (to compare: the level's triggers left armed)
-    if (!g_active || !mgr || keep) return;
+    // (from the level's first logic tick, not only once Tick turns onslaught on: the same tick in practice, simulator
+    // 2026-12-16; mission 2's radio talk is not from these)
+    if (!mgr || keep || !(g_active || (R32(kWorld) && Wanted(Level())))) return;
+    // the arena's place: the scene's look (fog, light: 0x1C22E0 world+0x5C98, 0x1C2370 world+0x5C90) of the look
+    // trigger nearest it, as walking there would have set (user 2026-12-16: things unseen until a point minutes in,
+    // then all at once)
+    if (g_look_pending && g_center_set) {
+        g_look_pending = false;
+        uint32_t best = 0;
+        float best_d = 1e9f;
+        for (uint32_t list = 0; list < 2; list++) {
+            uint32_t n = G<uint16_t>(mgr + list * 2), triggers = R32(mgr + 0x48 + list * 4);
+            for (uint32_t i = 0; triggers && i < n && i < 8192; i++) {
+                uint32_t t = R32(triggers + i * 4);
+                bool look = false;
+                uint32_t outs = t ? R32(t + 0x10) : 0, k = t ? G<uint8_t>(t + 0x14) : 0;
+                for (uint32_t o = 0; outs && o < k; o++)
+                    if (uint32_t out = R32(outs + o * 4)) for (uint32_t v : kLookOutputs) look |= R32(out) == v;
+                if (!look) continue;
+                // its box (+0x70 the world-to-local axes, +0xA0 the offset, +0x130 the half sizes): how far outside
+                float sq = 0;
+                for (int a = 0; a < 3; a++) {
+                    float l = G<float>(t + 0xA0 + uint32_t(a) * 4);
+                    for (int j = 0; j < 3; j++) l += g_center[j] * G<float>(t + 0x70 + uint32_t(j) * 16 + uint32_t(a) * 4);
+                    const float out = std::max(0.0f, std::fabs(l) - G<float>(t + 0x130 + uint32_t(a) * 4));
+                    sq += out * out;
+                }
+                if (sq < best_d) best_d = sq, best = t;
+            }
+        }
+        if (best) {
+            static constexpr hle::Map kRun = hle::Make({hle::ecx, hle::stack});
+            uint32_t outs = R32(best + 0x10), k = G<uint8_t>(best + 0x14);
+            for (uint32_t o = 0; outs && o < k; o++)
+                if (uint32_t out = R32(outs + o * 4); out && (R32(out) == kLookOutputs[0] || R32(out) == kLookOutputs[1]))
+                    hle::Call(ctx, R32(R32(out) + 8), kRun, {out, Player()});
+            LOGR("onslaught: the arena's look from trigger %016llX, %.0f m from its box", (unsigned long long)Name(best + 8),
+                 double(std::sqrt(best_d)));
+        }
+    }
     // the level's triggers disarmed (its script's way in), each tick: a script may arm one again
     for (uint32_t list = 0; list < 2; list++) {
         uint32_t n = G<uint16_t>(mgr + list * 2), triggers = R32(mgr + 0x48 + list * 4);
         for (uint32_t i = 0; triggers && i < n && i < 8192; i++) {
             uint32_t t = R32(triggers + i * 4);
-            if (!t || !G<uint8_t>(t + kTriggerArmed) || R32(t + kTriggerMode) == 4) continue;
+            if (!t || !G<uint8_t>(t + kTriggerArmed)) continue;
             bool look = false;
             uint32_t outs = R32(t + 0x10), k = G<uint8_t>(t + 0x14);
+            {
+                static std::set<uint32_t> kept;
+                if (kept.size() < 60 && kept.insert(t).second) {
+                    std::string v;
+                    char b[12];
+                    for (uint32_t o = 0; outs && o < k && o < 12; o++)
+                        if (uint32_t out = R32(outs + o * 4)) std::snprintf(b, sizeof b, " %06X", R32(out)), v += b;
+                    LOGR("onslaught: trigger %016llX mode %u outputs%s", (unsigned long long)Name(t + 8), R32(t + kTriggerMode), v.c_str());
+                }
+            }
+            if (R32(t + kTriggerMode) == 4) continue;
             for (uint32_t o = 0; outs && o < k; o++) {
                 uint32_t out = R32(outs + o * 4);
                 for (uint32_t v : kLookOutputs) look |= out && R32(out) == v;
@@ -1445,15 +1944,28 @@ void Finish(X86Context& ctx) {
 
 void Tick(X86Context& ctx) {
     AiWatchTick();
-    bool want = Requested() && Available(Level()) && InPlay();
+    bool want = Wanted(Level()) && InPlay();
     if (want && !g_active) {
         g_active = true;
         g_started = false;
     }
     if (!g_active) return;
+    if (const int host = coop::OnslaughtHostLook(); host >= 0) g_look_now = host;  // (the host's time of day)
     if (!InPlay()) return;  // paused, a menu, loading: all waits
     uint64_t now = NowMs();
-    if (!g_started) Start();
+    if (!g_started) Start(ctx);
+    if (g_unit_target) {
+        // (the waves wait: the first one's clock starts once the arena is picked)
+        const bool there = coop::world::StepToUnit(ctx, g_unit_target);
+        if (there || (now > g_unit_since && now - g_unit_since > 40000)) {
+            if (!there) LOGR("onslaught: section: unit %u not reached in 40 s, the arena where it got", g_unit_target);
+            g_unit_target = 0;
+            PickArena(ctx);
+            g_play_at = now;
+        }
+        return;
+    }
+    if (g_anywhere) ArenaTick(now);
     // the hints, one at a time as the hud takes them
     if (!g_hints.empty() && ShowHint(g_hints.front())) g_hints.pop_front();
     // lives
@@ -1499,6 +2011,10 @@ void Tick(X86Context& ctx) {
 }
 
 void LevelReset() {
+    {
+        static std::mt19937 rng{std::random_device{}()};
+        g_look = int(rng() % 3), g_look_now = g_look.load();
+    }
     if (g_active) LOGR("onslaught: the level loads again: reached wave %d", g_wave.load());
     g_active = false;
     g_started = false;
@@ -1512,9 +2028,11 @@ void LevelReset() {
     g_wave = 0, g_left = 0, g_lives = kLives;
     g_deaths.clear();
     g_finishing = false;  // (the end page closed: restart or quit)
+    g_unit_target = 0, g_unit_list = -1;
     g_disarmed = 0;
     g_known_at = 0;
     g_hold.clear();
+    g_anywhere = false, g_center_set = false;
 }
 
 // the end page's words (the mission failed page's, MainUS.bin's ids; user 2026-12-10: only the kills and the score):
@@ -1528,7 +2046,7 @@ std::string ResultsText(uint32_t id) {
 }
 
 uint32_t Text(uint32_t id, uint32_t original) {
-    if (!Requested() || (R32(kWorld) && !Available(Level()))) return 0;
+    if (R32(kWorld) ? !Wanted(Level()) : !Requested()) return 0;
     // the loading screen (user 2026-12-10: as the mode): its tips ("black intel: ...") one line of onslaught's, and
     // the ids it asks for logged (to find the rest of its lines)
     if (!InPlay() && !g_finishing) {
@@ -1560,17 +2078,38 @@ uint32_t Text(uint32_t id, uint32_t original) {
             return it->second;
         }
     }
-    const char* text = id == kDaysEarlier ? "onslaught" : id == kTime ? "23:40hrs" : id == kFindShotgun ? "survive the waves" : nullptr;
+    // the caption and the first objective (user 2026-12-16: on every level, onslaught and the time of day's)
+    if (int host = coop::OnslaughtHostLook(); host >= 0) g_look_now = host;
+    else g_look_now = g_look.load();
+    const char* orig = original ? static_cast<const char*>(HostPtr(original)) : "";
+    auto time_like = [&] {
+        return std::strlen(orig) == 8 && std::strcmp(orig + 5, "hrs") == 0 && orig[2] == ':';
+    };
+    auto objective_like = [&] {
+        for (const char* v : {"find ", "eliminate ", "destroy ", "reach ", "get to ", "rendezvous ", "cross ",
+                              "gain access ", "fight your way", "secure ", "meet "})
+            if (std::equal(v, v + std::strlen(v), orig, orig + std::min(std::strlen(v), std::strlen(orig)),
+                           [](char a, char b) { return std::tolower(uint8_t(a)) == std::tolower(uint8_t(b)); }))
+                return true;
+        return false;
+    };
+    // the levels' names in the caption (veblensk's kept: "4 days earlier" is its first line)
+    static const std::set<uint32_t> kPlaces = {0xB84D4A47, 0xBF208E5E, 0x56432B6B, 0x512EEF72, 0xC827BEC8, 0xC191F2E3};
+    const char* text = id == kDaysEarlier || (InPlay() && kPlaces.count(id)) ? "onslaught"
+                       : id == kTime || (InPlay() && time_like()) ? kLookTime[g_look_now.load()]
+                       : id == kFindShotgun || (InPlay() && !g_finishing && objective_like()) ? "survive the waves"
+                                                                                               : nullptr;
     if (!text) return 0;
-    // in guest memory once each, 128 bytes at least: the hud's message box copies 127 (prompts.cpp)
+    // in guest memory once each, 128 bytes at least: the hud's message box copies 127 (prompts.cpp); written each
+    // time (the time of day's changes)
     static std::unordered_map<uint32_t, uint32_t> copies;
     auto [it, made] = copies.try_emplace(id, 0);
+    if (made) it->second = mem::AllocSystem(128);
+    if (it->second) {
+        std::memset(HostPtr(it->second), 0, 128);
+        std::memcpy(HostPtr(it->second), text, std::strlen(text));
+    }
     if (made) {
-        it->second = mem::AllocSystem(128);
-        if (it->second) {
-            std::memset(HostPtr(it->second), 0, 128);
-            std::memcpy(HostPtr(it->second), text, std::strlen(text));
-        }
         LOGR("onslaught: string %08X is \"%s\"", id, text);
     }
     return it->second;
@@ -1585,6 +2124,11 @@ using namespace onslaught;
 float OnslaughtNight() {
     // (user 2026-12-10: the loading screen after quitting flickered: the night stayed on while Active() outlived play)
     if (!onslaught::Active() || !InPlay()) return 0.0f;
+    // the day's looks: the light, and its colour's way (OnslaughtNightTint: 2 * the colour + the amount)
+    if (const int look = g_look_now.load(); look != 0) {
+        return look == 1 ? 0.85f : 1.05f;
+    }
+    if (NightLevel(Level())) return 0.0f;  // (night as the mission's own)
     // dev_onslaught_night_<percent>: the light left (0 or off: no night)
     static const float night = [] {
         std::error_code ec;
@@ -1597,7 +2141,14 @@ float OnslaughtNight() {
     return night;
 }
 
-float OnslaughtNightTint() { return 0.8f; }  // (mostly the moon's blue: was 0.55)
+float OnslaughtNightTint() {
+    // 2 * the colour (vulkan.cpp: 0 the moon's blue, 1 an overcast grey, 2 the afternoon's warm) + the amount
+    switch (g_look_now.load()) {
+    case 1: return 2 + 0.45f;
+    case 2: return 4 + 0.25f;
+    default: return 0.8f;  // (mostly the moon's blue: was 0.55)
+    }
+}  // (mostly the moon's blue: was 0.55)
 
 bool OnslaughtCardWanted() { return onslaught::Active() && g_prize_up && xr::Stereo(); }
 

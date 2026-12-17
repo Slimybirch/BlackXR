@@ -441,7 +441,8 @@ void Sample(State& s, uint64_t now) {
         int wave, left, lives;
         bool over;
         onslaught::Status(wave, left, lives, over);
-        s.onslaught = onslaught::Requested() ? 1 : 0;
+        // (2 + the time of day: older copies read it as on/off)
+        s.onslaught = onslaught::Requested() ? uint8_t(2 + onslaught::Look()) : 0;
         s.ons_wave = uint8_t(std::clamp(wave, 0, 255)), s.ons_left = uint8_t(std::clamp(left, 0, 255));
         s.ons_over = over ? 1 : 0, s.ons_out = onslaught::Active() && lives == 0 ? 1 : 0;
         int score = 0, kills = 0;
@@ -1062,6 +1063,11 @@ bool OnslaughtHost(int& wave, int& left, bool& over) {
     if (!h.onslaught) return false;
     wave = h.ons_wave, left = h.ons_left, over = h.ons_over != 0;
     return true;
+}
+int OnslaughtHostLook() {
+    if (!g_net || g_cfg.role != Role::Join || !HostHeard()) return -1;
+    const uint8_t o = g_players[0].remote.onslaught;
+    return o >= 2 && o <= 4 ? o - 2 : -1;
 }
 bool OnslaughtHostScore(int& score, int& kills) {
     if (!g_net || g_cfg.role != Role::Join || !HostHeard()) return false;

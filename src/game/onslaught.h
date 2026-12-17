@@ -15,7 +15,7 @@ namespace onslaught {
 // marker dev_onslaught in the app's folder. Any thread
 void SetRequested(bool on);
 bool Requested();
-bool Available(int level);  // the levels it runs on: 0 for now
+bool Available(int level);  // the levels it runs on: all (level 0 its own, the rest "anywhere": an arena in a wall)
 bool Active();              // requested and that level loaded: any thread
 void Status(int& wave, int& left, int& lives, bool& over);  // for co-op's state (coop.cpp): any thread
 void Status2(int& score, int& kills);                       // and the team's score and kills
@@ -25,13 +25,19 @@ bool BlockSpawners();               // coop_npcs.cpp 0x1B3070: the level's spawn
 bool BlockScript();                 // coop_world.cpp 0x1C2290 (objective actions), 0x1F45B0 (level complete)
 bool NoAllies();                    // 0x1B2BC0: no squad mates made (dev_onslaught_allies keeps them)
 bool HoldDeath();                   // coop_life.cpp: no mission failed (the last life's death: the results screen)
-bool Finishing();                   // the end page asked for (0x1F45C0, the mission failed page, its words onslaught's)
+bool Finishing();
+uint32_t SeenTarget(uint32_t ch);  // coop_npcs.cpp 0x1AD440: an enemy in its burst: the player it sees (this copy's or a partner's body), else 0
 void OnDeath(uint32_t ch, uint32_t by, uint32_t from);  // coop_world.cpp 0x205C60: a death, its killer and caller
 void KillScored(uint32_t flags);    // 0x1FF640 (the kill's score): its flags, 0x20 a head shot
 std::string DevCommand(X86Context& ctx, const std::string& what, const std::string& arg);  // ctl "onslaught ..."
-void BeforeLogic(uint32_t mgr);     // coop_world.cpp 0x1E7FF0 before the game: the level's triggers disarmed
+void BeforeLogic(X86Context& ctx, uint32_t mgr);     // coop_world.cpp 0x1E7FF0 before the game: the level's triggers disarmed
 void Tick(X86Context& ctx);         // and after it: the waves, lives, prizes
 void LevelReset();                  // coop_world.cpp LevelReset: a level (re)loads
+int Section();          // onslaught's section, 1-3 (vr_coop.cpp's SECTION row): the level's units stepped on to
+void SetSection(int s);
+void LearnUnits(int level, int count);  // its count, seen as it loads
+int SectionCount(int level);  // the level's sections (units) once it was loaded here, 0 not known yet
+int Look();  // the time of day picked for this level: 0 night, 1 an overcast morning, 2 mid afternoon
 uint32_t Text(uint32_t id, uint32_t original);  // prompts.cpp 0x1F3A80: onslaught's words (the caption, the loading
                                                 // screen's, the end page), 0 none; original the game's text
 

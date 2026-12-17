@@ -339,8 +339,7 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
         case 10:  // MISSION: left and right step through them, A opens the game's own mission select
             if (step && !confirm) g_mission = (g_mission + 8 + step) % 8;
             if (step && confirm) g_ask = 1;
-            put(std::string(kMissionName[g_mission]) +
-                (g_onslaught && onslaught::Available(kMissionLevel[g_mission]) ? " (ONSLAUGHT WIP)" : ""));
+            put(kMissionName[g_mission]);  // (user 2026-12-16: the mode shows on its own row; was " (ONSLAUGHT WIP)" too)
             break;
         case 12:  // MODE: STANDARD or ONSLAUGHT, where it runs
             if (!onslaught::Available(kMissionLevel[g_mission])) {
@@ -391,6 +390,21 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             if (step && confirm) g_ask = 2;
             put(std::string(kDifficultyName[g_difficulty]) + " - PRESS A");
             break;
+        case 20: {  // ONSLAUGHT's SECTION (user 2026-12-16): the level's units from its start; mission 1 its start
+            const uint32_t game = R32(layout::kGame);
+            const int level = game ? int(G<int8_t>(game + 0x2020C)) : -1;
+            if (level == 0) {
+                put("1 (THIS MISSION HAS ONE)");
+                break;
+            }
+            // (user 2026-12-16: every part of the mission: its units, known once it was loaded here; else up to 8,
+            // cut to its count at the load)
+            const int known = onslaught::SectionCount(level), n = known ? known : 8;
+            if (onslaught::Section() > n) onslaught::SetSection(n);
+            if (step) onslaught::SetSection((onslaught::Section() - 1 + n + step) % n + 1);
+            put(std::to_string(onslaught::Section()) + (known ? " OF " + std::to_string(known) : std::string()));
+            break;
+        }
         case 19:  // CONNECTION: DIRECT IP or ROOM CODE (user 2026-12-16), changed while not in a game
             if (step && !s.running && !s.pending) {
                 std::lock_guard<std::recursive_mutex> ui(app::UiLock());

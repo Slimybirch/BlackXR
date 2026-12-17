@@ -4453,3 +4453,130 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   code (`dev_coop_args`: `--coop-online <code>`): "joined room", "coop: joined EOS:...", the host saw player 1 join.
   Quest add-on and EOSSDK.init work. Not tested: a mission played over it, the menu pages on screen, Steam Frame.
 
+
+## 2026-12-16: Onslaught anywhere (built, not run)
+- Every level offers ONSLAUGHT (`Available`: levels 0-15). Level 0 (Veblensk City Street) runs as before; on the
+  others (`g_anywhere`) the host (or offline) picks a random enemy spawner's place (place record +0x20, its +0x10
+  x y z: the same read PickSpawner uses) from the half with the most other spawners within 100 m, puts the player
+  there (feet +0xA0 and the world's last position +0x1C0, as Respawn does) and makes it the lives' start.
+- The wall: 100 m across the ground (x, z) from that place, less on small levels (the distance of the 40th
+  percentile spawner, 25 m least); past it the player is held at it, a hint every 6 s. Enemies come from spawners
+  outside it (weighted 8 / 2 / 0.3 by 40 / 80 m past the wall), inside only when none outside is free; Think's
+  search brings them in.
+- Co-op: the joining copy waits for the host's wave 1, then takes the spawner place nearest the host's feet (player
+  0) as the centre (same level, same list: the host's pick) and moves its player there.
+- The dev marker and the ragdoll test build still turn on only level 0's (`Wanted`); the others only from the menu.
+
+## 2026-12-16: Onslaught, every enemy in sight shoots (built, not run)
+- Think: a clear line from the enemy's head to the player's eye within 150 m (was 60 m) is `los`; with it none of our
+  runs (rush, flank, cover, search) is put over the game's fight and any of ours is dropped (Arrive): the game fires
+  only from under none (2026-12-10 runs). The moves stay for the enemies out of sight.
+- The perception wrapper (coop_npcs.cpp 0x1AD440): after the game's, an Onslaught enemy with `los` and no target
+  (perception +4 0 or -1) gets the player's character there (onslaught::SeenTarget). Its log line gives the
+  perception's offset from the controller (+0x280 is thought to be perception +4: to confirm from it).
+- Not done: the co-op partner as a forced target (the line is to this copy's player alone).
+- (same day, later) Bursts and cover: an enemy in sight fires 5-8 s (`fire`, the forced target on), then 4 s to cover
+  nearer its target (FindCover's `toward`: a spot under its distance less 1 m; none: 5 m in, or crouched within 12 m),
+  then fires again. The run to cover isn't cut by the game's engagement (the 4 s rule waits for `cover_until`).
+  Reloading is the game's own (not forced).
+- Co-op partners as targets (onslaught Targets): this copy's player (up) and each partner's body on the host
+  (coop::npcs::Body under PartnerScope, alive, PartnerFeet); each enemy takes the nearest with a clear line, its
+  character forced on the perception (SeenTarget returns it).
+- (same day, simulator runs, PCVR on the Meta XR Simulator, dev_mission 1 + dev_autostart + the new marker
+  dev_onslaught_anywhere: every level's Onslaught without hands) Anywhere worked on level 1 (a random spawner place,
+  walls of 40 and 58 m, spawns 42-121 m out searching in). The perception is at controller +0x700, its target at
+  +0x704 (0x1AD440 writes [edi+4], edi = controller+0x700); forcing it alone: no shot in 40 s at 9-15 m.
+- **Why**: action 34's test 0x19C0E0 reads controller +0x280 (-1: push 22, idle/search; else 0x18AAA0 picks 35 or 36,
+  the fight). The controller's four slots are +0x160, +0x1C0, +0x220, +0x280 (0x60 each, 0x1D21F0 sets them up,
+  byte +4 their index); +0x280's dword holds the chosen target's squad slot ([AI]+0x22974, the player in slot 3
+  here). Set with the forced target (when -1): the enemies fired, the player 1200 to 732 in the first bursts.
+- Think's `engaged` (controller +0x280 != -1) reads the same field: right after all.
+
+## 2026-12-16: Onslaught's time of day, caption, wall, distant pop (user's Quest run of missions 2 and 3)
+
+- **Wall**: 100 m always (`ArenaRadius`); the level's own edges stop it where it can't reach (was the spawners' 40th
+  percentile, 25-100 m).
+- **Time of day**: random per level load (`LevelReset`): 0 night, 1 an overcast morning, 2 mid afternoon. The shader's
+  ext.w is now 2 * colour + amount (0 moon blue 0.42 0.62 1.15, 1 grey 0.86 0.92 1.02, 2 warm 1.15 1.0 0.8), ext.z
+  the light (night 0.5, morning 0.85, afternoon 1.05). Level 1 (the border crossing) is night already: night there is
+  the mission's own (no darkening), the day looks x1.8. Co-op: the host sends 2 + the look in its `onslaught` byte
+  (older copies read it as on/off, no size change); `coop::OnslaughtHostLook` on the joiner.
+- **Caption** (MainUS.bin read from the ISO, Language/Strings): on every level, in play, the levels' names
+  (B84D4A47 treneska border crossing, BF208E5E naszran town, 56432B6B naszran foundry, 512EEF72 graznei bridge,
+  C827BEC8 tivliz asylum, C191F2E3 spetriniv gulag) -> "onslaught"; any "dd:ddhrs" -> the look's time (23:40, 07:10,
+  15:20); objective-like strings (find/eliminate/destroy/reach/...) -> "survive the waves". Veblensk keeps its name,
+  "4 days earlier" -> "onslaught" as before.
+- **Co-op screen**: the mission row shows the name alone (the mode has its own row).
+- **Distant pop**: from 100 m (audible.cpp `from`, was 75: heard with the shooter in sight).
+- Not done: mission 2's start audio (not found: level speech is Speech.bks/speech.slb, music Music.bks per level).
+- **Enemies that didn't fire** (Quest log, mission 2): bursts ran with the player's health unchanged; the forced target
+  was written only when perception's target was empty, so ones holding another target never turned. Now forced over
+  any other target, and +0x280 set to the player's squad slot whenever it differs. Also: enemies the game was already
+  fighting (+0x280 set) but with no clear line got our rush every 2 s, ended by the game in ~1 s ("run ended by the
+  game", mover state 4) and sent again; now left to the game within 40 m, and any run the game ends rests 3 s.
+- The loading screen asks "mission briefing" (9ADFB9DD) on mission 2: likely the audio the user heard, unconfirmed.
+- **Mission 2's radio talk** (not found yet): not the level's triggers (all but visibility zones, outputs 28EB40, and
+  the scene's look, 28F0E0/28F0A4, are disarmed from the first logic tick, which runs 0.5 s after play begins). Not
+  CDirectSoundStream (no stream goes active in play). Sounds play through buffers from the sound library (0x08xxxx);
+  dev_dumpsound now logs each play's 3d flag and the stack's code addresses. At play start (simulator, mission 2):
+  a 16 kHz mono 62586-byte clip (stack 08FC42 08E4A9 08EAAA 081FF1 082069 ...) and a 32015 Hz pair of 110336-byte
+  buffers, not looping (stack 08FC42 0825E9 0BD312 08EAAA): either may be the radio; all report 3d 0.
+
+## 2026-12-16 (later): Onslaught doors, pop-in, night levels, enemies coming in (user's second Quest run)
+
+- **Doors** (user: put in a building, out only by blowing the door): the arena only at spawner places with open sky
+  (`Outdoors`: a clear line 1.7 to 30 m up); mission 2: 46 of 52.
+- **Pop-in** (things unseen until a point minutes in, then all at once): the scene's look triggers (outputs 0x28F0A4
+  `0x1C22E0` world+0x5C98, 0x28F0E0 `0x1C2370` world+0x5C90; vtable slot 2, thiscall, ret 4) are only crossed walking
+  from the start. After the arena's teleport the look trigger whose box (+0x70 axes, +0xA0 offset, +0x130 half sizes)
+  is nearest the centre has its look outputs run (BeforeLogic, now given ctx). Simulator: run, 99 m from its box;
+  the pop-in itself not seen there.
+- **Night levels** (the border crossing's "day" was a lighter night: the sky stays night): night levels (level 1) roll
+  night only; the x1.8 lift removed.
+- **Enemies** (headset: forced every 0.2 s for 12 s at 23-31 m, health never moved; stop, go):
+  - MoveTo moves in steps of at most 12 m; each step arrived, Arrive popped the run, the next tick sent another:
+    stop, go. Out of sight now: straight at the nearest player (the chase place kept, `Foe::chase`), the next step
+    given within 5 m of the last one's end; stalled 3 s (no line where its way ends): 6 s to a place round the player
+    (AroundPoint). The search to the last known place and round it is gone.
+  - Engaged by the game with no line of ours: +0x280 set -1 (its fight stood them still, 40 s at 27 m), our run not
+    ended by `engaged` unless in sight; a run the game ends rests 3 s only when in sight.
+  - Simulator, mission 2: in from 117 m, firing (top action 20) at 11 and 27 m, the player 1200 -> 862 -> 550 -> 103,
+    down. `onslaught ai: ... firing?` logs each firing enemy's top action, +0x280 and perception every 1.5 s.
+
+## 2026-12-16 (third run): Onslaught sections, enemies readying their guns
+
+- **Nobody fired (headset)**: the firing ones sat in action 31 (vtable 0x28D4F4, object brain +0xAF4; update
+  0x19D470): the gun readied (the controller's weapon, list +0xD20 index +0xD25, its +0x04 with char +0x8C) only once
+  the mover stands (+0x850 0 or 8, else waits, 0x192500(0)); our chase kept the mover going. Now: 31 on top -> no
+  order of ours and the mover given its own place (`StandStill`, 0x18D4B0) every 0.7 s while it moves. Action 20's
+  object brain +0x9C0 (vtable 0x28BC90). The brain's action table: brain +0x718 + id*4 (0x182AC5.., the brain +0x940..).
+- **Fire range**: the line test for a target within 45 m (was 150): in sight at 110-118 m on open ground they stood in
+  the game's fight (action 30) and never came. Past 45 m they come on as unseen.
+- **Sections** (user: anywhere in the level, the farm, the bridge; sections 1-3 under ONSLAUGHT): the ONSLAUGHT page's
+  SECTION row (menu.cpp kOnsSection, vr_coop.cpp row 20; mission 1 one only). Section n: n - 1 units on from the
+  start, stepped as the co-op rescue does (`coop::world::StepToUnit`: the next slot loaded, ActivateNext 0x1C7620,
+  Advance 0x1B73B0), then the arena picked (the waves' clock from then; 40 s at most). Mission 2 has 5 units
+  (world+0x5AF4 +0x11); section 3 reached in 0.4 s, the player at -422 10 121, standing. dev_onslaught_section_<n>.
+- Open: the pop-in (the look trigger fired, still seen); mission 2's day (night levels roll night only: its sky).
+
+## 2026-12-16 (fourth run): sections by units, groups, enemy grenades, the hud's words
+
+- **Hud words gone** (headset screenshot: WAVE/ENEMIES/LIVES/SCORE missing, the numbers there): ons_hud.cpp borrowed
+  the first text draw's frame, now the caption's at scale 0.000 (5.333 before): borrowed only at scale > 1.
+- **The dollar** 5 in too low: xr.cpp at(0.008, 0.547) (was 0.42; metres at 1.5 m).
+- **Sections = units**: the SECTION row runs 1..the level's units, learned as it loads (world+0x5AF4 +0x11) into
+  onslaught_units.txt in the app's folder (mission 2: 5, known); unknown: up to 8, cut at the load.
+- **The current unit's spawners only** (`g_unit_list`): the logic manager's two spawner lists (+0x18 counts, +0x78
+  arrays) are the two loaded unit slots' (world+0x49D0 + k*0x880, +0x08 the unit). Section 2 of mission 2: unit 2 in
+  slot 1, 5 spawners (52 in the other); its enemies' runs ended at once (mover 0/2), stuck 57 m off: a poor section.
+  Section 3: unit 3 in slot 0, 42 spawners, fine.
+- **Groups**: each wave 2 (3 from 6 enemies) places among the spawners 0-80 m past the wall (else 25-110 m), 60 deg
+  apart at least; each spawn x12 near (30 m) the next group in turn, x0.15 elsewhere.
+- **Enemy grenades** (`ThrowAt`): the game's maker 0x1DD000 (edi the pool; mtx, velocity, 3, 0) from 1.6 m up, a
+  path landing at the player's feet in 0.9-1.8 s (g 9.81 assumed); as a burst starts 8-28 m, 35%, 15 s an enemy, 5 s
+  in all; none with another enemy 8 m from the landing. Simulator: thrown at 20 and 17 m; the first's blast killed an
+  enemy 8 m from the player (the player unhurt: short, or the radius): the landing not measured.
+- Within 20 m with no line of ours the game's fight is kept (its own target), no order of ours.
+- Hud words, take two (headset screenshot 2026-12-16, level 8: no sized text draw by wave 1, so the stand-in strips
+  stayed: LIVES and SCORE, no WAVE/ENEMIES): the first text draw borrowed again, its scale set to 5.333 (the earlier
+  runs') when under 1.

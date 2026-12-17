@@ -1412,7 +1412,8 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
             if (g_dollar.load(std::memory_order_relaxed)) {
                 // (the banks in the game's fonts, ons_hud.cpp: the strips off, the dollar left of the cash, the hud's
                 // 285,44 in the top middle's item, grown 1.25 and pulled: as big as the grenade icon, 0.072 m)
-                strip.pose = at(0.008f, 0.42f);  // (the hud's 322,27: between the score and the cash, one row)
+                // (the hud's 322,27: between the score and the cash, one row; user 2026-12-16: 5 in too low, was 0.42)
+                strip.pose = at(0.008f, 0.547f);
                 strip.subImage.imageRect = {{int32_t(kDollarX), 0}, {int32_t(kDollarPx), int32_t(kDollarPx)}};
                 strip.size = {0.05f, 0.05f};  // (the "$" a little bigger than the first strips')
                 lives.size = {};

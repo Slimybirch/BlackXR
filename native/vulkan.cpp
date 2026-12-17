@@ -1173,8 +1173,11 @@ struct VrShaderHooks : gpu::ShaderHooks {
                "}\n"
                "if (ext.z > 0) {\n"
                "    float l = dot(outc.rgb, float3(0.299, 0.587, 0.114));\n"
-               // (user 2026-12-10: mission 2's blue moonlight; was a blue grey, 0.62 0.74 1)
-               "    outc.rgb = lerp(outc.rgb, l * float3(0.42, 0.62, 1.15), ext.w) * ext.z;\n"
+               // ext.w: 2 * the colour + the amount (user 2026-12-16: onslaught's time of day): 0 the moon's blue
+               // (user 2026-12-10: mission 2's; was a blue grey, 0.62 0.74 1), 1 an overcast grey, 2 the afternoon's warm
+               "    float sel = floor(ext.w * 0.5);\n"
+               "    float3 tint = sel < 0.5 ? float3(0.42, 0.62, 1.15) : sel < 1.5 ? float3(0.86, 0.92, 1.02) : float3(1.15, 1.0, 0.8);\n"
+               "    outc.rgb = lerp(outc.rgb, l * tint, ext.w - sel * 2) * ext.z;\n"
                "}\n"
                "outc.rgb = saturate(outc.rgb);\n";
     }
@@ -4450,7 +4453,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (float night = ::game::OnslaughtNight();
         night > 0 && (world || gun || (listed && !a.pretransformed && !overlay)) &&
         !(SimpleState(s, kMBlendEnable) && SimpleState(s, kMDestBlend) == kBlendOneXbox)) {
-        c.ext[2] = gun ? std::min(1.0f, night * 1.6f) : night;  // the gun in the hand a little lit, as by the eye
+        // the gun in the hand a little lit, as by the eye (by day: as the world)
+        c.ext[2] = gun && night < 1 ? std::min(1.0f, night * 1.6f) : night;
         c.ext[3] = ::game::OnslaughtNightTint();
         dc = Constants(&c, sizeof(c));
         BindSet(set, vc.off, dc.off);

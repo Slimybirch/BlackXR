@@ -1031,6 +1031,26 @@ X86_FUNC(sub_001AD440) {
         }
     }
     __imp__sub_001AD440(ctx, base);
+    // onslaught (user 2026-12-16): an enemy with a clear line to the player and no target of its own takes the player
+    // (perception +4, the target its fight shoots at); it stayed unengaged at 25-35 m in sight (NOTES 2026-12-10)
+    if (perception && !(g_host && g_bodies && replaced && IsBody(R32(perception + 4)))) {
+        const uint32_t ctl = R32(perception), me = ctl ? R32(ctl + kControlChar) : 0;
+        const uint32_t target = R32(perception + 4);
+        if (const uint32_t player = onslaught::SeenTarget(me); player && target != player) {
+            // (user 2026-12-16: some in sight never fired: their perception held another target, left as it was)
+            W32(perception + 4, player);
+            // the fight's own test (0x19C0E0, action 34: controller +0x280 -1 idles it, 22) reads the chosen one: the
+            // target's squad slot (4 at [AI]+0x22974; 2 seen engaged), set here as perception would
+            int slot = -1;
+            for (int i = 0; ai && i < 4; i++)
+                if (R32(ai + kAiSquad + uint32_t(i) * 4) == player) slot = i;
+            if (slot >= 0 && R32(ctl + 0x280) != uint32_t(slot)) W32(ctl + 0x280, uint32_t(slot));
+            static int told = 0;
+            if (told++ < 40)
+                LOGR("onslaught ai: %08X in sight: the player forced over %08X (perception at controller+0x%X, "
+                     "squad slot %d)", me, target, perception - ctl, slot);
+        }
+    }
     if (replaced) {
         for (int i = 0; i < 4; i++) W32(ai + kAiSquad + uint32_t(i) * 4, original[i]);
         g_count.seen++;

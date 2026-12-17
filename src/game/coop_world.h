@@ -45,6 +45,7 @@ uint8_t WaitingUnit();           // the unit this copy's waiting advance is to, 
 void AskRescue();
 void AskRescueTo(int player);  // the rescue by that partner                // "get me out of here": this copy's units brought to the partner's, then the player
 void LevelReset();           // the level (re)loads: no enemy is known any more
+bool StepToUnit(X86Context& ctx, uint32_t target);  // onslaught's section: the units stepped on to target
 // stage 2: the one shot triggers fire for the partner's body too, after the logic tick 0x1E7FF0 of the manager
 void PartnerTriggers(X86Context& ctx, uint32_t mgr);
 

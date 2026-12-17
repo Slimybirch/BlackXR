@@ -1264,6 +1264,30 @@ void RescueTick(X86Context& ctx) {
 
 }  // namespace
 
+// onslaught's section (user 2026-12-16): this copy's units stepped on to `target` as the rescue does (the next one
+// loaded, activated, advanced to), one step a call; true there, or past the level's last unit
+bool StepToUnit(X86Context& ctx, uint32_t target) {
+    const uint32_t world = R32(kWorld);
+    if (!world) return false;
+    const uint32_t info = R32(world + kWorldLevelInfo), units = info ? G<uint8_t>(info + 0x11) : 0;
+    if (units) target = std::min(target, units);
+    if (g_stalled) Resume(ctx);
+    const uint32_t current = R32(world + kWorldUnit);
+    if (current >= target) return true;
+    if (R32(world + kWorldStream)) return false;  // a streaming step of the game's still going
+    const uint32_t s = SlotOfUnit(world, current + 1);
+    if (!s || R32(s) != kSlotLoaded) return false;  // still loading
+    if (!G<uint8_t>(s + kSlotActive2)) {
+        Activate(ctx, world, current);
+        LOGR("onslaught: section: unit %u activated", current + 1);
+        return false;
+    }
+    g_advance = {};
+    Advance(ctx, world, current + 1);
+    LOGR("onslaught: section: advanced to unit %u (of %u)", current + 1, units);
+    return false;
+}
+
 void AskRescue() {
     if (!g_net) return;
     if (g_stage < 6) {
@@ -1752,7 +1776,7 @@ X86_EXTERN_FUNC(__imp__sub_001E7FF0);
 X86_FUNC(sub_001E7FF0) {
     uint32_t mgr = ctx.esi;
     coop::control::BeforeTriggers();  // a test's "stand": the player in a trigger as the triggers are tested
-    onslaught::BeforeLogic(mgr);      // onslaught: the level's triggers disarmed
+    onslaught::BeforeLogic(ctx, mgr);      // onslaught: the level's triggers disarmed
     __imp__sub_001E7FF0(ctx, base);
     PartnerTriggers(ctx, mgr);
     coop::npcs::LogicTick(ctx);  // where the spawners' tick would make them: the host's enemies made here

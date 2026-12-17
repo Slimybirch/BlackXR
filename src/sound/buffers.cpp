@@ -40,9 +40,11 @@ static uint32_t NewBuffer(uint32_t desc, uint32_t out) {
 HLE_STDCALL(DirectSoundCreateBuffer, 2) { return NewBuffer(a[0], a[1]); }
 HLE_STDCALL(IDirectSound_CreateSoundBuffer, 4) { return NewBuffer(a[1], a[2]); }
 
+thread_local uint32_t t_esp = 0;  // (dev_dumpsound: the stack's code addresses logged)
 #define BUFFER(name, nargs)                                 \
     static uint32_t buf_##name(Voice& v, const Args& a);    \
     HLE_STDCALL(IDirectSoundBuffer_##name, nargs) {         \
+        t_esp = ctx.esp;                                    \
         std::lock_guard<std::recursive_mutex> lock(g_lock); \
         Voice* v = Find(a[0]);                              \
         return v ? buf_##name(*v, a) : kErrorFail;          \
@@ -87,8 +89,17 @@ static void DumpSound(const Voice& v) {
     uint32_t h = 2166136261u;  // fnv-1a over its first 256 bytes and its length
     for (uint32_t i = 0; i < std::min<uint32_t>(len, 256); i++) h = (h ^ p[i]) * 16777619u;
     h = (h ^ len) * 16777619u;
-    LOGR("sound: play %08X len %u tag %u ch %u rate %u freq %u loop %d hash %08X", start, len, v.tag, v.channels, v.rate,
-         v.freq, int(v.looping), h);
+    std::string calls;
+    for (uint32_t i = 0; t_esp && i < 64 && calls.size() < 80; i++) {
+        const uint32_t w = R32(t_esp + i * 4);
+        if (w >= 0x11000 && w < 0x290000) {
+            char b[12];
+            std::snprintf(b, sizeof b, " %06X", w);
+            calls += b;
+        }
+    }
+    LOGR("sound: play %08X len %u tag %u ch %u rate %u freq %u loop %d 3d %d hash %08X, stack%s", start, len, v.tag,
+         v.channels, v.rate, v.freq, int(v.looping), int(v.is3d), h, calls.c_str());
     static std::set<uint32_t> saved;
     if (!saved.insert(h).second || len > (4u << 20)) return;
     std::filesystem::create_directories(app::ExeDir() / "dumps");

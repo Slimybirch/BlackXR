@@ -429,7 +429,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
       clips onto theirs (weapons::AddMagazines)
 - [x] (built 2026-12-04, not run) the names over teammates in 3D: vr_tags.cpp, a quad over each partner's head
 - [ ] the mod's status line in VR; the go-to-teammate (F8 / L3+R3 in the mod) on a VR control; the down player's spectate in VR
-- [ ] room codes (EOS): see NOTES "room codes"; then a ROOM CODE row (create, join by code on the letter pad)
+- [x] (v0.8.0, 2026-12-16) room codes (EOS): see NOTES "room codes"; then a ROOM CODE row (create, join by code on the letter pad)
 - [ ] the player's body: the friendly soldiers' model (see Phase 7's list)
 - [ ] the partner's body (user 2026-12-04), its parts:
   - [x] (built, not run) the gun in the partner's hand on it (kVrBody's weapon name, the ally's _lod model by 0x1C5CD0)
@@ -561,13 +561,13 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 
 ## Co-op (user 2026-12-08)
 - [x] (done, user 2026-12-14: the right model shows) (user 2026-12-10) a partner's held gun drawn with its real model (the game's world model of the gun it holds, as a dropped gun's): the pistol grip is right but the gun in the partner's hand is flat, without detail
-- [ ] a health bar under each partner's name tag (vr_tags.cpp): small, made of little segments like the game's own
+- [x] (v0.7.0) a health bar under each partner's name tag (vr_tags.cpp): small, made of little segments like the game's own
       health bar, colour-coded the same way as the game's (its colours by how much is left); the partner's health
       sent with the tag's data (coop)
 
 ## Separate project: PC VR (user 2026-12-07, on hold)
-- [ ] (user 2026-12-11) the Builder builds the PC version too, once a PC version exists (a choice: Quest or PC)
-- [ ] (user 2026-12-11) a Steam Frame version that plays co-op with Quest players: find what the Frame runs (its OS, CPU,
+- [x] (v0.6.5) (user 2026-12-11) the Builder builds the PC version too, once a PC version exists (a choice: Quest or PC)
+- [x] (v0.6.5/v0.6.6) (user 2026-12-11) a Steam Frame version that plays co-op with Quest players: find what the Frame runs (its OS, CPU,
       OpenXR runtime, whether it takes an Android arm64 APK or needs a Linux arm64 build of the host), then the same
       co-op protocol (kProtocol) and xbe check on both so a Frame and a Quest can join each other; the name decided
       before it ships (BlackQuest is Quest-specific)
@@ -578,20 +578,27 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 ## From the user's list (2026-12-14)
 - [ ] (shipped v0.6.9, untested) co-op: the partner's gun 10 cm lower; distant gunfire and enemies hearing 3x as far
 - [ ] co-op: the shotgun behaves differently for the guest: needs a co-op run with the guest firing it and both logs ("coop: shot" lines)
-- [ ] melee on every gun: only the hand's own movement, with sound and damage where it hits; the Walther's melee animation still plays and its off-hand arm freaks out
+- [x] (v0.7.0, by the hand) melee on every gun: only the hand's own movement, with sound and damage where it hits; the Walther's melee animation still plays and its off-hand arm freaks out
 - [ ] ejection ports on the wrong side for guns modelled with the port on the left (dropped 2026-12-09, back on the user's list); shells out of the gun's own port
 - [ ] on the headset: test the first-launch build, the rebuild after an update, the HD conversion
-- [ ] co-op: grenades and rockets synced between players
+- [x] (built: coop_world.cpp sends every kind, hand grenades too; untested, TOTEST) co-op: grenades and rockets synced between players
 - [ ] Onslaught in co-op: player two gets mission 1's tags and friendly AI, and no wrist store
-- [ ] Onslaught AI: some enemies shoot, some don't; hearing and vision more aggressive, converging inside the perimeter, searching, shooting when they find the player(s)
+- [~] (2026-12-16 built twice; second: forced over any target, no rushes over the game's fight; not run) Onslaught AI: some enemies shoot, some don't; hearing and vision more aggressive, converging inside the perimeter, searching, shooting when they find the player(s)
+- [ ] Onslaught: mission 2's radio talk still plays (user 2026-12-16): not the triggers or streams; next, dump the start's clips (dev_dumpsound) for the user to pick the radio one (NOTES 2026-12-16)
 - [ ] lighting and frame rate: ideas from the TimeSplitters 2 VR repo
 - [ ] co-op: teammate names in 3D
 - [x] (done, user 2026-12-14) M249: lift the top cover by hand to reload; its right side
 - [ ] magnum: the speed loader at the chest; a game animation still takes over the hands
-- [ ] Onslaught at a random place on any level: a 100 m invisible wall (smaller on small levels), enemies spawn outside and hunt inward
-- [ ] binaural 3D audio (the TimeSplitters 2 repo; scope it first)
+- [x] (built 2026-12-16, not run: onslaught.cpp "anywhere") Onslaught at a random place on any level: a 100 m invisible wall (smaller on small levels), enemies spawn outside and hunt inward
+- [x] (v0.7.0, confirmed by the user 2026-12-16) binaural 3D audio (the TimeSplitters 2 repo; scope it first)
 - [ ] a VR-only multiplayer mode
 
-- [ ] co-op: the same partner body on every level: level 3's co-op body everywhere
-- [ ] PCVR / Steam Frame: update from inside VR: the game checks GitHub at launch, and on yes runs the Builder headless (a --build CLI with a desktop target, the tools kept from the first run), shows its progress on the VR panel, then restarts into the new exe; the Builder only run by hand once per device (the Quest already works this way)
+- [x] (v0.7.0, Naszran Town's squad mate) co-op: the same partner body on every level: level 3's co-op body everywhere
+- [x] (v0.7.0, PCVR) PCVR / Steam Frame: update from inside VR: the game checks GitHub at launch, and on yes runs the Builder headless (a --build CLI with a desktop target, the tools kept from the first run), shows its progress on the VR panel, then restarts into the new exe; the Builder only run by hand once per device (the Quest already works this way)
 - [ ] the update room (design: UPDATE_ROOM.md, the interrogation room, also the cutscene theater and the game's menus on its CRT, zoomed in): while an update builds (PCVR, Steam Frame, Quest), the player sits in a 3D room styled after the game's look but made of our own models and textures, no game assets (the game isn't built yet), with the panel showing the progress bar, the current step and the release's What's Changed list
+- [ ] (user 2026-12-16, big) co-op: shared enemy ownership: each enemy run by the copy of the player nearest it (its AI,
+      move, shots sent to all; a puppet elsewhere, as the joining copy's are now), handed over by the host when another
+      player is clearly closer (a margin against flipping), its AI state carried over (alert, target, cover, reload);
+      every copy puts the partners' bodies in its enemies' squad slots (only the host's does now); hits go to the
+      owner, the host settles kills, spawns, waves and level scripts. A new co-op protocol. Smaller step first: the
+      partners' positions sent more often with prediction, the host still the only one simulating

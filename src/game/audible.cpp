@@ -41,7 +41,8 @@ constexpr float kSpeedOfSound = 343.0f;
 // dev_audible in the app folder: "hear_scale from to min_dist volume" (defaults below)
 struct Settings {
     float hear = 3.0f;      // enemies hear shots this many times as far
-    float from = 75.0f;     // a shot further than this gets a distant clip too...
+    float from = 100.0f;    // a shot further than this gets a distant clip too (user 2026-12-16: was 75, heard with
+                            // the gun and its flash in sight)...
     float to = 600.0f;      // ...to this
     float min_dist = 45.0f; // heard at this / its distance
     float volume = 1.0f;
