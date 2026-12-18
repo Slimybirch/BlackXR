@@ -83,6 +83,8 @@ if(GIT_EXECUTABLE)
 endif()
 # desktop: the release it was built from, its target and how it updates (update.cpp's notice)
 file(STRINGS ${REPO}/VERSION BLACK_VERSION LIMIT_COUNT 1)
+# (a VERSION change configures again: a build kept its first version, 2026-12-18)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${REPO}/VERSION)
 # BUILD_TARGET picks the desktop one (the Builder passes it): steamframe on linux arm64 by default, else pcvr
 if(ANDROID)
     set(BLACK_TARGET "quest")

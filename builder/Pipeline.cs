@@ -373,7 +373,7 @@ public sealed class Pipeline {
     bool UseMingw;  // pcvr without Visual Studio: llvm-mingw's clang and its own runtime
 
     // where the desktop game keeps its files: SDL's pref path (native/main.cpp ExeDir), textures_hd in it
-    static string PcvrDataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "slimybirch", "blackxr");
+    public static string PcvrDataDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "slimybirch", "blackxr");
 
     enum Unpack { Zip, ZipStrip, TarStrip, Sysroot, VulkanHeaders }
     sealed class DesktopTool {

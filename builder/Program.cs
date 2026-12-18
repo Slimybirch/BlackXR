@@ -101,8 +101,30 @@ static class Program {
                         }
                     }
                 }
-                if (string.IsNullOrEmpty(settings.Iso) || !File.Exists(settings.Iso)) {
-                    log("The disc the Builder last used wasn't found: run the Builder once on this PC.");
+                // (user 2026-12-18: "couldn't find the disc" with Black.iso beside the game) the disc: the one the game
+                // loaded (--iso), else the window's last, else where the game looks (BLACK_ISO, its folder and data
+                // folder, the repo's root); kept as the window's for next time
+                int ii = Array.IndexOf(a, "--iso");
+                string disc = ii > 0 && ii + 1 < a.Length && File.Exists(a[ii + 1]) ? a[ii + 1] : null;
+                if (disc == null && !string.IsNullOrEmpty(settings.Iso) && File.Exists(settings.Iso)) disc = settings.Iso;
+                if (disc == null) {
+                    var places = new List<string>();
+                    string env = Environment.GetEnvironmentVariable("BLACK_ISO");
+                    if (!string.IsNullOrEmpty(env)) {
+                        if (File.Exists(env)) places.Add(env);
+                        else if (Directory.Exists(env)) places.AddRange(Directory.GetFiles(env, "*.iso"));
+                    }
+                    foreach (string d in new[] { Path.Combine(root, "dist", "pcvr"), Pipeline.PcvrDataDir, root })
+                        if (Directory.Exists(d)) places.AddRange(Directory.GetFiles(d, "*.iso"));
+                    disc = places.FirstOrDefault();
+                }
+                if (disc != null && disc != settings.Iso) {
+                    log("The disc: " + disc);
+                    settings.Iso = disc;
+                    settings.Save();
+                }
+                if (disc == null) {
+                    log("No disc found: put Black.iso beside BlackXR.exe, or run the Builder once on this PC.");
                     log("== FAILED");
                     w.Close();
                     Environment.Exit(1);

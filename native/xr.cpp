@@ -1278,6 +1278,9 @@ void ReleaseScreen(int eye) { xrReleaseSwapchainImage(Chain(eye), nullptr); }
 
 // the settings panel's quad to the right of a menu at `at` (its centre, upright, its yaw) of half width `half`, at
 // the same height, turned to face the head
+std::atomic<bool> g_panel_front{false};  // the panel over the menu (the update's prompt)
+void SetPanelFront(bool on) { g_panel_front.store(on, std::memory_order_relaxed); }
+
 XrPosef PanelBeside(const XrPosef& at, float half, float panel_w) {
     const XrQuaternionf& q = at.orientation;
     float rx = 1 - 2 * (q.y * q.y + q.z * q.z), rz = 2 * (q.x * q.z - q.w * q.y);  // the menu's +x
@@ -1285,7 +1288,9 @@ XrPosef PanelBeside(const XrPosef& at, float half, float panel_w) {
     if (l < 1e-3f) rx = 1, rz = 0, l = 1;
     rx /= l, rz /= l;
     // (dev_panelfront: over the menu itself, for screenshots from a headset that can't turn)
-    static const bool front = std::filesystem::exists(app::ExeDir() / "dev_panelfront");
+    // (and the update's prompt, user 2026-12-18: asked in front, over the menu: SetPanelFront)
+    static const bool front_dev = std::filesystem::exists(app::ExeDir() / "dev_panelfront");
+    const bool front = front_dev || g_panel_front.load(std::memory_order_relaxed);
     float d = front ? 0.0f : half + 0.08f + panel_w * 0.5f;
     XrPosef p;
     p.position = {at.position.x + rx * d, at.position.y, at.position.z + rz * d};

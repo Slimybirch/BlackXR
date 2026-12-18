@@ -19,6 +19,7 @@
 #include "image_symbols.h"
 #include "kernel/crypto.h"
 #include "kernel/disc.h"
+#include "host.h"
 
 extern const char kImageSha1[];  // the xbe recompiled into this library, written by CMake
 
@@ -425,7 +426,10 @@ int Search(GameFiles& game) {
                 continue;
             }
             CheckImage(*disc, iso);
-            if (consider(assets, iso, std::move(xbe), std::move(disc))) return 1;
+            if (consider(assets, iso, std::move(xbe), std::move(disc))) {
+                host::SetLoadedDisc(iso.string());  // (the in-headset update rebuilds from the same: update.cpp)
+                return 1;
+            }
         }
     }
 

@@ -7,3 +7,5 @@
 - All: the **fingers close onto what you hold**: magazines, grenades, the silencer, launcher rounds and the speed loader, touching them instead of a fixed curl.
 - All: **pistols held in both hands** (Glock, M9, magnum): the off hand wraps the grip over the gun hand with its thumb along the frame, as fitted by blackVR.
 - All: **racking pistol slides and the M16's T-handle** with blackVR's fitted hand: palm over the slide, fingers down its far side; on the M16 the thumb on the T's back and the index round its wing.
+- PCVR: **updates ask in the headset**: with a newer release out, the main menu shows what's new with UPDATE NOW or LATER; Update now rebuilds and restarts by itself.
+- PCVR: the in-headset update finds the disc the game is using (it failed with Black.iso beside the game).

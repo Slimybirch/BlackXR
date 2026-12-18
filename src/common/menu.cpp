@@ -90,6 +90,9 @@ namespace host {  // native/update.cpp: pcvr's update from the headset
 bool CanUpdateHere();
 void StartUpdate();
 int UpdateState(std::string& what);  // -1 none, 0..100, 101 done, -2 failed
+bool UpdateOffer(std::string& tag, std::vector<std::string>& changes);  // pcvr: a newer release to offer now
+void DismissUpdate();  // LATER: not asked again this run
+bool Updating();  // an update under way (its progress shown)
 }  // namespace host
 namespace app {
 
@@ -1398,9 +1401,52 @@ void DrawPanel() {
     const bool open = ImGui::Begin("##settings", nullptr, kFlags);
     if (open && xr::Active() && !::game::Opt().vr_setup_done) {
         DrawSetup(em);  // the first launch's cards, until done or skipped
+    } else if (std::string tag; open && [&] {
+                   static std::vector<std::string> ch;
+                   const bool offered = host::UpdateOffer(tag, ch);
+                   xr::SetPanelFront(offered || host::Updating());  // (and its progress)
+                   if (!offered) return false;
+                   // (user 2026-12-18) the update asked, in front: what's new, then UPDATE NOW or LATER. Solid
+                   // behind it (the menu showed through)
+                   {
+                       const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+                       ImGui::GetWindowDrawList()->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), IM_COL32(12, 13, 15, 250));
+                   }
+                   // this platform's lines (not the Quest's), their "All: " / "PCVR / Steam Frame: " prefix dropped
+                   std::vector<std::string> mine;
+                   for (const std::string& l : ch) {
+                       const size_t colon = l.find(": ");
+                       const std::string who = colon == std::string::npos || colon > 24 ? "" : l.substr(0, colon);
+                       if (who.find("Quest") != std::string::npos && who.find("PCVR") == std::string::npos) continue;
+                       mine.push_back(who.empty() ? l : l.substr(colon + 2));
+                   }
+                   ch.swap(mine);
+                   std::string head = "BLACK XR " + tag + " IS OUT";
+                   DrawTitle(head.c_str());
+                   ImGui::Separator();
+                   ImGui::Dummy(ImVec2(0, em * 0.4f));
+                   SetupText("WHAT'S NEW");
+                   const size_t shown = std::min<size_t>(ch.size(), 8);
+                   for (size_t i = 0; i < shown; i++) SetupText(("- " + ch[i]).c_str(), true);
+                   if (ch.size() > shown) SetupText(("...and " + std::to_string(ch.size() - shown) + " more").c_str(), true);
+                   if (ch.empty()) SetupText("A newer version is ready.", true);
+                   ImGui::Dummy(ImVec2(0, em * 0.6f));
+                   SetupText("It rebuilds here in a few minutes and starts again by itself.", true);
+                   ImGui::Dummy(ImVec2(0, em * 0.6f));
+                   const float half = ImGui::GetContentRegionAvail().x * 0.5f - em * 0.3f;
+                   if (SetupButton("UPDATE NOW", true, half, em)) host::StartUpdate();
+                   ImGui::SameLine();
+                   if (SetupButton("LATER", false, half, em)) host::DismissUpdate();
+                   return true;
+               }()) {
+        // (drawn above)
     } else if (std::string what; open && host::UpdateState(what) != -1) {
         // the update (pcvr): on the room's TV (room.cpp), its progress
         const int pct = host::UpdateState(what);
+        {
+            const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();  // (solid: the menu showed through)
+            ImGui::GetWindowDrawList()->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), IM_COL32(12, 13, 15, 250));
+        }
         DrawTitle("UPDATING BLACK XR");
         ImGui::TextWrapped("%s", what.c_str());
         if (pct >= 0) ImGui::ProgressBar(std::min(pct, 100) / 100.0f, ImVec2(-1, em * 1.6f));

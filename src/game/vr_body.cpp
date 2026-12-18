@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "app/app.h"
 #include "common/menu.h"
@@ -37,6 +38,10 @@ void SetMenuOpen(bool open);  // src/common/menu.cpp
 }
 
 namespace weapons { std::string HeldCode(); }  // weapons.cpp
+namespace host {
+bool UpdateOffer(std::string& tag, std::vector<std::string>& changes);  // native/update.cpp: pcvr's update to offer
+bool Updating();
+}  // namespace host
 namespace game {
 bool HudShown();  // hud.cpp: the player's hud drew in the last quarter second (a hint's pause too)
 bool VrDevModePress();  // vr_reload.cpp: dev_modeflip's press of the fire-mode button now
@@ -397,7 +402,11 @@ void VrPad(input::Pad& pad) {
         g_coop_below.store(coop_page && Opt().vr_setup_done, std::memory_order_relaxed);
         // (user 2026-12-09: on the right, where the VR settings window was, not under the menu)
         xr::SetPanelBelow(false);
-        bool show = paused || (title_menu && !Opt().vr_setup_done) || coop_page;
+        // (user 2026-12-18) and on the title menus while an update is offered or under way (pcvr: its prompt, in front)
+        static std::vector<std::string> unused;
+        std::string tag_unused;
+        const bool update_up = title_menu && (host::UpdateOffer(tag_unused, unused) || host::Updating());
+        bool show = paused || (title_menu && !Opt().vr_setup_done) || coop_page || update_up;
         static bool shown = false;
         if (show != shown) LOGR("vr body: the settings panel %s (page \"%s\")", show ? "beside the menu" : "away", page.c_str()), shown = show;
         app::SetMenuOpen(show);

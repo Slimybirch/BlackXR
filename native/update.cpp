@@ -2,6 +2,7 @@
 // the code below asks it and the panel's notice tells the player to run the Builder
 #include <atomic>
 #include <string>
+#include <vector>
 
 #ifdef __ANDROID__
 #include <jni.h>
@@ -67,9 +68,13 @@ void SetStartupCheck(bool on) {
 
 // the in-headset update is pcvr's (below): none here
 bool CanUpdateHere() { return false; }
+bool UpdateOffer(std::string&, std::vector<std::string>&) { return false; }
+void DismissUpdate() {}
 void StartUpdate() {}
 int UpdateState(std::string&) { return -1; }
 bool Updating() { return false; }
+void SetLoadedDisc(const std::string&) {}
+std::string LoadedDisc() { return {}; }
 
 }  // namespace host
 #else
@@ -104,6 +109,55 @@ namespace host {
 namespace {
 
 // the latest release's tag through the system's curl (windows 10+ and steamos ship it): no http library to link
+// the release's notes (the JSON's "body"): its "What's Changed" list, each "- " line, the markdown's ** dropped
+std::vector<std::string> g_changes_found;
+std::string JsonString(const std::string& body, const char* key) {
+    size_t k = body.find(std::string("\"") + key + "\"");
+    if (k == std::string::npos) return {};
+    size_t a = body.find('"', body.find(':', k) + 1);
+    if (a == std::string::npos) return {};
+    std::string out;
+    for (size_t i = a + 1; i < body.size(); i++) {
+        char ch = body[i];
+        if (ch == '"') break;
+        if (ch != '\\' || i + 1 >= body.size()) {
+            out += ch;
+            continue;
+        }
+        char e = body[++i];
+        if (e == 'n') out += '\n';
+        else if (e == 'r' || e == 't') out += ' ';
+        else if (e == 'u' && i + 4 < body.size()) {
+            const unsigned cp = unsigned(std::strtoul(body.substr(i + 1, 4).c_str(), nullptr, 16));
+            i += 4;
+            if (cp < 0x80) out += char(cp);
+            else if (cp < 0x800) out += char(0xC0 | (cp >> 6)), out += char(0x80 | (cp & 0x3F));
+            else out += char(0xE0 | (cp >> 12)), out += char(0x80 | ((cp >> 6) & 0x3F)), out += char(0x80 | (cp & 0x3F));
+        } else out += e;
+    }
+    return out;
+}
+std::vector<std::string> Changes(const std::string& notes) {
+    std::vector<std::string> out;
+    size_t at = notes.find("## What's Changed");
+    if (at == std::string::npos) return out;
+    std::string line;
+    for (size_t i = notes.find('\n', at); i != std::string::npos && i < notes.size(); ) {
+        size_t e = notes.find('\n', i + 1);
+        line = notes.substr(i + 1, e == std::string::npos ? std::string::npos : e - i - 1);
+        if (line.rfind("## ", 0) == 0) break;
+        if (line.rfind("- ", 0) == 0) {
+            std::string t;
+            for (size_t k = 2; k < line.size(); k++)
+                if (!(line[k] == '*' && k + 1 < line.size() && line[k + 1] == '*')) t += line[k];
+                else k++;
+            out.push_back(t);
+        }
+        i = e;
+    }
+    return out;
+}
+
 std::string LatestTag() {
     FILE* p = popen("curl -s -m 10 -H \"Accept: application/vnd.github+json\" "
                     "https://api.github.com/repos/Slimybirch/BlackXR/releases/latest", "r");
@@ -112,6 +166,7 @@ std::string LatestTag() {
     char buf[4096];
     for (size_t n; (n = std::fread(buf, 1, sizeof(buf), p)) > 0;) body.append(buf, n);
     pclose(p);
+    g_changes_found = Changes(JsonString(body, "body"));
     size_t k = body.find("\"tag_name\"");
     if (k == std::string::npos) return {};
     size_t a = body.find('"', body.find(':', k) + 1), b = a == std::string::npos ? a : body.find('"', a + 1);
@@ -136,6 +191,8 @@ bool Newer(const std::string& tag, const std::string& mine) {
 // the in-headset update (pcvr): the newer release's tag, its progress (-1 none, 0..100, 101 done, -2 failed)
 std::mutex g_up_lock;
 std::string g_tag, g_what;
+std::vector<std::string> g_changes;  // the newer release's "What's Changed" (the prompt)
+bool g_dismissed = false;            // LATER: not asked again this run
 std::atomic<int> g_pct{-1};
 
 // the player's choice kept beside the settings: the file's presence turns the startup check off
@@ -151,12 +208,15 @@ void CheckForUpdates() {
             return;
         }
         LOGR("Update: latest %s, this build %s", tag.c_str(), BLACK_VERSION);
+        // dev_update_offer: a newer one pretended (the prompt's test; the changes are the real release's)
+        if (std::filesystem::exists(app::ExeDir() / "dev_update_offer")) tag = "v9.9.9";
         if (!Newer(tag, BLACK_VERSION)) return;
         // pcvr updates through the Builder (it rebuilds the game from the player's disc); the steam frame's launcher
         // fetches and rebuilds on its own
         app::SetUpdateNotice("Black XR " + tag + " is out: " + std::string(BLACK_UPDATE_HOW));
         std::lock_guard lock(g_up_lock);
         g_tag = tag;
+        g_changes = g_changes_found;
     }).detach();
 }
 
@@ -202,6 +262,21 @@ bool CanUpdateHere() {
 #endif
 }
 
+// (user 2026-12-18: a prompt, not a button on the side panel) a newer release to offer: its tag and changes, while
+// it can be done here, isn't under way and wasn't put off this run
+bool UpdateOffer(std::string& tag, std::vector<std::string>& changes) {
+    if (!CanUpdateHere() || g_pct.load() != -1) return false;
+    std::lock_guard lock(g_up_lock);
+    if (g_dismissed || g_tag.empty()) return false;
+    tag = g_tag, changes = g_changes;
+    return true;
+}
+void DismissUpdate() {
+    std::lock_guard lock(g_up_lock);
+    g_dismissed = true;
+    LOGR("update: %s put off till the next start", g_tag.c_str());
+}
+
 int UpdateState(std::string& what) {
     std::lock_guard lock(g_up_lock);
     what = g_what;
@@ -209,6 +284,17 @@ int UpdateState(std::string& what) {
 }
 
 bool Updating() { return g_pct.load() != -1; }
+
+static std::mutex g_disc_lock;
+static std::string g_disc;
+void SetLoadedDisc(const std::string& path) {
+    std::lock_guard lock(g_disc_lock);
+    g_disc = path;
+}
+std::string LoadedDisc() {
+    std::lock_guard lock(g_disc_lock);
+    return g_disc;
+}
 
 void StartUpdate() {
 #ifdef _WIN32
@@ -241,6 +327,10 @@ void StartUpdate() {
         const auto log = root / "out" / "ingame_update.log";
         std::filesystem::remove(log, ec);
         std::wstring cmd = L"\"" + builder.wstring() + L"\" --update-build pcvr --log \"" + log.wstring() + L"\"";
+        // (user 2026-12-18: "couldn't find the disc" with Black.iso beside the game) the disc the game loaded, for
+        // the Builder to rebuild from (it only knew its own window's)
+        if (const std::string disc = LoadedDisc(); !disc.empty())
+            cmd += L" --iso \"" + std::filesystem::path(disc).wstring() + L"\"";
         STARTUPINFOW si{sizeof si};
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, root.wstring().c_str(), &si, &pi)) {

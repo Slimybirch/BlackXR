@@ -4742,3 +4742,27 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   (LayGrip "rack") skipped for them. Fingers and thumb from their fit while the slide's held. Their palms in our mesh:
   Glock (0.022, 0.080, -0.052) on the slide's top-left ahead of the rack point, M16 (0.068, 0.124, -0.085) left of and
   above the T. Simulator: "rack grasp" logged for GK1 and M16, the hand over the slide's top-left / the receiver's rear.
+
+## 2026-12-18: PCVR update as a prompt
+- update.cpp: the startup check keeps the release's notes (JSON "body", JsonString unescapes; Changes() takes the
+  "## What's Changed" list's "- " lines, ** dropped). host::UpdateOffer (tag, changes; while CanUpdateHere, not under
+  way, not put off) and DismissUpdate (LATER: this run only).
+- menu.cpp: a card in the settings panel after the first launch's setup: "BLACK XR vX IS OUT", WHAT'S NEW (this
+  platform's lines, the "All:" / "PCVR / Steam Frame:" prefix dropped, Quest-only ones left out; 8 at most), UPDATE NOW
+  (host::StartUpdate, as before) / LATER; drawn on a solid fill. xr::SetPanelFront puts the panel over the menu (as
+  dev_panelfront) while it's offered or under way; vr_body.cpp opens the panel on the title menus for it (it was
+  shut on the main menu since 2026-12-09).
+- dev_update_offer in the app folder pretends v9.9.9 (the real release's changes): the prompt's test.
+- CMakeLists.txt: VERSION a configure dependency (build-win had kept 0.8.1, so 0.8.3 looked newer).
+- Simulator: the card over the main menu, WHAT'S NEW with v0.8.3's line, UPDATE NOW / LATER. The update itself (the
+  Builder's --update-build) still untried end to end.
+- The update's disc (user 2026-12-18: "couldn't find the disc", Black.iso beside the game): the Builder's
+  --update-build only used its window's saved disc (%LOCALAPPDATA%\BlackQuest\builder.txt, empty here). Now the game
+  records the image it loaded (game_files.cpp -> host::SetLoadedDisc) and passes it as --iso; the Builder takes it,
+  else its window's, else BLACK_ISO, dist\pcvr, the game's data folder (%APPDATA%\slimybirch\blackxr), the repo root,
+  and saves it as the window's. Tried: BlackQuestBuilder.exe --update-build pcvr --iso <the data folder's Black.iso>
+  found it, rebuilt dist\pcvr, "== OK". The in-game button's restart still untried.
+- The in-headset update run end to end (simulator, 2026-12-18): dist\pcvr\BlackXR.exe with dev_update_offer, the
+  control channel's new "update" (host::StartUpdate, as UPDATE NOW): the card in front (91% "reading the guns'
+  animations"), the Builder rebuilt in ~30 s, "rebuilt; restarting", the new exe (built 12:50:59) up in the headset.
+  The progress card given the solid fill too. (Run from build-win it can't: the exe moved aside is the build folder's.)

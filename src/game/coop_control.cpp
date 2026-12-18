@@ -53,6 +53,10 @@ std::string DevDropPickup(X86Context& ctx, const std::string& want);  // weapons
 namespace weapons {
 bool GiveCode(X86Context& ctx, const std::string& code);  // weapons.cpp
 }
+namespace host {
+bool CanUpdateHere();  // native/update.cpp
+void StartUpdate();
+}
 
 namespace coop::control {
 
@@ -725,6 +729,11 @@ std::string Run(const std::string& line) {
         else if (c == "pitch") G<float>(ctl + kControllerPitch) = v;
         else G<float>(ctl + kControllerYaw) += v;
         return "ok";
+    }
+    if (c == "update") {  // update: the in-headset update's UPDATE NOW (pcvr: tests in the simulator)
+        if (!host::CanUpdateHere()) return "error no update here (no newer release, or not beside the Builder)";
+        host::StartUpdate();
+        return "updating";
     }
     if (c == "give") {  // give <CODE>: that gun into the inventory, as Onslaught's prize (blackquest tests: the AK mirror)
         if (a.size() < 2) return "error give <CODE>";
