@@ -4672,3 +4672,20 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   and BringIn as before. Logs "onslaught: placed at random" / "no random spot".
 - Onslaught last enemy marker (2026-12-17): onslaught.cpp sets its place (feet + 2.1 m) each wave tick while it is the only one left (g_left 1, all made); vr_tags.cpp adds it as a red tag (coop::Tag.enemy, never sent) on the partners' tag quads, through walls.
 - Onslaught shut sections (2026-12-17): level 5 section 6 started in three basement rooms with no way out (PickArena: 0 of 3 spawner places under open sky, it used them anyway). Such a section is now written to onslaught_shut.txt (level 5 section 6 built in) and the SECTION picker (vr_coop.cpp case 20) steps past it.
+
+## 2026-12-18: portingpete's HD Reimagined list (1,161 textures, ours 567)
+- Source: github.com/portingpete/Black-2006-Recomp textures/black-hd-reimagined.map (MIT; tools/hd_map_portingpete.map
+  and .LICENSE; found through guilhermehanti/BLACK-XBERecomp-HD-Textures, which has no licence: facts only). Lines
+  "key w h fmt pack_file". The key (learned from portingpete/xboxrecomp, branch black, src/nv2a/kelvin/kelvin_gpu.c
+  tex_pack_index, MIT): FNV-1a 64 over the top level's bytes taken as little-endian 64-bit words (not bytes), DXT1/3/5
+  and P8, 16 x 16 and up. Checked: 31 of 32 textures both lists pair agreed (dev_hdkeydump wrote their guest bytes).
+- tools/hd_fnv.py makes tools/hd_fnv.txt ("key file pack_file": a pack file ours converts reuses <our hash>.ktx2, 540;
+  552 others become pp-<name>.ktx2) and tools/hd_ours.txt. The converters (builder/HdPack.cs, ondevice HdJob.java)
+  make the pp- files and copy them as textures_hd/fnv.txt, ours.txt. Builder --convert <pack> <dest> does only that.
+- Loader (native/vulkan.cpp hd::): a texture ours has no file for looks its key up at upload (Theirs) and is aliased
+  to their file. Ours wins where both have one; "hd: lists differ" logs a different pack file (4 in a mission 1 run).
+- Protected (user: shells, grenades, AK rounds, M67, right sides): every texture the gun list draws (mark 2) is kept
+  from their list (Protect: learned at the draw, hd_protect.txt; 7 seeded from earlier "gun list texture" logs). Our
+  own images (M67, M433, AK round, stock bakes) are host images, never the pack's.
+- Leaves gone (user): the pack is PS2 alpha (128 opaque). For theirs only, where the game's texture reaches alpha 200+
+  and the BC3 file's endpoints top out at 150 or under, the endpoints are stretched to 255 at Read (linear in BC3).

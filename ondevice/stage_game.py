@@ -109,6 +109,8 @@ def main():
         f.write(h + '\n')
     print(f'toolchain.zip: {len(files)} files, {raw >> 20} MB -> {os.path.getsize(zpath) >> 20} MB, version {h}')
     shutil.copyfile(os.path.join(REPO, 'tools', 'hd_map.txt'), os.path.join(assets, 'hd_map.txt'))
+    for n in ('hd_fnv.txt', 'hd_ours.txt'):  # (portingpete's list in the game's terms: tools/hd_fnv.py)
+        shutil.copyfile(os.path.join(REPO, 'tools', n), os.path.join(assets, n))
 
     # the notices of everything the apk carries, shown by the build screen's Licenses
     lic = os.path.join(assets, 'licenses')
@@ -130,6 +132,7 @@ def main():
         'zydis.txt': [os.path.join(out, 'recomp-android', '_deps', 'zydis-src', 'LICENSE'),
                       os.path.join(out, 'recomp-android', '_deps', 'zydis-src', 'dependencies', 'zycore', 'LICENSE')],
         'SDL.txt': [os.path.join(REPO, 'third_party', 'SDL', 'LICENSE.txt')],
+        'portingpete-hd-map.txt': [os.path.join(REPO, 'tools', 'hd_map_portingpete.LICENSE')],
     }
     notices['glslang.txt'] = [os.path.join(deps, 'glslang-src', 'LICENSE.txt')]
     notices['dear-imgui.txt'] = [os.path.join(deps, 'imgui-src', 'LICENSE.txt')]

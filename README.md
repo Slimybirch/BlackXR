@@ -189,6 +189,10 @@ To build the Builder: `dotnet build builder -c Release`. To pack a release zip: 
   [toml++](https://github.com/marzer/tomlplusplus), [Dear ImGui](https://github.com/ocornut/imgui),
   [Zydis](https://github.com/zyantific/zydis) and the [OpenXR](https://www.khronos.org/openxr/) loader.
 - [bagasromadon](https://github.com/bagasromadon): the touch controls' button skin from black-android.
+- [Black-2006-Recomp](https://github.com/portingpete/Black-2006-Recomp) by portingpete (MIT): its list of which
+  *BLACK HD Reimagined* file replaces which Xbox texture (`tools/hd_map_portingpete.map`, its licence in
+  `tools/hd_map_portingpete.LICENSE`), about twice the textures of ours, and the way its key is computed.
+- *BLACK HD Reimagined* by HD REIMAGINED: the texture pack (not included).
 
 ## Licence
 

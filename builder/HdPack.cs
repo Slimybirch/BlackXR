@@ -226,6 +226,31 @@ public static class HdPack {
                 log("  " + pair.Value + ": " + e.Message);
             }
         }
+        // (2026-12-18) portingpete's list (tools\hd_fnv.txt, tools\hd_fnv.py: MIT, hd_map_portingpete.LICENSE): the pack
+        // files ours doesn't convert, as pp-<name>.ktx2, and the two lists the loader reads (fnv.txt, ours.txt)
+        string tools = Path.GetDirectoryName(Path.GetFullPath(map));
+        string fnv = Path.Combine(tools, "hd_fnv.txt"), oursList = Path.Combine(tools, "hd_ours.txt");
+        int theirs = 0;
+        if (File.Exists(fnv)) {
+            var jobs = new Dictionary<string, string>();
+            foreach (string line in File.ReadAllLines(fnv)) {
+                if (line.StartsWith("#")) continue;
+                string[] f = line.Split(' ');
+                if (f.Length >= 3 && f[1].StartsWith("pp-")) jobs[f[1]] = f[2];
+            }
+            foreach (var job in jobs) {
+                if (cancel()) return -1;
+                string src = Path.Combine(dir, job.Value), outFile = Path.Combine(dest, job.Key);
+                if (!File.Exists(src)) { missing++; continue; }
+                if (!(File.Exists(outFile) && File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(src))) {
+                    try { ConvertOne(src, outFile, cap); } catch (Exception e) { log("  " + job.Value + ": " + e.Message); continue; }
+                }
+                theirs++;
+                if (theirs % 50 == 0) log("  portingpete's: " + theirs + " / " + jobs.Count);
+            }
+            File.Copy(fnv, Path.Combine(dest, "fnv.txt"), true);
+            if (File.Exists(oursList)) File.Copy(oursList, Path.Combine(dest, "ours.txt"), true);
+        }
         // the upscaled ones beside it (out	extures_upscaled, <xbox hash>.png: Upscale.cs, the dump's textures the pack
         // has no match for), after the pack's: a pack image wins
         string up = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dest)), "textures_upscaled");
@@ -243,7 +268,7 @@ public static class HdPack {
                 ups++;
             }
         }
-        log("HD textures: " + done + " converted" + (missing > 0 ? ", " + missing + " pack images missing" : "") +
+        log("HD textures: " + done + " converted" + (theirs > 0 ? ", " + theirs + " more from portingpete's list" : "") + (missing > 0 ? ", " + missing + " pack images missing" : "") +
             (ups > 0 ? ", and " + ups + " upscaled" : ""));
         return done + ups;
     }

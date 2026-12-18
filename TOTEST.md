@@ -412,3 +412,4 @@ Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay
 - [ ] Onslaught: enemies appear at random spots 30-70 m off on their group's side, out of sight, and find their way to you (mission 1 section 5 too) (log: "onslaught: placed at random") (confirm)
 - [ ] Onslaught: the wave's last enemy gets a red LAST ENEMY tag over its head with its distance, seen through walls (Quest and PCVR) (log: "the last enemy marked") (confirm)
 - [ ] Onslaught SECTION on mission 6 (level 5) skips section 6 (the basement start); any section found with no outdoor start is skipped after (log: "left out of the picker") (confirm)
+- [ ] HD PACK with portingpete's list: many more surfaces HD (mission 1: ground, walls, props), leaves and foliage there, no gun, shell, grenade or right-side texture changed (log: "from portingpete's list", "alpha stretched", "kept from") (confirm)

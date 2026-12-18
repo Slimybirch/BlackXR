@@ -3947,6 +3947,93 @@ std::condition_variable g_cv;
 std::deque<uint64_t> g_want;
 std::deque<Data> g_ready;
 std::set<uint64_t> g_avail, g_asked;
+// (user 2026-12-18) portingpete's list too (Black-2006-Recomp, MIT: textures/black-hd-reimagined.map, 1,161 Xbox
+// textures to the same HD Reimagined pack, ours 567): its key is FNV-1a 64 of the texture's top level as the guest has
+// it (Fnv). The builder writes textures_hd/fnv.txt ("key file pack_file"); a texture ours has no file for looks its key up
+// there at upload and is aliased to that file. Ours wins where both have one (a differing pack file: logged)
+std::unordered_map<uint64_t, std::string> g_fnv;     // their key -> file in textures_hd
+std::unordered_map<uint64_t, std::string> g_fnv_pack; // their key -> its pack file (for the differing log)
+std::unordered_map<uint64_t, std::string> g_ours;    // our hash -> its pack file (textures_hd/ours.txt)
+std::unordered_map<uint64_t, std::string> g_alias;   // our hash -> their file (under g_lock: the loader reads it)
+// (user 2026-12-18: "shotgun shells, m203 and grenade launcher grenades, AK47 bullets, M67, right side weapon textures
+// don't get overwritten") every texture the hand's gun draws (the gun list: our shells and right sides sample the
+// gun's own texture, laid out for the Xbox's) takes nothing from their list: learned at the draw, kept in
+// hd_protect.txt; these seen in the logs before. Ours (what showed before) unchanged
+std::set<uint64_t> g_protect = {0x16f3f3ecd7c35f0dull, 0x24c308b38e5b288full, 0x2a25ce32896aaf93ull,
+                                0x998556a5f1cbab7dull, 0x9a09fff4fb842aaeull, 0xc17dabbb14e139dbull,
+                                0xef9ab7dba575edb3ull};
+int g_theirs = 0;
+// (user 2026-12-18: "leaves are gone") the pack is the PS2's alpha range (128 opaque): where the game's own texture
+// reaches full alpha and their file tops out at 150 or under, its BC3 alpha endpoints are stretched to 255 as it's
+// read (linear in BC3: the endpoints alone). Theirs only: ours shows as before. The game's texture's top alpha,
+// noted at the alias (under g_lock)
+std::unordered_map<uint64_t, int> g_guest_alpha;
+int GuestAlpha(uint32_t fmt, const uint8_t* p, size_t n) {
+    int a = 0;
+    if (fmt == 0x0C) return 255;  // DXT1: opaque texels are full alpha
+    if (fmt == 0x0E) {            // DXT3: 4-bit alphas in each block's first 8 bytes
+        for (size_t i = 0; i + 16 <= n && a < 255; i += 16)
+            for (int k = 0; k < 8; k++) a = std::max({a, (p[i + k] & 15) * 17, (p[i + k] >> 4) * 17});
+        return a;
+    }
+    if (fmt == 0x0F) {  // DXT5: the endpoints
+        for (size_t i = 0; i + 16 <= n && a < 255; i += 16) a = std::max({a, int(p[i]), int(p[i + 1])});
+        return a;
+    }
+    return 255;  // P8: its palette's (not looked at)
+}
+
+// their key (xboxrecomp's kelvin_gpu.c, MIT: learned there; 31 of 32 known pairs agreed, 2026-12-18): FNV-1a over the
+// top level as little-endian 64-bit words, for DXT1/3/5 and P8 textures 16 x 16 and up
+uint64_t Fnv(const uint8_t* p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull, w;
+    for (size_t i = 0; i + 8 <= n; i += 8) std::memcpy(&w, p + i, 8), h = (h ^ w) * 0x100000001b3ull;
+    return h;
+}
+
+// at an upload (render thread): ours has none for hash, theirs has the texture: aliased
+void Theirs(uint64_t hash, const uint8_t* p, size_t n, uint32_t fmt) {
+    static std::set<uint64_t> tried;
+    if (!tried.insert(hash).second) return;
+    const uint64_t key = Fnv(p, n);
+    auto it = g_fnv.find(key);
+    if (g_avail.count(hash)) {
+        // both lists have it: ours kept; a different pack file is worth a look (the review)
+        auto o = g_ours.find(hash);
+        if (it != g_fnv.end() && o != g_ours.end() && o->second != g_fnv_pack[key]) {
+            static int told = 0;
+            if (told++ < 40) LOGR("hd: lists differ for %016llx: ours %s, theirs %s", (unsigned long long)hash, o->second.c_str(), g_fnv_pack[key].c_str());
+        }
+        return;
+    }
+    if (it == g_fnv.end() || g_protect.count(hash)) return;
+    {
+        std::lock_guard lock(g_lock);
+        g_alias[hash] = it->second;
+        g_guest_alpha[hash] = GuestAlpha(fmt, p, n);
+    }
+    g_avail.insert(hash);
+    if (++g_theirs <= 5 || g_theirs % 50 == 0)
+        LOGR("hd: %d from portingpete's list (%016llx is their %016llx)", g_theirs, (unsigned long long)hash, (unsigned long long)key);
+}
+
+// a texture of the hand's gun (render thread): never theirs; true if it was (the caller drops its image)
+bool Protect(uint64_t hash) {
+    if (!g_protect.insert(hash).second) return false;
+    bool was;
+    {
+        std::lock_guard lock(g_lock);
+        was = g_alias.erase(hash) != 0;
+        g_asked.erase(hash);
+    }
+    if (was) g_avail.erase(hash);
+    if (FILE* f = std::fopen((app::ExeDir() / "hd_protect.txt").string().c_str(), "a")) {
+        std::fprintf(f, "%016llx\n", (unsigned long long)hash);
+        std::fclose(f);
+    }
+    LOGR("hd: %016llx kept from portingpete's list (a texture of the hand's gun)%s", (unsigned long long)hash, was ? ", its image dropped" : "");
+    return was;
+}
 
 void List() {
     static std::once_flag listed;
@@ -3957,7 +4044,25 @@ void List() {
             if (e.path().extension() != ".ktx2" || stem.size() != 16) continue;
             g_avail.insert(std::strtoull(stem.c_str(), nullptr, 16));
         }
-        LOGR("hd textures: %zu in textures_hd", g_avail.size());  // (the device's ASTC: logged at start)
+        auto lines = [](const std::filesystem::path& path, auto&& each) {
+            std::ifstream f(path);
+            std::string line;
+            while (std::getline(f, line))
+                if (!line.empty() && line[0] != '#') each(line);
+        };
+        const auto dir = app::ExeDir() / "textures_hd";
+        lines(dir / "fnv.txt", [](const std::string& l) {
+            char file[160] = {}, pack[160] = {};
+            unsigned long long key = 0;
+            if (std::sscanf(l.c_str(), "%llx %159s %159s", &key, file, pack) >= 2) g_fnv[key] = file, g_fnv_pack[key] = pack;
+        });
+        lines(dir / "ours.txt", [](const std::string& l) {
+            char pack[160] = {};
+            unsigned long long h = 0;
+            if (std::sscanf(l.c_str(), "%llx %159s", &h, pack) == 2) g_ours[h] = pack;
+        });
+        lines(app::ExeDir() / "hd_protect.txt", [](const std::string& l) { g_protect.insert(std::strtoull(l.c_str(), nullptr, 16)); });
+        LOGR("hd textures: %zu in textures_hd, %zu in portingpete's list, %zu kept from it", g_avail.size(), g_fnv.size(), g_protect.size());
     });
 }
 
@@ -3966,7 +4071,13 @@ void List() {
 bool Read(uint64_t hash, Data& out) {
     char name[32];
     std::snprintf(name, sizeof(name), "%016llx.ktx2", (unsigned long long)hash);
-    std::ifstream f(app::ExeDir() / "textures_hd" / name, std::ios::binary);
+    std::string file = name;
+    int guest_alpha = -1;
+    {
+        std::lock_guard lock(g_lock);
+        if (auto it = g_alias.find(hash); it != g_alias.end()) file = it->second, guest_alpha = g_guest_alpha[hash];
+    }
+    std::ifstream f(app::ExeDir() / "textures_hd" / file, std::ios::binary);
     std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     static const uint8_t kId[12] = {0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, '\r', '\n', 0x1A, '\n'};
     if (b.size() < 80 || std::memcmp(b.data(), kId, 12)) return false;
@@ -3984,6 +4095,19 @@ bool Read(uint64_t hash, Data& out) {
         if (!len || off + len > b.size()) return false;
         out.levels.emplace_back(b.begin() + off, b.begin() + off + len);
         out.bytes += len;
+    }
+    // theirs in BC3 (137, 138 srgb) with the PS2's alpha where the game's is full: the endpoints stretched
+    if (guest_alpha >= 200 && (out.fmt == 137 || out.fmt == 138) && !out.levels.empty()) {
+        int top = 0;
+        const auto& l0 = out.levels[0];
+        for (size_t i = 0; i + 16 <= l0.size(); i += 16) top = std::max({top, int(l0[i]), int(l0[i + 1])});
+        if (top > 0 && top <= 150) {
+            for (auto& l : out.levels)
+                for (size_t i = 0; i + 16 <= l.size(); i += 16)
+                    for (int k = 0; k < 2; k++) l[i + k] = uint8_t(std::min(255, (l[i + k] * 255 + top / 2) / top));
+            static int told = 0;
+            if (told++ < 20) LOGR("hd: %s's alpha stretched (top %d, the game's %d)", file.c_str(), top, guest_alpha);
+        }
     }
     return true;
 }
@@ -4099,7 +4223,23 @@ void VulkanBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInf
     tx.hash = 0;
     if (hd::On() && !d.cube && d.depth == 1 && !d.linear) {
         hd::List();
-        if (!hd::g_avail.empty()) tx.hash = TextureHash(d, p, tx.palette);
+        if (!hd::g_avail.empty() || !hd::g_fnv.empty()) {
+            tx.hash = TextureHash(d, p, tx.palette);
+            if (!hd::g_fnv.empty() && (d.format == 0x0B || d.format == 0x0C || d.format == 0x0E || d.format == 0x0F) &&
+                d.width >= 16 && d.height >= 16 && LevelSize(d, 0) % 8 == 0)
+                hd::Theirs(tx.hash, p, LevelSize(d, 0), d.format);
+            // dev_hdkeydump: ours' textures' guest bytes (the whole chain), to work out portingpete's key offline
+            static const bool keydump = std::filesystem::exists(app::ExeDir() / "dev_hdkeydump");
+            static int dumped = 0;
+            if (keydump && dumped < 40 && hd::g_ours.count(tx.hash)) {
+                dumped++;
+                std::error_code ec;
+                std::filesystem::create_directories(app::ExeDir() / "hdkey", ec);
+                char n[96];
+                std::snprintf(n, sizeof n, "%016llx_%u_%u_%02x_%u.bin", (unsigned long long)tx.hash, d.width, d.height, d.format, d.levels);
+                std::ofstream(app::ExeDir() / "hdkey" / n, std::ios::binary).write(reinterpret_cast<const char*>(p), TotalSize(d));
+            }
+        }
     }
     Transition(tx.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     uint32_t faces = d.cube ? 6 : 1;
@@ -4296,6 +4436,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (stereo_ && s.transforms[4][0] == 2.0f && hd::On() && stages.hash[0]) {
         // the gun list's textures, once each: does the HD pack have them (user 2026-11-29: with HD on the guns
         // didn't change)
+        for (int i = 0; i < 4; i++)
+            if (stages.hash[i] && hd::Protect(stages.hash[i]))
+                if (auto it = hd_.find(stages.hash[i]); it != hd_.end()) hd_bytes_ -= it->second.bytes, Retire(it->second.img), hd_.erase(it);
         static std::set<uint64_t> seen;
         if (seen.insert(stages.hash[0]).second)
             LOGR("hd: gun list texture %016llx (draw of %u indices): %s", (unsigned long long)stages.hash[0],

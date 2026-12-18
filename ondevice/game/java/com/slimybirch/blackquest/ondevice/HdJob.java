@@ -70,6 +70,14 @@ final class HdJob extends Job {
             for (String l; (l = r.readLine()) != null; ) lines.add(l);
         }
         List<String[]> pairs = HdConvert.readMap(lines);
+        // (2026-12-18) portingpete's list (tools/hd_fnv.txt: MIT, licenses/portingpete.txt): the pack files ours
+        // doesn't convert, as pp-<name>.ktx2; the loader reads fnv.txt and ours.txt beside them (copied below)
+        java.util.Set<String> pp = new java.util.HashSet<>();
+        for (String l : asset("hd_fnv.txt")) {
+            String[] f = l.split(" ");
+            if (l.startsWith("#") || f.length < 3 || !f[1].startsWith("pp-") || !pp.add(f[1])) continue;
+            pairs.add(new String[] {f[1].substring(0, f[1].length() - 5), f[2]});
+        }
         File dest = outDir(ctx);
         dest.mkdirs();
         unit = "textures converted";
@@ -113,8 +121,18 @@ final class HdJob extends Job {
         say(String.format(Locale.US, "HD textures: %d converted, %d already there, %d pack images missing, %d failed",
                 converted.get(), skipped.get(), missing.get(), failed.get()));
         if (stopRequested) return false;
+        for (String[] t : new String[][] {{"hd_fnv.txt", "fnv.txt"}, {"hd_ours.txt", "ours.txt"}})
+            java.nio.file.Files.write(new File(dest, t[1]).toPath(), asset(t[0]), StandardCharsets.UTF_8);
         // the game turns them on in VR SETTINGS > TEXTURES > HD PACK
         return failed.get() == 0;
+    }
+
+    private List<String> asset(String name) throws IOException {
+        List<String> out = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(ctx.getAssets().open(name), StandardCharsets.UTF_8))) {
+            for (String l; (l = r.readLine()) != null; ) out.add(l);
+        }
+        return out;
     }
 
     // RGBA as System.Drawing gives it to the pc converter: not premultiplied

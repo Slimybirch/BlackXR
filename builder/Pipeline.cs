@@ -446,7 +446,8 @@ public sealed class Pipeline {
             // them in the game's folder on the Frame at its first start
             string dest = BuildFor == Target.Pcvr ? Path.Combine(PcvrDataDir, "textures_hd") : Path.Combine(DistDir, "textures_hd");
             Directory.CreateDirectory(dest);
-            foreach (string f in Directory.EnumerateFiles(HdOut, "*.ktx2")) File.Copy(f, Path.Combine(dest, Path.GetFileName(f)), true);
+            foreach (string f in Directory.EnumerateFiles(HdOut, "*.ktx2").Concat(Directory.EnumerateFiles(HdOut, "*.txt")))
+                File.Copy(f, Path.Combine(dest, Path.GetFileName(f)), true);
             Log("HD textures: " + dest + " (turn them on in VR SETTINGS, GRAPHICS, TEXTURES: HD PACK)");
         }
         Progress(100, "Built: " + DistDir);
@@ -1098,7 +1099,7 @@ public sealed class Pipeline {
             "data=\"${XDG_DATA_HOME:-$HOME/.local/share}/slimybirch/blackxr\"\nmkdir -p \"$data\"\n" +
             "for f in \"$here\"/*.iso \"$here/vr_grips_disc.bin\"; do\n  [ -f \"$f\" ] && cp -u \"$f\" \"$data/\"\ndone\n" +
             "if [ -d \"$here/textures_hd\" ]; then\n" +
-            "  mkdir -p \"$data/textures_hd\" && cp -u \"$here\"/textures_hd/*.ktx2 \"$data/textures_hd/\" 2>/dev/null\nfi\n" +
+            "  mkdir -p \"$data/textures_hd\" && cp -u \"$here\"/textures_hd/*.ktx2 \"$here\"/textures_hd/*.txt \"$data/textures_hd/\" 2>/dev/null\nfi\n" +
             "export LD_LIBRARY_PATH=\"$here${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\nexec \"$here/BlackXR\" \"$@\"\n", new UTF8Encoding(false));
         Log("Steam Frame: " + DistDir + " (start it with BlackXR.sh)");
         return true;

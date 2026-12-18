@@ -32,6 +32,17 @@ static class Program {
                 Environment.Exit(0);
             }
         }
+        // --convert <pack> <dest>: the HD pack's textures alone (tools\hd_map.txt and portingpete's list) into dest (tests)
+        {
+            string[] a = Environment.GetCommandLineArgs();
+            int m = Array.IndexOf(a, "--convert");
+            if (m > 0 && m + 2 < a.Length) {
+                var w = new StreamWriter(Path.Combine(a[m + 2], "..", "hd-convert.log"), false) { AutoFlush = true };
+                int n = HdPack.Convert(a[m + 1], Path.Combine(root, "tools", "hd_map.txt"), a[m + 2], 1024, line => w.WriteLine(line), () => false);
+                w.Close();
+                Environment.Exit(n < 0 ? 1 : 0);
+            }
+        }
         // --sheet <pack> <dumps> <map> <png> <from> <step> <count>: a review sheet of the map's pairs
         {
             string[] a = Environment.GetCommandLineArgs();
