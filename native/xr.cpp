@@ -37,6 +37,9 @@
 #include "core/input.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
+#ifdef __ANDROID__
+#include "host.h"  // (BodyTrackingAllowed)
+#endif
 
 namespace xr {
 
@@ -51,6 +54,17 @@ constexpr float kScreenDistance = 2.6f;
 
 XrInstance g_instance = XR_NULL_HANDLE;
 XrSystemId g_system = XR_NULL_SYSTEM_ID;
+// body tracking (XR_FB_body_tracking; XR_META_body_tracking_fidelity: high, the Quest 3's cameras on the arms): the
+// elbows (the lower arms' joints) in local space, for the arms' solver (vr_gun.cpp VrTrackedElbow). VR SETTINGS,
+// ELBOW TRACKING turns it off. The Quest asks the player's leave first (com.oculus.permission.BODY_TRACKING)
+bool g_body_ext = false, g_fidelity_ext = false, g_body_failed = false;
+XrBodyTrackerFB g_body = XR_NULL_HANDLE;
+PFN_xrCreateBodyTrackerFB g_body_create = nullptr;
+PFN_xrDestroyBodyTrackerFB g_body_destroy = nullptr;
+PFN_xrLocateBodyJointsFB g_body_locate = nullptr;
+std::mutex g_elbow_lock;
+float g_elbow[2][3];
+int64_t g_elbow_ms = 0;
 XrSession g_session = XR_NULL_HANDLE;
 XrSpace g_local = XR_NULL_HANDLE;
 #ifndef __ANDROID__
@@ -508,12 +522,12 @@ bool Init() {
     ai.applicationVM = vm;
     ai.applicationActivity = keep;
     // (and the display's refresh rate, when the runtime offers it: VR SETTINGS)
-    const char* exts[5] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char* exts[8] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     uint32_t ext_count = 2;
     const void* next = &ai;
 #else
     // desktop: the system loader needs no init and the instance no activity
-    const char* exts[4] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char* exts[8] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     uint32_t ext_count = 1;
     const void* next = nullptr;
 #endif
@@ -525,6 +539,11 @@ bool Init() {
         for (const auto& p : props)
             if (!std::strcmp(p.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME))
                 exts[ext_count++] = XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME, g_refresh_ext = true;
+            // (user 2026-12-18, blackVR's arms: MIT) the body, for the elbows where the headset sees them
+            else if (!std::strcmp(p.extensionName, XR_FB_BODY_TRACKING_EXTENSION_NAME))
+                exts[ext_count++] = XR_FB_BODY_TRACKING_EXTENSION_NAME, g_body_ext = true;
+            else if (!std::strcmp(p.extensionName, XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME))
+                exts[ext_count++] = XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME, g_fidelity_ext = true;
 #ifdef __ANDROID__
             // the Quest's clocks and cores (user 2026-12-15, from the TimeSplitters 2 VR port's ideas: its CPU and
             // GPU held at sustained high, the renderer's thread marked for the compositor's scheduling)
@@ -748,6 +767,77 @@ void SetDevHands(const Hand* left, const Hand* right) {
     g_dev_hands_on = left && right;
     if (g_dev_hands_on) g_dev_hands[0] = *left, g_dev_hands[1] = *right;
 }
+int64_t BodyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// each frame (the frame loop's thread): the body tracker made once it's wanted and allowed, the elbows read
+void LocateBody(XrTime at) {
+    const bool want = g_body_ext && !g_body_failed && game::Opt().vr_elbow_tracking && g_session;
+    if (!want) {
+        if (g_body && g_body_destroy) g_body_destroy(g_body), g_body = XR_NULL_HANDLE, LOGR("xr: body tracking off");
+        return;
+    }
+    if (!g_body) {
+        if (!g_body_create) {
+            xrGetInstanceProcAddr(g_instance, "xrCreateBodyTrackerFB", reinterpret_cast<PFN_xrVoidFunction*>(&g_body_create));
+            xrGetInstanceProcAddr(g_instance, "xrDestroyBodyTrackerFB", reinterpret_cast<PFN_xrVoidFunction*>(&g_body_destroy));
+            xrGetInstanceProcAddr(g_instance, "xrLocateBodyJointsFB", reinterpret_cast<PFN_xrVoidFunction*>(&g_body_locate));
+            XrSystemBodyTrackingPropertiesFB bp{XR_TYPE_SYSTEM_BODY_TRACKING_PROPERTIES_FB};
+            XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES, &bp};
+            if (!g_body_create || !g_body_locate || XR_FAILED(xrGetSystemProperties(g_instance, g_system, &sp)) ||
+                !bp.supportsBodyTracking) {
+                g_body_failed = true;
+                LOGR("xr: body tracking not offered by this headset");
+                return;
+            }
+        }
+#ifdef __ANDROID__
+        if (!host::BodyTrackingAllowed()) return;  // (asked at start; till it's given, none)
+#endif
+        XrBodyTrackerCreateInfoFB ci{XR_TYPE_BODY_TRACKER_CREATE_INFO_FB};
+        ci.bodyJointSet = XR_BODY_JOINT_SET_DEFAULT_FB;
+        if (XrResult r = g_body_create(g_session, &ci, &g_body); XR_FAILED(r)) {
+            g_body_failed = true, g_body = XR_NULL_HANDLE;
+            LOGR("xr: body tracker not made (%s)", ResultName(r));
+            return;
+        }
+        if (g_fidelity_ext) {
+            PFN_xrRequestBodyTrackingFidelityMETA fid = nullptr;
+            xrGetInstanceProcAddr(g_instance, "xrRequestBodyTrackingFidelityMETA", reinterpret_cast<PFN_xrVoidFunction*>(&fid));
+            if (fid) LOGR("xr: body tracking at high fidelity: %s", ResultName(fid(g_body, XR_BODY_TRACKING_FIDELITY_HIGH_META)));
+        }
+        LOGR("xr: body tracking on (the elbows)");
+    }
+    XrBodyJointLocationFB joints[XR_BODY_JOINT_COUNT_FB]{};
+    XrBodyJointsLocateInfoFB li{XR_TYPE_BODY_JOINTS_LOCATE_INFO_FB};
+    li.baseSpace = g_local, li.time = at;
+    XrBodyJointLocationsFB out{XR_TYPE_BODY_JOINT_LOCATIONS_FB};
+    out.jointCount = XR_BODY_JOINT_COUNT_FB, out.jointLocations = joints;
+    if (XR_FAILED(g_body_locate(g_body, &li, &out)) || !out.isActive) return;
+    const XrBodyJointFB which[2] = {XR_BODY_JOINT_LEFT_ARM_LOWER_FB, XR_BODY_JOINT_RIGHT_ARM_LOWER_FB};
+    float e[2][3];
+    for (int h = 0; h < 2; h++) {
+        const XrBodyJointLocationFB& j = joints[which[h]];
+        if (!(j.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || !(j.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT))
+            return;
+        e[h][0] = j.pose.position.x, e[h][1] = j.pose.position.y, e[h][2] = j.pose.position.z;
+    }
+    std::lock_guard lock(g_elbow_lock);
+    std::memcpy(g_elbow, e, sizeof e);
+    g_elbow_ms = BodyMs();
+    static bool told = false;
+    if (!told) told = true, LOGR("xr: elbows tracked (left %.2f %.2f %.2f)", e[0][0], e[0][1], e[0][2]);
+}
+
+// any thread: hand h's tracked elbow (local space), fresh within 0.1 s; false none
+bool Elbow(int h, float* local) {
+    std::lock_guard lock(g_elbow_lock);
+    if (!g_elbow_ms || BodyMs() - g_elbow_ms > 100) return false;
+    std::memcpy(local, g_elbow[h], 12);
+    return true;
+}
+
 bool Hands(Hand& left, Hand& right, float head[3]) {
     Controls c;
     bool dev;
@@ -1068,6 +1158,7 @@ bool BeginFrame() {
             }
 #endif
             g_head_y.store(head_y, std::memory_order_relaxed);
+            LocateBody(fs.predictedDisplayTime);
             {
                 // the head's look: forward = R (0, 0, -1); yaw about +y (left positive), pitch up positive
                 const XrQuaternionf& q = v[0].pose.orientation;

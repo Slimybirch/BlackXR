@@ -78,6 +78,10 @@ bool VrM249Waiting();             // vr_reload.cpp: a laid belt not yet fed
 void VrM249Carry(float* c);      // the belt carried: the hand's move since it took it (C)
 void VrM249At(int which, const float* pts, int n);  // their grip points along their poses (C)
 bool VrSlideHeld();
+bool VrSilencerInHand();  // vr_silencer.cpp: ours in the off hand
+bool VrRackOwed();  // vr_reload.cpp: an empty gun's fresh magazine waits for its rack
+// a tracked elbow (body tracking, xr.cpp), local space: 0 the left, 1 the right; false none
+bool VrTrackedElbow(int h, float* local);
 float VrMagOutSeconds();
 void VrMagWell(const float* c, const float* axis, float top, float bottom);
 bool VrRackPart(int& bone, float* pt, float* to);
@@ -154,6 +158,59 @@ const std::map<std::string, Grip> kGrips = {
                                            // fore is back from the muzzle, so the walther's up, the GRL's down)
 };
 constexpr Grip kDefaultGrip = {0.35f, 0.08f, 0.18f, true};
+// (user 2026-12-18) blackVR's two-handed pistol grasps (MIT: its src/vr/weapons.cpp supports[], fitted to the guns'
+// fpguns/*.db): the off hand's rotation against the gun (the hand: +x into the palm, +y to the thumb, -z along the
+// fingers; the gun: x right, y up, -z forward: ours turned half about up), its palm (the wrist and middle knuckle's
+// midpoint) from the model's root, the four fingers' curls (each bone's way from the wrist's straight, radians: index
+// first) and the thumb's three bones' ways (the wrist's -x along the fingers, -y to the thumb, +z into the palm)
+struct PistolFit {
+    const char* codes[3];
+    float q[4], palm[3], curl[4][3], thumb[3][3];
+};
+const PistolFit kPistolFits[] = {
+    // the Glock: the palm on the grip's left panel, the fingers round its front over the gun hand's, the thumb forward
+    // along the frame under the slide, the hand along the gun 11 degrees down
+    {{"GK1", "GK5", ""}, {-.0985f, .0139f, .0044f, .9950f}, {-.0354f, -.0408f, .0831f},
+     {{.3395f, 1.1890f, 1.7193f}, {.6715f, 1.3210f, 2.0717f}, {.4632f, 1.3417f, 2.1390f}, {1.2286f, 1.4678f, 2.4060f}},
+     {{-.9128f, -.4082f, -.0113f}, {-.9465f, -.3210f, .0338f}, {-.9689f, -.1928f, .1550f}}},
+    // the M9 (and its silver twin): its short grip leaves the little finger under it
+    {{"PST", "PS5", ""}, {-.0450f, .0006f, .0118f, .9989f}, {-.0325f, -.0494f, .0739f},
+     {{.4703f, 1.0165f, 2.1198f}, {.6545f, 1.2059f, 2.4506f}, {1.3079f, 1.7620f, 3.0473f}, {1.3016f, 2.1473f, 3.0561f}},
+     {{-.9103f, -.4139f, -.0014f}, {-.9464f, -.3224f, .0184f}, {-.9954f, -.0891f, .0337f}}},
+    // the magnum: its grip leaning 21 degrees, the thumb along the frame under the cylinder, ending behind the trigger
+    {{"MGN", "MG5", ""}, {-.1322f, .0011f, .0260f, .9909f}, {-.0392f, -.0508f, .0952f},
+     {{.4553f, 1.2429f, 1.8546f}, {.4905f, 1.1870f, 1.9737f}, {.8900f, 1.5047f, 2.3735f}, {1.1597f, 1.8558f, 2.3734f}},
+     {{-.9386f, -.3345f, .0844f}, {-.9404f, -.3261f, .0965f}, {-.9514f, -.2974f, .0801f}}},
+};
+const PistolFit* PistolFitOf(const std::string& c) {
+    for (const PistolFit& f : kPistolFits)
+        if (c == f.codes[0] || c == f.codes[1] || (f.codes[2][0] && c == f.codes[2])) return &f;
+    return nullptr;
+}
+// the pistols' model root: the row before their first own bone (the M9's magazine 114, the Glock's rounds 114, the
+// magnum's hammer 114), at the mesh's origin
+constexpr int kPistolRoot = 111;
+// (user 2026-12-18) blackVR's rack grasps (MIT: its racks[], posed on the game's hand in Blender and checked on the
+// models' triangles), as PistolFit but the palm from the model's root with the slide or handle at rest: taken through
+// its own bone (vr_reload.cpp's rack bone), so the hand rides it back. The Glock and M9: the palm flat on the slide's
+// top-left, the fingers down its right side, the thumb on its rear-left. The M16's T-handle: from above and behind,
+// the thumb along the T's back face, the index round the front of its left wing, the other three loosely beside
+const PistolFit kRackFits[] = {
+    {{"GK1", "GK5", ""}, {.5221f, -.4046f, -.4599f, .5934f}, {-.0222f, .0797f, .0519f},
+     {{1.3200f, 2.1200f, 2.2600f}, {1.3200f, 2.1200f, 2.2600f}, {1.2800f, 2.0600f, 2.1800f}, {1.1200f, 1.8800f, 2.0400f}},
+     {{-.1153f, -.9933f, .0109f}, {-.7694f, -.2364f, .5935f}, {-.3971f, .8320f, .3874f}}},
+    {{"PST", "PS5", ""}, {.5286f, -.4096f, -.4554f, .5877f}, {-.0241f, .0832f, .0538f},
+     {{1.1800f, 2.0400f, 2.3400f}, {1.2000f, 2.0600f, 2.3600f}, {1.1600f, 2.0000f, 2.2800f}, {1.1000f, 1.8800f, 2.1400f}},
+     {{-.1346f, -.9460f, .2947f}, {-.9173f, -.0906f, .3878f}, {-.4679f, .8829f, -.0387f}}},
+    {{"M16", "M45", "BNS"}, {.4777f, -.2350f, -.6081f, .5889f}, {-.0682f, .1240f, .0854f},
+     {{1.6000f, 3.2600f, 3.7900f}, {1.1900f, 2.0600f, 2.5500f}, {1.2900f, 2.2100f, 2.7000f}, {1.3900f, 2.3600f, 2.8500f}},
+     {{-.8261f, -.5156f, .2273f}, {-.8653f, -.4281f, .2609f}, {-.9553f, 0, -.2955f}}},
+};
+const PistolFit* RackFitOf(const std::string& c) {
+    for (const PistolFit& f : kRackFits)
+        if (c == f.codes[0] || c == f.codes[1] || (f.codes[2][0] && c == f.codes[2])) return &f;
+    return nullptr;
+}
 // the Walther's gripping off hand turned back to the right about the gun's up, radians (negative: its fingers away from
 // the muzzle; user 2026-12-06: "rotated a few degrees to the left"). 0 was the M16's hold as it came
 constexpr float kWaltherHandTurn = -6 * 3.14159265f / 180;
@@ -653,6 +710,8 @@ constexpr float kShortFore = 0.5f;  // the ARMS option's SHORT: this much of the
 // the elbow's way (VrPoseArms): the hand's own forearm line counts fully from kElbowFar from the shoulder, not at all
 // by kElbowNear (folded at the chest), at most kElbowHandWeight against the body's down-and-out; eased over this long
 constexpr float kElbowNear = 0.22f, kElbowFar = 0.42f, kElbowHandWeight = 1.6f, kElbowEaseMs = 70.0f;
+constexpr float kElbowRoll = 0.7f;  // the away-from-thumb way's weight against down-and-out (blackVR's kElbowFollow)
+constexpr float kGraspBendMax = 1.1345f;  // the off hand on the gun: the upper arm at most 65 degrees off its forearm
 constexpr float kShoulderOut = 0.17f, kShoulderDown = 0.24f, kShoulderBack = 0.06f;  // from the head's middle
 
 // affine 3x4, row-major [R | t]
@@ -979,8 +1038,39 @@ void LayOddFinger(float (*c)[4], const ArmRig& a, const HandFingers& hf, const s
 // geo: the curl's direction from the mesh's own hand (toward the thumb's side of the palm), not from the game's pose:
 // a gun whose game left hand isn't a real pose (the uzi's clenched and hidden, the walther's turned) read it backward
 // and "open" bent the fingers further into a fist (user, 2026-11-25: point with the off hand)
+// (user 2026-12-18, blackVR's WrapFingers: MIT) a held thing the fingers close on rather than to a set curl: a cylinder
+// along the fist's axis (the knuckle line) or a ball, its middle kWrapAlong of the way from the wrist to the knuckles and
+// kWrapPalm plus its radius out from the palm. Each joint of the four fingers bends from open, joint by joint, till its
+// bone's end comes kWrapFinger off the surface (or as far as a fist where it misses); the thumb as before
+// a hand's own axes in its mesh (blackVR's hand frame): F along the fingers (the wrist to the middle knuckle), T to the
+// thumb's side (the knuckle line, little to index, square to F), P into the palm (the thumb's root's side of the
+// fingers' plane), and the palm: the wrist and middle knuckle's midpoint
+void HandAxes(const ArmRig& a, const HandFingers& hf, float* F, float* T, float* P, float* palm) {
+    const float* K = hf.f[2].pivot[0];
+    for (int j = 0; j < 3; j++) F[j] = K[j] - a.wrist[j], palm[j] = (K[j] + a.wrist[j]) * 0.5f;
+    Normalize(F);
+    float lat[3], mid[3] = {}, th[3];
+    for (int j = 0; j < 3; j++) lat[j] = hf.f[1].pivot[0][j] - hf.f[4].pivot[0][j];
+    const float lf = lat[0] * F[0] + lat[1] * F[1] + lat[2] * F[2];
+    for (int j = 0; j < 3; j++) T[j] = lat[j] - F[j] * lf;
+    Normalize(T);
+    Cross(T, F, P);
+    for (int i = 1; i < 5; i++)
+        for (int j = 0; j < 3; j++) mid[j] += hf.f[i].pivot[0][j] * 0.25f;
+    for (int j = 0; j < 3; j++) th[j] = hf.f[0].pivot[0][j] - mid[j];
+    if (P[0] * th[0] + P[1] * th[1] + P[2] * th[2] < 0)
+        for (int j = 0; j < 3; j++) P[j] = -P[j];
+}
+
+struct Wrap {
+    float radius = 0;  // 0: none
+    bool ball = false;
+};
+constexpr float kWrapAlong = 0.85f, kWrapPalm = 0.012f, kWrapFinger = 0.009f;
+
 void CurlFingers(float (*c)[4], const ArmRig& a, const HandFingers& hf, const float* curl, bool on_gun, bool geo = false,
-                 const std::string& code = {}) {
+                 const std::string& code = {}, Wrap wrap = {}, const float (*grasp)[3] = nullptr,
+                 const float (*thumb_ways)[3] = nullptr) {
     Aff hb = Bone(c, a.hand);
     // the knuckle line, across the hand from the little finger to the index, in G
     float lat_m[3], lat[3];
@@ -1016,6 +1106,28 @@ void CurlFingers(float (*c)[4], const ArmRig& a, const HandFingers& hf, const fl
     }
     if (flip)
         for (float& v : lat) v = -v;
+    // the held thing in G (wrap): its middle and how far a point stands outside it
+    float w_mid[3] = {};
+    if (wrap.radius > 0) {
+        float W[3], K[3] = {}, kp[3];
+        Apply(hb, a.wrist, W);
+        for (int i = 1; i < 5; i++) {
+            Apply(hb, hf.f[i].pivot[0], kp);
+            for (int j = 0; j < 3; j++) K[j] += kp[j] * 0.25f;
+        }
+        float v[3] = {K[0] - W[0], K[1] - W[1], K[2] - W[2]}, n[3];
+        Cross(lat, v, n);  // a curl (+ about lat) carries a finger this way: the palm's side
+        Normalize(n);
+        for (int j = 0; j < 3; j++) w_mid[j] = W[j] + v[j] * kWrapAlong + n[j] * (kWrapPalm + wrap.radius);
+    }
+    auto outside = [&](const float* q) {
+        float d[3] = {q[0] - w_mid[0], q[1] - w_mid[1], q[2] - w_mid[2]};
+        if (!wrap.ball) {
+            const float al = d[0] * lat[0] + d[1] * lat[1] + d[2] * lat[2];
+            for (int j = 0; j < 3; j++) d[j] -= lat[j] * al;
+        }
+        return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - wrap.radius - kWrapFinger;
+    };
     for (int i = 0; i < 5; i++) {
         const Finger& f = hf.f[i];
         Aff acc = kIdentityAff;  // what the joints above did, in G
@@ -1032,6 +1144,20 @@ void CurlFingers(float (*c)[4], const ArmRig& a, const HandFingers& hf, const fl
             RotOf(b, f.dir[k], d);
             Normalize(d);
             Apply(b, f.pivot[k], p);
+            if (i == 0 && thumb_ways) {
+                // a fitted thumb (blackVR's): each bone turned onto its way in the hand (HandAxes, G)
+                float F[3], T[3], P[3], pm[3], Fg[3], Tg[3], Pg[3], want_d[3], pre[3], R[9];
+                HandAxes(a, hf, F, T, P, pm);
+                RotOf(hb, F, Fg), RotOf(hb, T, Tg), RotOf(hb, P, Pg);
+                const float* w = thumb_ways[std::min(k, 2)];
+                for (int j = 0; j < 3; j++) want_d[j] = -w[0] * Fg[j] - w[1] * Tg[j] + w[2] * Pg[j];
+                Normalize(want_d);
+                RotOf(Inverse(acc), want_d, pre);
+                RotateOnto(d, pre, R);
+                acc = Compose(acc, Pivot(R, p, p));
+                SetBone(c, f.bone[k], Compose(acc, b));
+                continue;
+            }
             if (i == 0 && k == 0) {
                 // the thumb's twist, about its own line at its root
                 float T[9];
@@ -1045,6 +1171,51 @@ void CurlFingers(float (*c)[4], const ArmRig& a, const HandFingers& hf, const fl
                 // free hand it rests partway, the game's free pose lies flat and looks broken (user)
                 float lift = on_gun ? 1 - curl[0] : 1 - curl[0] * kThumbRest;
                 want = flex + (k == 0 ? kThumbOut : -flex * 0.7f) * lift;
+            } else if (grasp) {
+                // a fitted grasp (blackVR's curls: each bone's way from straight, so a joint's bend is its bone's less
+                // the one before's), closed from open by curl
+                const int kk = std::min(k, 2);
+                const float rel = grasp[i - 1][kk] - (kk ? grasp[i - 1][kk - 1] : 0.0f);
+                want = kOpenFlex[kk] + (rel - kOpenFlex[kk]) * curl[i];
+            } else if (wrap.radius > 0) {
+                // bent from open till the bone's end meets the held thing (its end: the next joint, or the tip's 80%
+                // of the bone before), the joint above's bend carried
+                const int kk = std::min(k, 2);
+                float pa[3], da[3];
+                Apply(acc, p, pa);
+                RotOf(acc, d, da);
+                float len;
+                if (k + 1 < f.n) {
+                    float e[3] = {f.pivot[k + 1][0] - f.pivot[k][0], f.pivot[k + 1][1] - f.pivot[k][1], f.pivot[k + 1][2] - f.pivot[k][2]};
+                    len = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+                } else if (k > 0) {
+                    float e[3] = {f.pivot[k][0] - f.pivot[k - 1][0], f.pivot[k][1] - f.pivot[k - 1][1], f.pivot[k][2] - f.pivot[k - 1][2]};
+                    len = 0.8f * std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+                } else {
+                    len = 0.03f;
+                }
+                auto clear = [&](float ang) {
+                    float R[9], dd[3], end[3];
+                    AxisAngle(lat, ang - flex, R);
+                    for (int j = 0; j < 3; j++) dd[j] = R[j * 3] * da[0] + R[j * 3 + 1] * da[1] + R[j * 3 + 2] * da[2];
+                    for (int j = 0; j < 3; j++) end[j] = pa[j] + dd[j] * len;
+                    return outside(end) > 0;
+                };
+                const float lo = kOpenFlex[kk], hi = std::max(kFistFlex[kk], lo);  // (relative bends: none back)
+                float touch = hi;
+                constexpr int kSteps = 48;
+                for (int st = 1; st <= kSteps; st++) {
+                    const float ang = lo + (hi - lo) * float(st) / kSteps;
+                    if (clear(ang)) continue;
+                    float x0 = lo + (hi - lo) * float(st - 1) / kSteps, x1 = ang;
+                    for (int b = 0; b < 8; b++) {
+                        const float m = (x0 + x1) * 0.5f;
+                        (clear(m) ? x0 : x1) = m;
+                    }
+                    touch = x0;
+                    break;
+                }
+                want = kOpenFlex[kk] + (touch - kOpenFlex[kk]) * curl[i];
             } else {
                 float closed = on_gun ? flex : std::max(flex, kFistFlex[std::min(k, 2)]);
                 want = kOpenFlex[std::min(k, 2)] + (closed - kOpenFlex[std::min(k, 2)]) * curl[i];
@@ -1463,6 +1634,7 @@ void PinchThumb(float (*c)[4], const HandFingers& hf) {
 }
 
 }  // namespace
+Aff Frame3(const float* x, const float* up, const float* front, const float* t);  // (below: the pistol grasp)
 
 // K in C for the head angles the camera was built from, for a hand (1 right: the gun, 0 left: the left arm):
 // v → rot·v + pos (row-major rot). frame: transform slot 4 [5..15]. render or game thread
@@ -2017,6 +2189,21 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
                     std::copy(p, p + 5, want);
                     held = false;
                 }
+                // (user 2026-12-18) what the off hand holds, the fingers closed on it (Wrap): a magazine, the
+                // silencer, a launcher's round or the speed loader round the fist's axis, the grenade a ball
+                Wrap wrap;
+                if (h == 0 || nade) {
+                    const bool pistol = code == "PST" || code == "PS5" || code == "GK1" || code == "GK5";
+                    if (nade) wrap.radius = 0.030f, wrap.ball = true;
+                    else if (VrSilencerInHand()) wrap.radius = 0.016f;
+                    else if (VrMagInHand() && VrRevolver()) wrap.radius = 0.019f;
+                    else if (VrMagInHand() && VrShellGun() && VrLauncherRoot() >= 0) wrap.radius = 0.020f;
+                    else if (VrMagInHand() && !pinch && !VrShellGun()) wrap.radius = pistol ? 0.013f : 0.020f;
+                    if (wrap.radius > 0) {
+                        for (int i = 1; i < 5; i++) want[i] = 1.0f;  // (closed onto it)
+                        if (!nade) want[0] = 1.0f, held = true;
+                    }
+                }
                 for (int i = 0; i < 5; i++) eased[h][i] += (want[i] - eased[h][i]) * k;
                 // the guns whose game left hand is borrowed (uzi, walther): the curl's direction from the mesh
                 // (the walther gripped: its own hand again, 2026-12-02: its pose's curl; free, the pistol's pose: the mesh's)
@@ -2026,7 +2213,21 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
                 // the AK's gun hand: a like rifle's fingers (GripDonor), the game's pose of theirs kept for it
                 if (h == 1 && held && DonorRank(code) < 9) CaptureGrip(c, rig[h], found->second[h], code);
                 if (h == 1 && held && (code == "AK1" || code == "AK5")) LayDonorGrip(c, rig[h], found->second[h]);
-                CurlFingers(c, rig[h], found->second[h], eased[h], held || h == 1, borrowed, code);
+                // (user 2026-12-18) the off hand on a pistol: blackVR's fitted two-handed grasp
+                const PistolFit* pfit = h == 0 && g_left_on.load(std::memory_order_relaxed) && wrap.radius <= 0 &&
+                                                !Opt().vr_gunstock ? PistolFitOf(code) : nullptr;
+                // and on a slide or the M16's T-handle while it's held: blackVR's rack grasp
+                if (h == 0 && !pfit && wrap.radius <= 0 && VrRackHeld()) pfit = RackFitOf(code);
+                CurlFingers(c, rig[h], found->second[h], eased[h], held || h == 1, borrowed, code, wrap,
+                            pfit ? pfit->curl : nullptr, pfit ? pfit->thumb : nullptr);
+                {
+                    static float told_r[2] = {-1, -1};
+                    if (wrap.radius != told_r[h]) {
+                        told_r[h] = wrap.radius;
+                        if (wrap.radius > 0) LOGR("vr fingers: %s hand closed on a %s %.1f cm round", h ? "gun" : "off",
+                                                  wrap.ball ? "ball" : "cylinder", wrap.radius * 200);
+                    }
+                }
                 if (pinch) PinchThumb(c, found->second[h]);
             }
         }
@@ -2066,7 +2267,7 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
     // it, on the part as drawn, while it's held (not the controller's turn: the hand rides the part, which follows
     // the controller). Not the shells' or launchers' rounds (their own pinch and wrap)
     const bool rack_grip = free_left && !VrShellGun() &&
-                           ((VrRackHeld() && LayGrip(c, Dinv, code, "rack", g_drawn_rack)) ||
+                           ((VrRackHeld() && !RackFitOf(code) && LayGrip(c, Dinv, code, "rack", g_drawn_rack)) ||
                             (VrMagInHand() && LayGrip(c, Dinv, code, "mag", g_drawn_mag)) ||
                             M249Grip(c, Dinv, code));  // (the M249's cover or belt)
     {
@@ -2087,9 +2288,43 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
     float right[3] = {std::cos(hy), 0, -std::sin(hy)}, back[3] = {std::sin(hy), 0, std::cos(hy)};
     // the off hand: on the gun, as the game holds it; off it, its own controller (that hand's K over the gun's)
     Aff left_delta = kIdentityAff;
-    if (free_left && !rack_grip) {
+    // the hand frame (HandAxes) moved from the game's pose onto a blackVR fit, from an anchor bone (the model's root,
+    // or the slide or handle's own); false: not placed
+    auto place_fit = [&](const PistolFit* pf, int anchor_row, const char* what) {
+        if (!pf || found == g_fingers.end() || !found->second[0].ok || anchor_row < 0) return false;
+        float F[3], T[3], P[3], pm[3];
+        HandAxes(rig[0], found->second[0], F, T, P, pm);
+        const Aff cur = Compose(D, Bone(c, rig[0].hand)), root = Compose(D, Bone(c, anchor_row));
+        float cx[3], cyv[3], cz[3], co[3], nF[3] = {-F[0], -F[1], -F[2]};
+        RotOf(cur, P, cx), RotOf(cur, T, cyv), RotOf(cur, nF, cz), Apply(cur, pm, co);
+        const float* q = pf->q;
+        const float R[9] = {1 - 2 * (q[1] * q[1] + q[2] * q[2]), 2 * (q[0] * q[1] - q[3] * q[2]), 2 * (q[0] * q[2] + q[3] * q[1]),
+                            2 * (q[0] * q[1] + q[3] * q[2]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] - q[3] * q[0]),
+                            2 * (q[0] * q[2] - q[3] * q[1]), 2 * (q[1] * q[2] + q[3] * q[0]), 1 - 2 * (q[0] * q[0] + q[1] * q[1])};
+        float ax[3][3], tx[3], ty[3], tz[3], to[3];
+        for (int col = 0; col < 3; col++) ax[col][0] = -R[col], ax[col][1] = R[3 + col], ax[col][2] = -R[6 + col];
+        const float pmesh[3] = {-pf->palm[0], pf->palm[1], -pf->palm[2]};
+        RotOf(root, ax[0], tx), RotOf(root, ax[1], ty), RotOf(root, ax[2], tz), Apply(root, pmesh, to);
+        if (!std::isfinite(to[0]) || !std::isfinite(to[1]) || !std::isfinite(to[2])) return false;
+        left_delta = Compose(Frame3(tx, ty, tz, to), Inverse(Frame3(cx, cyv, cz, co)));
+        static std::set<std::string> told;
+        if (told.insert(code + what).second)
+            LOGR("vr arms: %s off hand on blackVR's %s (palm moved %.1f cm)", code.c_str(), what, Dist(to, co) * 100);
+        return true;
+    };
+    int rk_mag = -1, rk_bone = -1;
+    float rk_mid[3], rk_pt[3];
+    bool rk_shells = false;
+    const bool rack_fit = free_left && VrRackHeld() && RackFitOf(code) &&
+                          VrPartsOf(code, rk_mag, rk_mid, rk_bone, rk_pt, rk_shells) &&
+                          place_fit(RackFitOf(code), rk_bone, "rack grasp");
+    if (rack_fit) {
+        // (placed above)
+    } else if (free_left && !rack_grip) {
         float lr[9], lp[3];
         if (VrGunPose(yaw, pitch, frame, 0, lr, lp)) left_delta = Compose(FromRotPos(lr, lp), Inverse(FromRotPos(kr, kp)));
+    } else if (!free_left && !rack_grip && place_fit(PistolFitOf(code), kPistolRoot, "two-handed grasp")) {
+        // (the off hand on a pistol: placed above)
     } else if (float pb = PumpBack(); pb != 0) {
         // on a shotgun's fore-end: back with the pump (a launcher's tube: forward with it)
         Frame f;
@@ -2126,68 +2361,74 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
         dist = std::max(dist, std::fabs(L1 - L2) + 0.002f);
         float along = (L1 * L1 - L2 * L2 + dist * dist) / (2 * dist);
         float out = std::sqrt(std::max(L1 * L1 - along * along, 0.0f));
-        // the elbow's way: toward where the forearm would come from with the wrist straight (the hand's own forearm
-        // line, back from the wrist), with a little of down and out, a little back (C: x right, y up, z back) to
-        // steady it. The fixed way alone (user 2026-11-27): with the hand at the chest the shoulder-to-wrist line
-        // ran nearly along it, what was left of it swung round and the elbow rolled over
+        // the elbow's way (user 2026-12-18: blackVR's arms, MIT): down and out from the shoulder, turned toward the
+        // side away from the thumb at kElbowRoll (the elbow drops as the palm turns down, tucks in as it turns up),
+        // both taken square to the shoulder-to-wrist line. Nothing kept between frames: at that weight the sum never
+        // vanishes, so the elbow can't roll over (ours before: three ways weighed and eased, still wandering at the
+        // chest). A tracked elbow (body tracking) is followed by how clearly it stands off the line
         Aff hand_now = Compose(hand_delta, hd);
         float he[3], hw[3];
         Apply(hand_now, a.elbow, he);  // the drawn elbow carried with the hand: the straight wrist's
         Apply(hand_now, a.wrist, hw);
-        float fixed[3] = {a.side * 0.6f, -1, 0.3f}, hint[3];
-        Normalize(fixed);
-        {
-            float fl[3] = {he[0] - hw[0], he[1] - hw[1], he[2] - hw[2]};
-            Normalize(fl);
-            for (int i = 0; i < 3; i++) hint[i] = w1[i] + fl[i] * L2 - s1[i];  // the straight wrist's elbow, from s1
-        }
-        // (user 2026-12-04: the elbows still wandered with the hands near the chest) each way is taken square to the
-        // shoulder-to-wrist line and judged by how much of it is left there. The hand's way: trusted less as the hand
-        // comes in (folded, its forearm line runs back along the arm and a small turn of the wrist swung what was
-        // left of it round) and as little of it stands off the line. The body's: down and out, and plain out where
-        // the hand hangs under the shoulder (down then runs along the line). Then eased, so it can't jump in a frame
         auto square = [&](const float* v, float* out_v) {
             float vd = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
             for (int i = 0; i < 3; i++) out_v[i] = v[i] - d[i] * vd;
             float l = std::sqrt(out_v[0] * out_v[0] + out_v[1] * out_v[1] + out_v[2] * out_v[2]);
-            float v_len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
             if (l > 1e-5f)
                 for (int i = 0; i < 3; i++) out_v[i] /= l;
-            return v_len > 1e-5f ? l / v_len : 0.0f;  // how square to the line it was: 0 along it, 1 across
+            return l;
         };
-        float hand_way[3], body_way[3], outward_way[3];
-        float hand_k = square(hint, hand_way);
-        float fixed_k = square(fixed, body_way);
+        float fixed[3] = {a.side * 0.6f, -1, 0.3f}, base_way[3], outward_way[3];
+        Normalize(fixed);
         const float outward[3] = {a.side, 0, 0.2f};
-        float out_k = square(outward, outward_way);
-        float reach_k = std::clamp((dist - kElbowNear) / (kElbowFar - kElbowNear), 0.0f, 1.0f);
-        float w_hand = kElbowHandWeight * reach_k * std::clamp(hand_k / 0.6f, 0.0f, 1.0f);
-        float pole[3];
-        for (int i = 0; i < 3; i++)
-            pole[i] = hand_way[i] * w_hand + body_way[i] * fixed_k + outward_way[i] * out_k * (1 - fixed_k) * 0.8f;
-        if (pole[0] * pole[0] + pole[1] * pole[1] + pole[2] * pole[2] < 1e-6f)
-            for (int i = 0; i < 3; i++) pole[i] = outward_way[i];
-        Normalize(pole);
-        {
-            // eased per hand by time (the arms are drawn once an eye: the second draw of a frame doesn't move it)
-            static float last[2][3];
-            static int64_t last_at[2] = {0, 0};
-            int64_t now = SteadyMs();
-            float gap = float(now - last_at[h]);
-            if (last_at[h] && gap < 250) {
-                float k = 1 - std::exp(-gap / kElbowEaseMs);
-                for (int i = 0; i < 3; i++) pole[i] = last[h][i] + (pole[i] - last[h][i]) * k;
-                float pd = pole[0] * d[0] + pole[1] * d[1] + pole[2] * d[2];
-                for (int i = 0; i < 3; i++) pole[i] -= d[i] * pd;
-                if (pole[0] * pole[0] + pole[1] * pole[1] + pole[2] * pole[2] < 1e-6f)
-                    for (int i = 0; i < 3; i++) pole[i] = outward_way[i];
-                Normalize(pole);
-            }
-            std::memcpy(last[h], pole, sizeof last[h]);
-            last_at[h] = now;
+        square(outward, outward_way);
+        if (square(fixed, base_way) < 1e-4f) std::memcpy(base_way, outward_way, sizeof base_way);
+        // the thumb: the controller's top (+y), local to C (Uᵀ)
+        float away[3] = {}, away_way[3] = {};
+        if (hand[h].ok && hand[h].aim_ok) {
+            const float* q = hand[h].aim;
+            const float ty[3] = {2 * (q[0] * q[1] - q[3] * q[2]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] + q[3] * q[0])};
+            for (int i = 0; i < 3; i++) away[i] = -(U[i] * ty[0] + U[3 + i] * ty[1] + U[6 + i] * ty[2]);
         }
+        const float away_k = square(away, away_way) > 1e-4f ? kElbowRoll : 0.0f;
+        float pole[3];
+        for (int i = 0; i < 3; i++) pole[i] = base_way[i] + away_way[i] * away_k;
+        if (float tracked[3]; VrTrackedElbow(h, tracked)) {
+            // a tracked elbow (local space, to C): followed wholly from 4 cm off the line, not at all within 1 cm
+            float tc[3], off[3];
+            tracked[1] += xr::kEyeRaise + VrViewLift();  // (as the shoulder's local place is raised)
+            for (int i = 0; i < 3; i++) tc[i] = U[i] * tracked[0] + U[3 + i] * tracked[1] + U[6 + i] * tracked[2] - s1[i];
+            float t_way[3];
+            const float l = square(tc, t_way);
+            for (int i = 0; i < 3; i++) off[i] = t_way[i];
+            const float k = std::clamp((l - 0.01f) / 0.03f, 0.0f, 1.0f);
+            Normalize(pole);
+            for (int i = 0; i < 3; i++) pole[i] = pole[i] * (1 - k) + off[i] * k;
+        }
+        square(pole, pole);
+        if (pole[0] * pole[0] + pole[1] * pole[1] + pole[2] * pole[2] < 1e-6f) std::memcpy(pole, outward_way, sizeof pole);
         float e1[3];
         for (int i = 0; i < 3; i++) e1[i] = s1[i] + d[i] * along + pole[i] * out;
+        if (h == 0 && !free_left && !rack_grip) {
+            // the off hand on the gun (blackVR's grasp arm): the forearm comes straight in along the hand's own line,
+            // the upper arm at most kGraspBendMax off it, the shoulder moved as far as that needs (the mesh has no
+            // shoulder to show it); the grip stays exact and neither bone stretches
+            float fwd_f[3] = {hw[0] - he[0], hw[1] - he[1], hw[2] - he[2]};
+            Normalize(fwd_f);
+            for (int i = 0; i < 3; i++) e1[i] = w1[i] - fwd_f[i] * L2;
+            float ua[3] = {e1[0] - s1[0], e1[1] - s1[1], e1[2] - s1[2]};
+            if (ua[0] * ua[0] + ua[1] * ua[1] + ua[2] * ua[2] < 1e-8f) ua[0] = 0, ua[1] = -1, ua[2] = 0;
+            Normalize(ua);
+            const float cmax = std::cos(kGraspBendMax), al = ua[0] * fwd_f[0] + ua[1] * fwd_f[1] + ua[2] * fwd_f[2];
+            if (al < cmax) {
+                float side[3] = {ua[0] - fwd_f[0] * al, ua[1] - fwd_f[1] * al, ua[2] - fwd_f[2] * al};
+                if (side[0] * side[0] + side[1] * side[1] + side[2] * side[2] < 1e-8f) std::memcpy(side, pole, sizeof side);
+                Normalize(side);
+                const float smax = std::sin(kGraspBendMax);
+                for (int i = 0; i < 3; i++) ua[i] = fwd_f[i] * cmax + side[i] * smax;
+            }
+            for (int i = 0; i < 3; i++) s1[i] = e1[i] - ua[i] * L1;
+        }
         {
             // dev_elbowlog: the left elbow's way from the shoulder-to-wrist line and the wrist from the shoulder
             // (C: x right, y up, z back), 4 a second: a roll-over shows as the way swinging round
@@ -4384,9 +4625,58 @@ void VrDumpGunTexture(uint32_t key, const uint8_t* px, uint32_t pitch, uint32_t 
 // render thread, the gun's draw (any gun): dev_dumpgun saves it once a gun and draw (dumps/gun_<code>_<count>.bin:
 // vertex count, index count, 16-bit, base, strip; the vertices; the indices) to model from. A draw swapped for
 // another (none now: the M249 Para was scrapped, user); false: as it is
+// (user 2026-12-18) the AK as the real rifle: blackVR's way (MIT), the gun drawn mirrored across its bore (x 0: the
+// mesh's +x is the player's left), its charging handle and port on the right. VR SETTINGS, WEAPONS, AK-47: ORIGINAL
+// GAME DESIGN keeps the game's. Its rack and port (vr_reload.cpp, PortOf) go across with it
+// any thread: hand h's elbow from the headset's body tracking (local space); false none (xr.cpp)
+bool VrTrackedElbow(int h, float* local) { return xr::Active() && xr::Elbow(h, local); }
+bool AkMirrored() { return xr::Active() && IsAk(HeldGunCode()) && !Opt().vr_ak_original; }
+
+// the AK draw's mirrored copy: x and the packed normal's x turned (offset 24, 11 bits), the same index format and
+// topology with the winding turned (a list's second and third swapped; a strip led by its first index again, each
+// triangle's place in it one on). Kept per draw (its counts), the game's vertices being the bind pose
+bool MirrorAk(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices, bool index16, uint32_t count,
+              bool strip, const uint8_t*& out_v, uint32_t& out_vbytes, const void*& out_i, uint32_t& out_icount) {
+    struct Copy { std::vector<uint8_t> v, i; uint32_t icount; uint64_t sig; };
+    static std::map<std::pair<uint32_t, uint32_t>, Copy> copies;
+    uint64_t sig = 1469598103934665603ull;
+    for (uint32_t k = 0; k < std::min<uint32_t>(vbytes, 4096); k++) sig = (sig ^ vb[k]) * 1099511628211ull;
+    Copy& c = copies[{vbytes, count}];
+    if (c.sig != sig || c.v.empty()) {
+        c.sig = sig;
+        c.v.assign(vb, vb + vbytes);
+        for (size_t o = 0; o + 36 <= c.v.size(); o += stride) {
+            float x;
+            std::memcpy(&x, &c.v[o], 4), x = -x, std::memcpy(&c.v[o], &x, 4);
+            uint32_t pn;
+            std::memcpy(&pn, &c.v[o + 24], 4);
+            pn = (pn & ~0x7FFu) | (uint32_t(-int32_t(pn & 0x7FF)) & 0x7FF);
+            std::memcpy(&c.v[o + 24], &pn, 4);
+        }
+        const size_t isz = index16 ? 2 : 4;
+        const uint8_t* ib = static_cast<const uint8_t*>(indices);
+        if (strip) {
+            c.i.assign(ib, ib + isz);  // (the first again: a degenerate one ahead, every triangle's parity turned)
+            c.i.insert(c.i.end(), ib, ib + size_t(count) * isz);
+            c.icount = count + 1;
+        } else {
+            c.i.assign(ib, ib + size_t(count) * isz);
+            for (uint32_t t = 0; t + 2 < count; t += 3)
+                std::swap_ranges(c.i.begin() + (t + 1) * isz, c.i.begin() + (t + 2) * isz, c.i.begin() + (t + 2) * isz);
+            c.icount = count;
+        }
+        static int told = 0;
+        if (told++ < 8) LOGR("vr gun: the AK mirrored (a draw of %u indices, %s)", count, strip ? "strip" : "list");
+    }
+    out_v = c.v.data(), out_vbytes = uint32_t(c.v.size()), out_i = c.i.data(), out_icount = c.icount;
+    return true;
+}
+
 bool VrMirror(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices, bool index16, uint32_t count,
-              int32_t base, bool strip, const uint8_t*&, uint32_t&, const void*&, uint32_t&) {
+              int32_t base, bool strip, const uint8_t*& out_v, uint32_t& out_vbytes, const void*& out_i,
+              uint32_t& out_icount) {
     if (stride != 36 || !vb || !indices || !count) return false;
+    if (AkMirrored()) return MirrorAk(vb, stride, vbytes, indices, index16, count, strip, out_v, out_vbytes, out_i, out_icount);
     static const bool dump = std::filesystem::exists(app::ExeDir() / "dev_dumpgun");
     if (!dump) return false;
     std::string code = HeldGunCode();
@@ -4742,6 +5032,10 @@ void LeftHold(const Frame& f) {
         if (on && released && !held_on) {
             on = false;
             LOGR("vr gun: off hand let go: grip %.2f%s", g, toggle ? " (toggle press)" : "");
+        } else if (!on && take && near && VrRackOwed()) {
+            // (user 2026-12-18) a rack owed: this grip is the handle's (vr_reload.cpp), not the fore-grip's
+            carry = false;
+            LOG_FIRST(6, "vr gun: off hand grip left to the owed rack");
         } else if (!on && take && near) {
             on = true, carry = false;
             xr::Pulse(0, 0.5f, 0.04f);
@@ -5349,7 +5643,13 @@ const EjectPort* PortOf(const std::string& code) {
         {"SN5", &kWaPort},   {"HVY", &kM249Port}, {"HV5", &kM249Port}, {"SHG", &kSpasPort}, {"SH5", &kSpasPort},
         {"RM1", &kRemPort},  {"RM5", &kRemPort}};
     auto it = kPorts.find(code);
-    return it == kPorts.end() ? nullptr : it->second;
+    if (it == kPorts.end()) return nullptr;
+    if (IsAk(code) && AkMirrored()) {
+        // mirrored: its port on the right (-x)
+        static const EjectPort kAkRight = {{-kLeft.at[0], kLeft.at[1], kLeft.at[2]}, {-kLeft.way[0], kLeft.way[1], kLeft.way[2]}};
+        return &kAkRight;
+    }
+    return it->second;
 }
 
 // the port as last drawn (render thread, VrPoseGun): its place, way and the gun's mesh axes in the gun hand's own

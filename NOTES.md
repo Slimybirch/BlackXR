@@ -4689,3 +4689,56 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   own images (M67, M433, AK round, stock bakes) are host images, never the pack's.
 - Leaves gone (user): the pack is PS2 alpha (128 opaque). For theirs only, where the game's texture reaches alpha 200+
   and the BC3 file's endpoints top out at 150 or under, the endpoints are stretched to 255 at Read (linear in BC3).
+
+## 2026-12-18: learned from Black-VR (Bassquake, MIT) and blackVR (dpusceddu, MIT)
+- Black-VR's speed: its dynamic resolution and eyes drawn in turns, both already ours since 2026-12-08. The Quest log
+  showed ours flipping turns/both every 3-8 s; now (dynamic_resolution.cpp) both eyes again that falls short within
+  8 s holds the turns 30 s, doubled each failure to 240 s, reset after 60 s of both eyes (Black-VR's ceiling idea).
+- Silencer by hand without the game's animation (user; blackVR's in-hand silencer): the end of the barrel gripped
+  (the gun's type owned) brings ours into the off hand, it glides 0.3 s onto the muzzle and the gun's flag is set
+  (weapons::SetSuppressorHeld, a click: sound::Cue(1)); a grip on the fitted one clears the flag and leaves ours in the
+  hand (Cue(0)) till let go. vr_silencer.cpp; the game's own draw shows it fitted.
+- AK mirrored (blackVR's way): VrMirror (vr_gun.cpp) gives the AK's gun draws a copy with x and the packed normal's x
+  turned (mesh +x is the player's left), winding turned (list: 2nd/3rd swapped; strip: first index repeated). Rack
+  point and its outward way (vr_reload.cpp g_parts, VrPartsOf) and the eject port (PortOf) cross to -x. VR SETTINGS,
+  WEAPONS, AK-47: HANDLE ON THE RIGHT / ORIGINAL GAME DESIGN (vr_ak_original). Simulator: both AK draws mirrored.
+- Control channel: give <CODE> (weapons::GiveCode).
+- Owed rack (user 2026-12-18, blackVR's NeedsRack: its fore-end grip is off till racked): an empty gun locked back
+  (g_locked/g_spent) given a fresh magazine (g_pending > 0), magazine guns only (no shells, launcher, revolver,
+  M249), owes a rack (vr_reload.cpp g_rack_owed, VrRackOwed). Meanwhile vr_gun.cpp's fore-grip doesn't take hold
+  (nor the carried grip), and a fresh grip within 12 cm of the handle's zone or the fore-grip's stretch starts the
+  rack (pulled back along the barrel from wherever the hand is). Logs "owes a rack", "grip left to the owed rack".
+  Not tried in the simulator: infinite ammo is on there (the gun never empties).
+- Arms (user 2026-12-18, blackVR's, MIT: src/vr/rig.h FollowingElbowPole, SolveGraspArm; openxr.cpp LocateBody):
+  - Elbow way (vr_gun.cpp VrPoseArms): down-and-out (side*0.6, -1, 0.3) plus the away-from-thumb way (the controller's
+    -y, to C by Uᵀ) at kElbowRoll 0.7, both square to the shoulder-wrist line, no state kept (was: hand line, body and
+    outward ways weighed by reach, eased 70 ms). A tracked elbow is followed from 1 cm off that line, wholly from 4 cm.
+  - The off hand on the gun: the forearm straight in along the hand's own line, the upper arm at most 65 degrees off it
+    (kGraspBendMax), the shoulder moved to fit (the mesh has no shoulder).
+  - Body tracking (xr.cpp LocateBody): XR_FB_body_tracking (+ XR_META_body_tracking_fidelity, high) when offered, the
+    lower arms' joints (XR_BODY_JOINT_LEFT/RIGHT_ARM_LOWER_FB) in local space, tracked bit required, fresh 0.1 s
+    (xr::Elbow, game::VrTrackedElbow). Quest: com.oculus.permission.BODY_TRACKING in both manifests, asked once by
+    BlackActivity.bodyTrackingAllowed (host::BodyTrackingAllowed, at most once a second). VR SETTINGS, WEAPONS,
+    ELBOW TRACKING: BODY TRACKING / OFF (PLACED). Simulator: tracker made at high fidelity, no tracked elbows given.
+- Fingers closing on what the hand holds (user 2026-12-18, blackVR's WrapFingers, MIT; vr_gun.cpp CurlFingers' Wrap):
+  the held thing a cylinder along the knuckle line (lat) or a ball, its middle 85% of the way from the wrist to the
+  knuckles' middle and 1.2 cm plus its radius out on the palm's side (lat x wrist->knuckles); each finger joint bent
+  from kOpenFlex toward kFistFlex (48 steps, 8 halvings) till its bone's end (the next pivot, or 80% of the bone before
+  for the tip) is 9 mm off the surface. Radii: grenade ball 3.0 cm, silencer 1.6, speed loader 1.9, launcher round 2.0,
+  magazines 2.0 (pistols 1.3). Was: set curls (0.35-0.65) or the game's own pose on the gun. Simulator: logs "closed on
+  a cylinder 2.6/4.0 cm round" for the Glock's and AK's; the held hand out of view there.
+- Two-handed pistols (user 2026-12-18, blackVR's supports[] grasps, MIT; vr_gun.cpp kPistolFits): the Glock, M9 and
+  magnum's off hand placed and closed as blackVR fitted it. Their gun frame is ours turned half about up (x, z
+  negated); their palm is from the model's root, taken as row 111 (the row before each pistol's first own bone: M9
+  magazine 114, Glock rounds 114, magnum hammer 114) at the mesh's origin. Our hand's frame from its mesh (HandAxes: F
+  wrist->middle knuckle, T the knuckle line square to F, P to the thumb root's side; palm the wrist/knuckle midpoint)
+  is moved onto theirs (left_delta in VrPoseArms); fingers: their absolute curls as bends (each bone's less the one
+  before's) in CurlFingers' grasp; thumb: each bone turned onto their way (-x fingers, -y thumb, +z palm). Simulator,
+  Glock seen side on: "palm moved 5.2 cm, hand axes right-handed", the hand on the grip's left panel, fingers round
+  its front.
+- Rack grasps (user 2026-12-18, blackVR's racks[], MIT; vr_gun.cpp kRackFits): the Glock's and M9's slides and the
+  M16's T-handle (M45, BNS too). Placed as the pistol grasp (place_fit) but anchored on the slide's or handle's own bone
+  (vr_reload.cpp's rack bone: Glock 120, M9 117, M16 84), so the hand rides it back; the game's laid rack grip
+  (LayGrip "rack") skipped for them. Fingers and thumb from their fit while the slide's held. Their palms in our mesh:
+  Glock (0.022, 0.080, -0.052) on the slide's top-left ahead of the rack point, M16 (0.068, 0.124, -0.085) left of and
+  above the T. Simulator: "rack grasp" logged for GK1 and M16, the hand over the slide's top-left / the receiver's rear.

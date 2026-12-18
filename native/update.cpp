@@ -27,6 +27,20 @@ static void WithActivity(const char* name, const char* sig, F&& call) {
     env->DeleteLocalRef(activity);
 }
 
+// the headset's body tracking allowed (BlackActivity asks once); asked of it at most once a second
+bool BodyTrackingAllowed() {
+    static std::atomic<int64_t> next{0};
+    static std::atomic<bool> allowed{false};
+    if (allowed.load()) return true;
+    const int64_t now = int64_t(SDL_GetTicks());
+    if (now < next.load()) return false;
+    next = now + 1000;
+    bool v = false;
+    WithActivity("bodyTrackingAllowed", "()Z", [&](JNIEnv* env, jobject a, jmethodID m) { v = env->CallBooleanMethod(a, m); });
+    allowed = v;
+    return v;
+}
+
 void CheckForUpdates() {
     WithActivity("checkForUpdates", "()V", [](JNIEnv* env, jobject a, jmethodID m) { env->CallVoidMethod(a, m); });
 }

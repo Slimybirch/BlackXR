@@ -123,6 +123,25 @@ public class BlackActivity extends SDLActivity {
     }
 
     // STARTUP UPDATE CHECK in the options menu, from the game's thread
+    // blackquest (user 2026-12-18, the arms): the headset's body tracking allowed (the native side asks, at most once
+    // a second); not yet: the player asked once, the game going on without it meanwhile
+    private static final String BODY_TRACKING = "com.oculus.permission.BODY_TRACKING";
+    private volatile boolean bodyAsked = false;
+    public boolean bodyTrackingAllowed() {
+        if (checkSelfPermission(BODY_TRACKING) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true;
+        if (!bodyAsked) {
+            bodyAsked = true;
+            runOnUiThread(() -> {
+                try {
+                    requestPermissions(new String[] {BODY_TRACKING}, 0x426D);
+                } catch (Exception e) {
+                    android.util.Log.w("BlackXR", "body tracking permission not asked: " + e);
+                }
+            });
+        }
+        return false;
+    }
+
     public boolean isStartupCheckEnabled() {
         return UpdateChecker.startupCheck(this);
     }

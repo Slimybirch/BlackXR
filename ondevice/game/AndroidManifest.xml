@@ -8,6 +8,9 @@
     <uses-feature android:name="android.hardware.vr.headtracking" android:version="1" android:required="true" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
+    <!-- blackquest: the elbows from the headset's body tracking (the arms; VR SETTINGS, ELBOW TRACKING) -->
+    <uses-permission android:name="com.oculus.permission.BODY_TRACKING" />
+    <uses-feature android:name="com.oculus.software.body_tracking" android:required="false" />
     <!-- android 11+ package visibility: the loader asks the runtime broker which runtime is active -->
     <queries>
         <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />

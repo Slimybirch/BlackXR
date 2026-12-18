@@ -50,6 +50,9 @@ using layout::kWorld;
 using layout::kWorldPlayer;
 
 std::string DevDropPickup(X86Context& ctx, const std::string& want);  // weapons.cpp (dev)
+namespace weapons {
+bool GiveCode(X86Context& ctx, const std::string& code);  // weapons.cpp
+}
 
 namespace coop::control {
 
@@ -722,6 +725,10 @@ std::string Run(const std::string& line) {
         else if (c == "pitch") G<float>(ctl + kControllerPitch) = v;
         else G<float>(ctl + kControllerYaw) += v;
         return "ok";
+    }
+    if (c == "give") {  // give <CODE>: that gun into the inventory, as Onslaught's prize (blackquest tests: the AK mirror)
+        if (a.size() < 2) return "error give <CODE>";
+        return weapons::GiveCode(*g_ctx, a[1]) ? "given " + a[1] : "error not given";
     }
     if (c == "droppickup") {  // droppickup <CODE>: that gun dropped as a pickup ahead (its world model)
         if (a.size() < 2) return "error droppickup <CODE>";

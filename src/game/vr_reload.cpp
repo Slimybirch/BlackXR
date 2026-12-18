@@ -559,6 +559,11 @@ std::atomic<uint32_t> g_ctrl{0};  // the weapon in the player's hand (its state 
 // VrMag: 0 in the gun (hand empty), 1 out (falling, then gone; hand empty), 2 in the off hand (the well empty),
 // 3 a fresh one in the off hand with the old one still in the gun (to knock it out with)
 std::atomic<int> g_state{0};
+// (user 2026-12-18, blackVR's way: MIT) an empty gun given a fresh magazine owes a rack: till it's racked the off
+// hand's next grip on the gun is the charging handle (or slide), not the fore-grip, so the step can't be missed. Only
+// then: a gun with a round chambered needs nothing. Magazine guns only (not the shotguns, launchers, revolver, M249)
+std::atomic<bool> g_rack_owed{false};
+constexpr float kOwedReach = 0.12f;  // the handle taken from this far while owed (blackVR's 12 cm)
 std::atomic<bool> g_empty{false};  // the held gun has no round in its magazine or chamber (its rounds not drawn)
 std::atomic<bool> g_seat_pin{false};  // a magazine just seated by hand: the hand stays on it (vr_gun.cpp)
 std::atomic<bool> g_from_hand{false};  // the magazine falling now left the hand (else it left the gun)
@@ -743,6 +748,7 @@ bool HeldMagOf(const xr::Hand& h, float yaw, float pitch, float hold, float* mid
 
 // a gun's parts from the table, whether or not ours reloads it now (vr_gun.cpp learns the game's grips with the
 // hold-off off, dev_dumpreload): its magazine bone and middle, its rack part and point, shells or a launcher's round
+bool AkMirrored();  // vr_gun.cpp: the AK drawn mirrored, its handle on the right
 bool VrPartsOf(const std::string& code, int& mag, float* mid, int& rack_bone, float* rack, bool& shells) {
     auto it = kParts.find(code);
     if (it == kParts.end()) return false;
@@ -750,6 +756,7 @@ bool VrPartsOf(const std::string& code, int& mag, float* mid, int& rack_bone, fl
     mag = p.mag, rack_bone = p.rack_bone, shells = p.shells || p.launcher;
     std::memcpy(mid, p.mid, 12);
     std::memcpy(rack, p.rack, 12);
+    if (AkMirrored() && (code == "AK1" || code == "AK5")) rack[0] = -rack[0];  // (mirrored: the handle on the right)
     return true;
 }
 
@@ -1359,6 +1366,8 @@ void VrReloadTick() {
     {
         std::lock_guard lock(g_lock);
         g_parts = manual && it != kParts.end() ? it->second : GunParts{};
+        // the AK drawn mirrored (vr_gun.cpp AkMirrored): its handle on the right (taken as the gun's drawn)
+        if (AkMirrored() && (code == "AK1" || code == "AK5")) g_parts.rack[0] = -g_parts.rack[0], g_parts.rack_out[0] = -g_parts.rack_out[0];
     }
     // a bolt or pump worked by hand: the game's own cocking after each shot isn't heard (ours plays with the hand)
     {
@@ -1642,6 +1651,24 @@ void VrReloadTick() {
         }
     }
     g_near_pump = near_pump && state == 0;
+    const bool owed = state == 0 && (g_locked || g_spent) && g_pending > 0 && !g_parts.shells && !g_parts.launcher &&
+                      !g_parts.revolver && !IsM249(code) && g_parts.slide >= 0;
+    if (owed != g_rack_owed.load(std::memory_order_relaxed)) {
+        g_rack_owed.store(owed, std::memory_order_relaxed);
+        LOGR("vr reload: %s %s", code.c_str(), owed ? "owes a rack: the next grip on the gun takes its handle" : "no rack owed");
+    }
+    if (owed && !g_racking) {
+        // the handle within kOwedReach, or anywhere along the fore-grip's stretch
+        std::lock_guard lock(g_lock);
+        if (g_rack_ok) {
+            float a[3], v[3], aa = 0, av = 0, d2 = 0;
+            for (int i = 0; i < 3; i++) a[i] = g_rack_to[i] - g_rack_at[i], v[i] = hc[i] - g_rack_at[i];
+            for (int i = 0; i < 3; i++) aa += a[i] * a[i], av += a[i] * v[i];
+            float t = aa > 1e-8f ? std::clamp(av / aa, 0.0f, 1.0f) : 0.0f;
+            for (int i = 0; i < 3; i++) d2 += (v[i] - a[i] * t) * (v[i] - a[i] * t);
+            near_rack = near_rack || d2 < kOwedReach * kOwedReach || VrLeftFore() < kOwedReach;
+        }
+    }
     near_rack = near_rack && (state == 0 || state == 1) && !VrLeftOnGun() && !g_parts.shells;
     // at the magazine in the gun (its body, not the gun round it)
     bool near_mag = false;
@@ -2408,6 +2435,8 @@ bool VrNearPump() { return g_near_pump.load(std::memory_order_relaxed); }
 bool VrRackHeld() { return g_rack_held.load(std::memory_order_relaxed); }
 // game thread: the slide or handle in the off hand (not a pump or tube: those are worked from the fore-grip)
 bool VrSlideHeld() { return g_racking; }
+// any thread: an empty gun given a fresh magazine waits for its rack (vr_gun.cpp: the fore-grip held off)
+bool VrRackOwed() { return g_rack_owed.load(std::memory_order_relaxed); }
 // render thread: the held gun's rack point (a bone and a point in the mesh), and where it is this frame (C)
 bool VrRackPart(int& bone, float* pt, float* to) {
     std::lock_guard lock(g_lock);

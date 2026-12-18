@@ -13,6 +13,8 @@ struct Pad;
 namespace host {
 
 SDL_Window* Window();
+// android: the headset's body tracking allowed by the player (asked once; update.cpp)
+bool BodyTrackingAllowed();
 // the app is in front with a window to draw to; the renderer and the game wait while it is not
 bool Foreground();
 // counts the native windows Android gave the app: the renderer makes its surface again when this changes

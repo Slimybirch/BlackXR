@@ -56,6 +56,8 @@ struct Hand {
     bool primary;        // A (right) or X (left)
 };
 bool Hands(Hand& left, Hand& right, float head[3]);
+// hand h's elbow from the headset's body tracking (local space), fresh within 0.1 s; false none (xr.cpp)
+bool Elbow(int h, float* local);
 // dev (dev_reload's script, game thread): hands Hands gives in place of the controllers' (positions, aims, buttons);
 // null: the controllers again
 void SetDevHands(const Hand* left, const Hand* right);

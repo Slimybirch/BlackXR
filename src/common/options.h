@@ -67,6 +67,11 @@ struct Options {
 #endif
     // vr: the game's screen shake (explosions shaking its camera): kept at 88% (user 2026-12-08: 10-13% less), or none
     bool vr_screen_shake = true;
+    // vr: the AK-47 as the real rifle, its charging handle and port on the right (blackVR's way, MIT: the gun drawn mirrored,
+    // user 2026-12-18), or as the game models it (VR SETTINGS, WEAPONS: ORIGINAL GAME DESIGN)
+    // vr: the elbows where the headset's body tracking sees them (blackVR's arms, MIT; user 2026-12-18); off: placed
+    bool vr_elbow_tracking = true;
+    bool vr_ak_original = true;  // (user 2026-12-18: the game's by default)
     uint32_t vr_refresh = 0;    // vr: the display's refresh rate in Hz (0 the headset's own)  // vr: degrees a flick of the right stick turns the body; 0 turns smoothly (user)
     // the render resolution follows the frame rate (native/dynamic_resolution.cpp): down when it falls under the
     // target, up again once it holds the target this many seconds; within min and max, percent of the screen's

@@ -146,6 +146,8 @@ const app::GameInfo app::kGame = {
                 {"vr_dynamic_res", &game::Opt().vr_dynamic_res, nullptr},
                 {"vr_alt_eyes", nullptr, &game::Opt().vr_alt_eyes},
                 {"vr_screen_shake", &game::Opt().vr_screen_shake, nullptr},
+                {"vr_ak_original", &game::Opt().vr_ak_original, nullptr},
+                {"vr_elbow_tracking", &game::Opt().vr_elbow_tracking, nullptr},
                 {"vr_gun_angle", nullptr, &game::Opt().vr_gun_angle},
                 {"vr_stock_height", nullptr, &game::Opt().vr_stock_height},
                 {"dynamic_resolution", &game::Opt().dynamic_resolution, nullptr},

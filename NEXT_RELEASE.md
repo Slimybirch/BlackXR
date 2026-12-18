@@ -1,0 +1,9 @@
+- All: an option for the **AK-47 as the real rifle**, charging handle and ejection on the right (VR SETTINGS, WEAPONS, AK-47: HANDLE ON THE RIGHT; the game's design by default).
+- All: the **silencer by hand without the game's animation**: grip the end of the barrel and it appears in your hand and slides on; grip it to pull it off.
+- Quest: steadier frame rate: no more flipping every few seconds between drawing the eyes in turns and both at once.
+- All: after a reload of an **empty gun**, your next grip on the gun takes the **charging handle or slide**, so the rack can't be missed; a reload with a round still chambered needs no rack and grips as before.
+- All: **steadier arms**: the elbows follow your hand's roll and never flip; the arm holding the front of the gun comes straight in.
+- Quest (and PC headsets that offer it): the **elbows follow your real elbows** with body tracking (asks permission once; VR SETTINGS, ELBOW TRACKING to turn off).
+- All: the **fingers close onto what you hold**: magazines, grenades, the silencer, launcher rounds and the speed loader, touching them instead of a fixed curl.
+- All: **pistols held in both hands** (Glock, M9, magnum): the off hand wraps the grip over the gun hand with its thumb along the frame, as fitted by blackVR.
+- All: **racking pistol slides and the M16's T-handle** with blackVR's fitted hand: palm over the slide, fingers down its far side; on the M16 the thumb on the T's back and the index round its wing.

@@ -280,7 +280,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold, kAutoUpdate, kVrTurn, kVrGrip, kVrReload, kVrTotest, kVrGunstock, kVrGunAngle,
              kVrStockHeight, kVrTurnSpeed, kVrViewHeight, kVrHdTextures, kVrVignette, kVrSeated,
-             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrPause,
+             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause,
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
@@ -364,6 +364,9 @@ constexpr Row kVrRows[] = {
     {Kind::Value, kVrViewHeight, "VIEW HEIGHT"},
     {Kind::Heading, -1, "ENEMIES"},
     {Kind::Value, kVrRagdoll, "RAGDOLL DEATHS"},
+    {Kind::Heading, -1, "WEAPONS"},
+    {Kind::Value, kVrAkMirror, "AK-47"},
+    {Kind::Value, kVrElbows, "ELBOW TRACKING"},
     {Kind::Heading, -1, "TESTING"},
     {Kind::Value, kVrTotest, "TEST CHECKLIST"},
 };
@@ -754,6 +757,16 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             // blackquest (user 2026-12-08): the game's shake of its camera (explosions) a little less, or none
             if (step) o.vr_screen_shake = !o.vr_screen_shake;
             std::snprintf(text, sizeof(text), o.vr_screen_shake ? "ON (A LITTLE LESS)" : "OFF");
+            return true;
+        case kVrAkMirror:
+            // blackquest (user 2026-12-18): the AK's handle and port on the right as the real rifle's, or as the game has it
+            if (step) o.vr_ak_original = !o.vr_ak_original;
+            std::snprintf(text, sizeof(text), o.vr_ak_original ? "ORIGINAL GAME DESIGN" : "HANDLE ON THE RIGHT");
+            return true;
+        case kVrElbows:
+            // blackquest (user 2026-12-18): the elbows from the headset's body tracking (a little of its processor), or placed
+            if (step) o.vr_elbow_tracking = !o.vr_elbow_tracking;
+            std::snprintf(text, sizeof(text), o.vr_elbow_tracking ? "BODY TRACKING" : "OFF (PLACED)");
             return true;
         case kVrPause:
             std::snprintf(text, sizeof(text), "CLICK BOTH STICKS TOGETHER");

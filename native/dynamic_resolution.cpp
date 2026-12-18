@@ -66,6 +66,13 @@ constexpr int kAltBackFor = 3;
 constexpr auto kAltCooldown = std::chrono::seconds(4);
 int g_alt_easy = 0;
 clock::time_point g_alt_left;
+// (user 2026-12-18: steady it; the quest log flipped turns/both every 3-8 s, a hitch each time) Black-VR's ceiling
+// (MIT): both eyes again that fell short within kAltFailedIn isn't tried for g_alt_backoff, doubled each time it fails
+// again up to kAltBackoffMax, back to kAltBackoffMin once both eyes held for kAltSettled
+constexpr auto kAltFailedIn = std::chrono::seconds(8), kAltSettled = std::chrono::seconds(60);
+constexpr auto kAltBackoffMin = std::chrono::seconds(30), kAltBackoffMax = std::chrono::seconds(240);
+clock::duration g_alt_backoff = kAltBackoffMin;
+clock::time_point g_alt_hold_until;
 bool AltEyes() { return g_alt.load(std::memory_order_relaxed); }
 
 // in vr no lower than 80% of RENDER RESOLUTION, a step at a time (user 2026-12-07: down to 40% it looked terrible)
@@ -115,10 +122,19 @@ void Frame() {
         else if (mode == 2) alt = true;
         else if (!alt) {
             const uint32_t floor_p = Vr() ? VrFloor(app::Get().render_percent) : 0;
-            if (fps < rate * kLow && (!Vr() || Percent() <= floor_p) && now - g_alt_left > kAltCooldown) alt = true;
+            if (g_alt_left != clock::time_point{} && now - g_alt_left > kAltSettled) g_alt_backoff = kAltBackoffMin;
+            if (fps < rate * kLow && (!Vr() || Percent() <= floor_p) && now - g_alt_left > kAltCooldown) {
+                alt = true;
+                if (g_alt_left != clock::time_point{} && now - g_alt_left < kAltFailedIn) {
+                    g_alt_hold_until = now + g_alt_backoff;
+                    LOGR("dynres: both eyes fell short again: the eyes in turns for %lld s at least",
+                         (long long)std::chrono::duration_cast<std::chrono::seconds>(g_alt_backoff).count());
+                    g_alt_backoff = std::min<clock::duration>(g_alt_backoff * 2, kAltBackoffMax);
+                }
+            }
         } else {
             g_alt_easy = wait > kAltBackShare ? g_alt_easy + 1 : 0;
-            if (g_alt_easy >= kAltBackFor) alt = false, g_alt_left = now;
+            if (g_alt_easy >= kAltBackFor && now >= g_alt_hold_until) alt = false, g_alt_left = now;
         }
         if (alt != g_alt.load()) {
             g_alt_easy = 0;
