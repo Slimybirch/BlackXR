@@ -1,0 +1,1 @@
+- All: **about twice the HD textures** with HD PACK on: portingpete's match list for the HD Reimagined pack (1,161 textures) on top of ours, its foliage's transparency fixed, two textures swapped to its better picks; your gun's textures are never changed by it. PCVR / Steam Frame: rebuild with the Builder to convert the new textures.
