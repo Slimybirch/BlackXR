@@ -86,6 +86,8 @@ bool VrMenuOverPlay(bool hints = false);  // vr_body.cpp: the game paused over p
 float VrVignette();     // vr_body.cpp: the comfort vignette's darkening now, 0..1
 float OnslaughtNight();      // onslaught.cpp: the world's light at night (0 not night), any thread
 float OnslaughtNightTint();  // and how far toward the moonlit colour
+bool ExplosionLight(float* pos, float* rgb, float& radius);  // vr_lights.cpp: the newest blast's light, any thread
+int SkyLook();  // onslaught.cpp: the sky's light, 0 the moon, 1 overcast, 2 the sun; any thread
 bool VrScopeWanted();                    // vr_gun.cpp: a scoped gun held up near the eye
 bool VrScopeEye(xr::EyeView& ev);        // vr_gun.cpp: the scope's view (its camera at the eyepiece, down the barrel)
 bool VrScopeLens(int eye, float* lens);  // vr_gun.cpp: where its glass is in an eye's image (the filter's lens, lens2)
@@ -423,6 +425,113 @@ float4 pscolor(O i) : SV_Target {
         c += (Noise(i.p.xy + frac(t) * 173) - 0.5) * 0.06;
     }
     return float4(saturate(c), 1);
+}
+)";
+
+// the screen-space lighting (PCVR, user 2026-12-17: sun and moon light with shadows, "TimeSplitters-style"): over
+// a copy of an eye's frame and its depth, before the gun and the hud. Each pixel back to the game's view space (inv:
+// the final clip to it, rows; fwd: back, rows; vp the host viewport its draws used), its surface's way from its
+// neighbours' places, lit from sun.xyz (view space, toward the light) by suncol (rgb, w the light left in shadow),
+// sun.w how much; shadowed where a step toward the light passes behind what the depth image holds (screen-space
+// shadows, opts.y metres long); ambient occlusion from 8 neighbours (opts.x how much); opts.z 1: a debug view
+const char* kLightHlsl = R"(
+cbuffer B : register(b1) { float4 inv0, inv1, inv2, inv3, fwd0, fwd1, fwd2, fwd3, vp, sun, suncol, opts, hs; };
+Texture2D img : register(t0);
+Texture2D<float> dep : register(t1);
+SamplerState ls : register(s0);
+SamplerState ps : register(s1);
+struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
+O vs(uint id : SV_VertexID) {
+    O o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+float Depth(float2 px) { return dep.Load(int3(px, 0)); }
+float3 ViewPos(float2 px, float z) {
+    float4 nd = float4(2 * (px.x - vp.x) / vp.z - 1, 1 - 2 * (px.y - vp.y) / vp.w, z, 1);
+    float4 h = float4(dot(inv0, nd), dot(inv1, nd), dot(inv2, nd), dot(inv3, nd));
+    return h.xyz / (abs(h.w) > 1e-8 ? h.w : 1e-8);
+}
+float3 At(float2 px) { return ViewPos(px, Depth(px)); }
+float3 ToPx(float3 v) {
+    float4 q = float4(v, 1);
+    float4 h = float4(dot(fwd0, q), dot(fwd1, q), dot(fwd2, q), dot(fwd3, q));
+    float2 nd = h.xy / h.w;
+    return float3(vp.x + (nd.x + 1) * 0.5 * vp.z, vp.y + (1 - nd.y) * 0.5 * vp.w, h.w);
+}
+float Noise(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
+// the light's factor on the colour at a full-resolution pixel (1 where nothing's lit: the sky, off the viewport);
+// opts.w the governor's quality: 3 24 shadow steps and 8 ao taps, 2 12 and 4, 1 8 and none
+float3 Factor(float2 px) {
+    float z = Depth(px);
+    if (z >= 0.99999 || z <= 0 || px.x < vp.x || px.y < vp.y || px.x > vp.x + vp.z || px.y > vp.y + vp.w) return 1;
+    float3 c = ViewPos(px, z);
+    float3 r = At(px + float2(1, 0)), l = At(px - float2(1, 0)), d = At(px + float2(0, 1)), u = At(px - float2(0, 1));
+    float3 dx = abs(r.z - c.z) < abs(c.z - l.z) ? r - c : c - l;
+    float3 dy = abs(d.z - c.z) < abs(c.z - u.z) ? d - c : c - u;
+    float3 n = normalize(cross(dx, dy));
+    if (dot(n, c) > 0) n = -n;
+    float3 L = sun.xyz;
+    float jit = Noise(px);
+    int steps = opts.w >= 3 ? 24 : opts.w >= 2 ? 12 : 8;
+    int taps = opts.w >= 3 ? 8 : opts.w >= 2 ? 4 : 0;
+    // screen-space shadow: steps toward the light, denser near the surface
+    float shadow = 1;
+    for (int k = 1; k <= steps; k++) {
+        float f = (k - 1 + jit) / steps;
+        float t = opts.y * f * f + 0.02;
+        float3 q = c + n * 0.04 + L * t;
+        float3 qp = ToPx(q);
+        if (qp.z <= 0.05 || qp.x < vp.x || qp.y < vp.y || qp.x > vp.x + vp.z || qp.y > vp.y + vp.w) break;
+        float sz = Depth(qp.xy);
+        if (sz >= 0.99999) continue;
+        float3 s = ViewPos(qp.xy, sz);
+        float gap = q.z - s.z;
+        if (gap > 0.03 + t * 0.03 && gap < 1.5 + t * 0.2) { shadow = 0; break; }
+    }
+    // ambient occlusion: neighbours out to half a metre
+    float ao = 0;
+    if (taps > 0) {
+        float rad = clamp(length(ToPx(c + float3(0.5, 0, 0)).xy - ToPx(c).xy), 2, 80);
+        for (int a = 0; a < taps; a++) {
+            float ang = a * 2.39996 + jit * 6.2832;
+            float2 sp = px + float2(cos(ang), sin(ang)) * rad * (a + 1) / taps;
+            float3 s = At(sp);
+            float3 v = s - c;
+            float dl = length(v);
+            ao += saturate(dot(n, v / max(dl, 1e-3)) - 0.15) * saturate(1 - dl / 1.0);
+        }
+        ao /= taps;
+    }
+    ao = 1 - opts.x * ao;
+    float lit = saturate(dot(n, L)) * shadow;
+    if (opts.z > 0.5) return float3(lit, shadow, ao) * 0.5;  // (debug: shown at twice this)
+    return lerp(float3(1, 1, 1), (suncol.w + suncol.rgb * lit) * ao, sun.w);
+}
+// full resolution: the colour lit in one pass
+float4 pslight(O i) : SV_Target {
+    float2 px = floor(i.p.xy) + 0.5;
+    float4 col = img.Load(int3(px, 0));
+    float3 f = Factor(px);
+    if (opts.z > 0.5) return float4(f * 2, 1);
+    return float4(saturate(col.rgb * f), col.a);
+}
+// half resolution: the factor of each 2x2 block's corner pixel, halved into 0..1
+float4 pslighthalf(O i) : SV_Target {
+    float2 px = floor(i.p.xy) * 2 + 0.5;
+    return float4(saturate(Factor(px) * 0.5), 1);
+}
+// and the colour times it, filtered up (img the colour, fac the half-resolution factor)
+Texture2D fac : register(t2);
+SamplerState fs : register(s2);
+float4 pslightup(O i) : SV_Target {
+    float2 px = floor(i.p.xy) + 0.5;
+    float4 col = img.Load(int3(px, 0));
+    if (Depth(px) >= 0.99999) return col;
+    float3 f = fac.SampleLevel(fs, i.uv * hs.xy, 0).rgb * 2;
+    if (opts.z > 0.5) return float4(f, 1);
+    return float4(saturate(col.rgb * f), col.a);
 }
 )";
 
@@ -1179,6 +1288,28 @@ struct VrShaderHooks : gpu::ShaderHooks {
                "    float3 tint = sel < 0.5 ? float3(0.42, 0.62, 1.15) : sel < 1.5 ? float3(0.86, 0.92, 1.02) : float3(1.15, 1.0, 0.8);\n"
                "    outc.rgb = lerp(outc.rgb, l * tint, ext.w - sel * 2) * ext.z;\n"
                "}\n"
+               // an explosion's light (vr_lights.cpp, user 2026-12-17) in fixed-function light 7's slots, lt[49..55]:
+               // the pixel back to the game's view space (49-52 the rows, 55 the host viewport), lit by distance
+               // and by how its surface (from the screen-space derivatives) faces the blast (53 place and reach, 54
+               // colour, w on)
+               "if (lt[54].w > 0) {\n"
+               "    float4 vr = lt[55];\n"
+               "    float4 nd = float4(2 * (i.pos.x - vr.x) / vr.z - 1, 1 - 2 * (i.pos.y - vr.y) / vr.w, i.pos.z, 1);\n"
+               "    float4 hv = float4(dot(lt[49], nd), dot(lt[50], nd), dot(lt[51], nd), dot(lt[52], nd));\n"
+               "    float3 p = hv.xyz / hv.w;\n"
+               "    float3 d = lt[53].xyz - p;\n"
+               "    float dist = length(d);\n"
+               "    float a = saturate(1 - dist / lt[53].w);\n"
+               "    a = a * a * (3 - 2 * a);\n"
+               "    float3 n = cross(ddx(p), ddy(p));\n"
+               "    n = dot(n, n) > 1e-12 ? normalize(n) : -normalize(p);\n"
+               "    if (dot(n, p) > 0) n = -n;\n"
+               "    float face = saturate(dot(n, d / max(dist, 1e-3)));\n"
+               // the surface's own colour brightened, and a glow of the light's own on dark surfaces (black's are)
+               "    outc.rgb += (outc.rgb * (0.3 + 0.7 * face) + 0.25 * face) * lt[54].rgb * a;\n"
+               // dev_lightdebug (w 2): red the reach, green the facing, blue the distance in tens of metres
+               "    if (lt[54].w > 1.5) outc.rgb = float3(a, face, saturate(dist / 10));\n"
+               "}\n"
                "outc.rgb = saturate(outc.rgb);\n";
     }
 };
@@ -1707,6 +1838,22 @@ private:
     bool PixelImage(Image& im, const std::vector<uint8_t>& px, uint32_t pitch, uint32_t w, uint32_t h);
     void Blit(Image& dst, const VkRect2D& to, Image& src, const float uvrect[4], const BlitOptions& o);
     Image* Feedback(Target& t);
+    // the screen-space lighting (kLightHlsl): the eye's world drawn, its matrices kept from a world draw (Keep) and
+    // the pass run before the gun and the hud, or at the eye's end (PCVR)
+    void LightKeep(const float* eye_m, const State& s, GuestExtent size, Target* rt, Target* ds);
+    void LightPass(int e);
+    void LightPasses() { LightPass(0), LightPass(1); }
+    void LightGovern();
+    int light_level_ = 3;  // the governor's quality, 0 off to 3 full
+    float light_fade_ = 0;  // 0..1: in once play has settled
+    uint64_t light_frame_ = 1, light_done_[2] = {0, 0};  // presents, and the one each eye was last lit in
+    Image light_half_[2];  // the half-resolution factor, an eye each
+    // an eye each: the renderer draws the eyes interleaved, in batches (user 2026-12-17: a pass at each change of
+    // eye ran after the world's first draw: the flicker)
+    bool light_pending_[2] = {false, false};
+    Target* light_rt_[2] = {};
+    Target* light_ds_[2] = {};
+    float light_inv_[2][16], light_fwd_[2][16], light_v_[2][16], light_vp_[2][4];
     bool DepthCopy(const State& s);
     bool Shrink(Image& src, uint32_t w, uint32_t h, Image& down, uint32_t taps = 1);
     Image* CopySource(Target& t, Image& down);
@@ -2814,7 +2961,10 @@ void VulkanBackend::DropFramebuffers(VkImageView v) {
 }
 
 // in the D3D convention, y down from the top: a negative height turns Vulkan's clip space the same way up
+// the host viewport last set (the render thread's): explosion light finds a pixel's place in it
+float g_host_vp[4] = {0, 0, 1, 1};
 void VulkanBackend::SetViewport(float x, float y, float w, float h) {
+    g_host_vp[0] = x, g_host_vp[1] = y, g_host_vp[2] = w, g_host_vp[3] = h;
     VkViewport vp{x, y + h, w, -h, 0, 1};
     vkCmdSetViewport(Cb(), 0, 1, &vp);
 }
@@ -3266,6 +3416,154 @@ Image* VulkanBackend::Feedback(Target& t) {
     return &t.fb;
 }
 
+void VulkanBackend::LightKeep(const float* eye_m, const State& s, GuestExtent size, Target* rt, Target* ds) {
+    // (every world draw's, the last before the pass wins: user 2026-12-17, an orange flicker as a level loaded, the
+    // first draw's camera kept)
+    // (the eye's own image only: the game draws the world again into a quarter-size copy, 522x392 by a 2088x1566 eye,
+    // for its glow; kept, it took the pass every other frame: the light flashed on and off, user 2026-12-17)
+    if (!rt || !ds || rt->w != ds->w || rt->h != ds->h || rt->w < 800) return;
+    const int e = eye_ & 1;
+    if (light_pending_[e] && rt == light_rt_[e]) return;
+    // once an eye a frame (user 2026-12-17: the ground's blue spiked now and then: lit twice, at the depth clear for the
+    // gun and again after world draws that followed it; measured, blue 22 -> 34 with red unchanged)
+    if (light_done_[e] == light_frame_) return;  // (its first world draw: the last one's camera varied frame to frame, the game draws parts of the world through other projections: the light flickered, user 2026-12-17)
+    const float* P = s.transforms[kTsProjection].data();
+    const auto& v = s.viewport;
+    float pc[16], vpc[16], m[16];
+    Transpose(P, pc);
+    float vpm[16] = {float(v.w) / size.w, 0, 0, 0, 0, float(v.h) / size.h, 0, 0, 0, 0, v.max_z - v.min_z, 0,
+                     (2.0f * v.x + v.w) / size.w - 1, 1 - (2.0f * v.y + v.h) / size.h, v.min_z, 1};
+    Transpose(vpm, vpc);
+    Mul4(vpc, pc, m);
+    Mul4(eye_m, m, m);
+    if (!Invert4(m, light_inv_[e])) return;
+    std::memcpy(light_fwd_[e], m, sizeof(m));
+    std::memcpy(light_v_[e], s.transforms[kTsView].data(), sizeof(light_v_[e]));
+    std::memcpy(light_vp_[e], g_host_vp, sizeof(light_vp_[e]));
+    light_rt_[e] = rt, light_ds_[e] = ds;
+    light_pending_[e] = true;
+}
+
+void VulkanBackend::LightPass(int e) {
+    if (!light_pending_[e]) return;
+    light_pending_[e] = false;
+    light_done_[e] = light_frame_;
+    Target* rt = light_rt_[e];
+    Target* ds = light_ds_[e];
+    if (!rt || !ds || rt->w != ds->w || rt->h != ds->h || !rt->img || !ds->img) return;
+    static const bool off = std::filesystem::exists(app::ExeDir() / "dev_nolighting");
+    static const bool debug = std::filesystem::exists(app::ExeDir() / "dev_lightingdebug");
+    if (off) return;
+    // the sky's light: the moon's on night levels and onslaught's night, else the sun's (::game::SkyLook)
+    const int look = ::game::SkyLook();
+    if (light_level_ <= 0 || light_fade_ <= 0) return;  // (the governor's off, or play not settled yet)
+    // toward the light, y up (a guess, the same everywhere but the evening's low sun)
+    float world_dir[3] = {0.35f, 0.82f, 0.45f};
+    if (look == 3) world_dir[0] = 0.62f, world_dir[1] = 0.38f, world_dir[2] = 0.69f;
+    float k[52] = {};
+    std::memcpy(k, light_inv_[e], 64);
+    std::memcpy(k + 16, light_fwd_[e], 64);
+    std::memcpy(k + 32, light_vp_[e], 16);
+    float len = std::sqrt(world_dir[0] * world_dir[0] + world_dir[1] * world_dir[1] + world_dir[2] * world_dir[2]);
+    float lv[3];
+    for (int j = 0; j < 3; j++)
+        lv[j] = (world_dir[0] * light_v_[e][j] + world_dir[1] * light_v_[e][4 + j] + world_dir[2] * light_v_[e][8 + j]) / len;
+    float ll = std::sqrt(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
+    for (int j = 0; j < 3; j++) k[36 + j] = lv[j] / (ll > 0 ? ll : 1);
+    k[39] = light_fade_;
+    if (look == 0) k[40] = 0.2f, k[41] = 0.26f, k[42] = 0.4f, k[43] = 0.88f;  // the moon's: blue, the shade 0.88 (was 0.33 0.41 0.6, 0.82: too blue)
+    else if (look == 1) k[40] = 0.3f, k[41] = 0.31f, k[42] = 0.33f, k[43] = 0.85f;  // overcast: weak, grey
+    else if (look == 3) k[40] = 0.5f, k[41] = 0.34f, k[42] = 0.2f, k[43] = 0.86f;  // the evening's: soft, low, orange
+    else k[40] = 0.62f, k[41] = 0.55f, k[42] = 0.42f, k[43] = 0.78f;  // the sun's: warm
+    // (user 2026-12-17: always half resolution with the governor; full was too dear. dev_lightfull: full, to compare)
+    static const bool full = std::filesystem::exists(app::ExeDir() / "dev_lightfull");
+    const bool half = !full;
+    k[44] = 0.55f, k[45] = 8.0f, k[46] = debug ? 1.0f : 0.0f, k[47] = float(half ? light_level_ : 3);
+    Alloc cb = Constants(k, sizeof(k));
+    VkPipeline pipe = FullScreenPipeline(kLightHlsl, half ? "pslightup" : "pslight", rt->img.fmt, VK_FORMAT_UNDEFINED, false);
+    VkPipeline hpipe = half ? FullScreenPipeline(kLightHlsl, "pslighthalf", VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_UNDEFINED, false)
+                            : VK_NULL_HANDLE;
+    if (!pipe || (half && !hpipe)) return;
+    EndRender("light");
+    Image* cc = Feedback(*rt);
+    Image* dc = Feedback(*ds);
+    if (!cc || !dc) return;
+    const VkSampler samplers[4] = {point_, point_, linear_, point_};
+    if (half) {
+        // the factor at half resolution (its image made again when the eye's size changes)
+        // (grown only, the GPU idle first: dynamic resolution changes the eyes' size often)
+        const uint32_t hw = (rt->w + 1) / 2, hh = (rt->h + 1) / 2;
+        Image& hi = light_half_[e];  // (each eye its own: one shared, the light flickered, user 2026-12-17)
+        if (hi && (hi.w < hw || hi.h < hh)) vkDeviceWaitIdle(dev_), Destroy(hi);
+        if (!hi && !CreateImage(hi, VK_FORMAT_R8G8B8A8_UNORM, hw, hh, 1, 1, 1,
+                                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                                         VK_IMAGE_VIEW_TYPE_2D))
+            return;
+        k[48] = float(hw) / float(hi.w), k[49] = float(hh) / float(hi.h);
+        cb = Constants(k, sizeof(k));
+        const VkImageView hv[4] = {cc->view, dc->view, dummy_[0].view, VK_NULL_HANDLE};
+        VkDescriptorSet hset = Set(hv, samplers);
+        BeginRender(&hi, nullptr);
+        vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, hpipe);
+        BindSet(hset, cb.off, cb.off);
+        SetViewport(0, 0, float(hw), float(hh));
+        SetScissor(0, 0, int32_t(hw), int32_t(hh));
+        vkCmdDraw(Cb(), 3, 1, 0, 0);
+        EndRender("light half");
+        Transition(hi, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+    const VkImageView views[4] = {cc->view, dc->view, half ? light_half_[e].view : dummy_[0].view, VK_NULL_HANDLE};
+    VkDescriptorSet set = Set(views, samplers);
+    BeginRender(&rt->img, nullptr);
+    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    BindSet(set, cb.off, cb.off);
+    SetViewport(0, 0, float(rt->w), float(rt->h));
+    SetScissor(0, 0, int32_t(rt->w), int32_t(rt->h));
+    vkCmdDraw(Cb(), 3, 1, 0, 0);
+    EndRender("light done");
+    static int told = 0;
+    if (told < 4) told++, LOGR("lighting: pass on %ux%u%s, look %d, light in view %.2f %.2f %.2f", rt->w, rt->h,
+                               half ? " at half resolution" : "", look, k[36], k[37], k[38]);
+}
+
+// the lighting's governor (HALF RES + GOVERNOR on): each second of presents against the headset's rate (60 off it);
+// a second under 92% of it takes the quality a step down (3 full, 2 fewer shadow steps and ao taps, 1 no ao, 0 off),
+// five in a row at 98% a step back up. A frame over 250 ms is a load or a pause: that second isn't measured
+void VulkanBackend::LightGovern() {
+    using clock = std::chrono::steady_clock;
+    static clock::time_point start = clock::now(), last = start;
+    static uint32_t frames = 0;
+    static int held = 0;
+    const auto now = clock::now();
+    // dev_lightnogovern: half resolution held at full quality (the simulator never holds the headset's rate)
+    static const bool hold = std::filesystem::exists(app::ExeDir() / "dev_lightnogovern");
+    // play settled: 2 s of frames with the world drawn, then faded in over 1 s (loads, menus and films have none)
+    static clock::time_point world_since = clock::now();
+    if (frame_world_ == 0) {
+        static int told = 0;
+        if (light_fade_ > 0 && told < 40) told++, LOGR("lighting: reset, a present with no world (fade was %.2f)", light_fade_);
+        world_since = clock::now();
+    }
+    light_fade_ = std::clamp(std::chrono::duration<float>(clock::now() - world_since).count() - 2.0f, 0.0f, 1.0f);
+
+    if (hold) {
+        light_level_ = 3;
+        start = last = now, frames = 0, held = 0;
+        return;
+    }
+    if (now - last > std::chrono::milliseconds(250)) start = now, frames = 0;
+    last = now;
+    frames++;
+    if (now - start < std::chrono::seconds(1)) return;
+    const float fps = float(frames) / std::chrono::duration<float>(now - start).count();
+    const float rate = xr_ ? xr::DisplayHz() : 60.0f;
+    start = now, frames = 0;
+    const int was = light_level_;
+    if (fps < rate * 0.92f) light_level_ = std::max(0, light_level_ - 1), held = 0;
+    else if (fps >= rate * 0.98f && ++held >= 5) light_level_ = std::min(3, light_level_ + 1), held = 0;
+    if (light_level_ != was) LOGR("lighting: governor %d -> %d (%.0f fps of %.0f)", was, light_level_, fps, rate);
+}
+
 // a depth buffer drawn as colour into another depth buffer's memory: copied as depth
 bool VulkanBackend::DepthCopy(const State& s) {
     TextureDesc d;
@@ -3371,6 +3669,10 @@ constexpr float kUpscaledMin = 1.01f;
 
 VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const TextureDesc& d, Target& t, bool box,
                                              DrawTextures& stages) {
+    // the lighting before the game first reads the eye's world image (its glow and its copy into the frame: lit after
+    // that, nothing showed, user 2026-12-17)
+    for (int e = 0; e < 2; e++)
+        if (light_pending_[e] && (&t == light_rt_[e] || &t == light_ds_[e])) LightPass(e);
     TexInfo& info = stages.info[stage];
     if (&t == draw_ds_) return VK_NULL_HANDLE;
     bool feedback = &t == draw_rt_;
@@ -3967,6 +4269,10 @@ bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) co
 
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     if (eye_ == stereo::kScopeEye && (s.transforms[4][0] == 2.0f || s.transforms[4][1] == 1.0f)) return;
+    // the lighting before the gun's and the hud's first draw (PCVR)
+    // (the hud's, not the gun's: the game draws the gun right after the world's first draw, the pass then lit almost
+    // nothing and a later one now and then lit it all: the flicker, user 2026-12-17)
+    if (s.transforms[4][1] == 1.0f) LightPass(eye_ & 1);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
@@ -4470,6 +4776,54 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             stat_unmoved_++;
         }
     }
+#if !defined(__ANDROID__)  // (user 2026-12-17: off on the quest, too dear: 36-50 fps of 72 and the governor took it off)
+    if (stereo_ && world && listed && eye_ != stereo::kScopeEye) LightKeep(eye_m, s, size, draw_rt_, draw_ds_);
+#endif
+    // an explosion's light on the world's lit draws (not the additive ones: fire, flashes; not fixed-function draws
+    // that use light 7, whose slots carry it): the final clip back to the game's view space, and the blast there
+    if (float lp[3], lc[3], lr; world && !(SimpleState(s, kMBlendEnable) && SimpleState(s, kMDestBlend) == kBlendOneXbox) &&
+                                 !(sh.fixed_transform && ((sh.fk.types >> 14) & 3)) && ::game::ExplosionLight(lp, lc, lr)) {
+        const float* P = s.transforms[kTsProjection].data();
+        const auto& v = s.viewport;
+        float pc[16], vpc[16], m[16], inv[16];
+        Transpose(P, pc);
+        float vpm[16] = {float(v.w) / size.w, 0, 0, 0, 0, float(v.h) / size.h, 0, 0, 0, 0, v.max_z - v.min_z, 0,
+                         (2.0f * v.x + v.w) / size.w - 1, 1 - (2.0f * v.y + v.h) / size.h, v.min_z, 1};
+        Transpose(vpm, vpc);
+        Mul4(vpc, pc, m);
+        Mul4(eye_m, m, m);
+        if (Invert4(m, inv)) {
+            float* L = c.lt[7][0];
+            std::memcpy(L, inv, sizeof(inv));
+            const float* V = s.transforms[kTsView].data();  // d3d rows: view = world · V
+            for (int j = 0; j < 3; j++) L[16 + j] = lp[0] * V[j] + lp[1] * V[4 + j] + lp[2] * V[8 + j] + V[12 + j];
+            L[19] = lr * kUnitsPerMetre;
+            static const bool debug = std::filesystem::exists(app::ExeDir() / "dev_lightdebug");
+            L[20] = lc[0], L[21] = lc[1], L[22] = lc[2], L[23] = debug ? 2.0f : 1.0f;
+            std::memcpy(L + 24, g_host_vp, sizeof(g_host_vp));
+            // (a check: the blast's place through the draw's own chain to the host's pixels, a few times)
+            static int told = 0;
+            if (told < 6 && eye_ == 0 && listed) {
+                told++;
+                float h[4];
+                for (int r = 0; r < 4; r++) h[r] = m[r * 4] * L[16] + m[r * 4 + 1] * L[17] + m[r * 4 + 2] * L[18] + m[r * 4 + 3];
+                if (h[3] != 0)
+                    LOGR("light: blast in view %.1f %.1f %.1f, reach %.1f; on screen at %.0f %.0f of %.0fx%.0f, depth %.4f",
+                         L[16], L[17], L[18], L[19], g_host_vp[0] + (h[0] / h[3] + 1) * 0.5f * g_host_vp[2],
+                         g_host_vp[1] + (1 - h[1] / h[3]) * 0.5f * g_host_vp[3], g_host_vp[2], g_host_vp[3], h[2] / h[3]);
+            }
+            dc = Constants(&c, sizeof(c));
+            BindSet(set, vc.off, dc.off);
+            static int lit = 0, told_lit = 0;
+            static auto since = std::chrono::steady_clock::now();
+            lit++;
+            if (told_lit < 10 && std::chrono::steady_clock::now() - since > std::chrono::seconds(1)) {
+                told_lit++, since = std::chrono::steady_clock::now();
+                LOGR("light: %d draws lit in the last second (on %.0f, colour %.2f)", lit, c.lt[7][5][3], c.lt[7][5][0]);
+                lit = 0;
+            }
+        }
+    }
     stat_draws_++;
     if (world) stat_world_++;
     if (world && !listed) stat_effect_++;
@@ -4744,8 +5098,12 @@ void VulkanBackend::ClearTarget(Target& t, Image* pair, const State& s, uint32_t
 
 void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color,
                           float z, uint32_t stencil) {
+    // the lighting before a clear: the game clears the depth for the gun (the pass then saw no world: it lit some
+    // frames and not others, user 2026-12-17)
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
+    for (int e = 0; e < 2; e++)
+        if (light_pending_[e] && ((rt && rt == light_rt_[e]) || (ds && ds == light_ds_[e]))) LightPass(e);
     // cleared in one rendering with the other attachment the draws use (same size): the draws after carry on in it,
     // where a rendering of each alone ended and reloaded the whole scene target twice an eye (the frame rate, NOTES
     // 2026-11-25)
@@ -4758,6 +5116,7 @@ void VulkanBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, 
 
 void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects,
                          uint32_t dst_points) {
+    LightPasses();  // (and before the frame is copied anywhere)
     Target* src_t = FindTarget(src, false);
     // pixels the CPU made: the copy happens in memory, textures and targets pick it up from there
     if (!src_t || !src_t->drawn) {
@@ -5316,6 +5675,9 @@ void VulkanBackend::SavePipelineCache() {
 }
 
 void VulkanBackend::Present(const Surface& front) {
+    LightPasses();  // (an eye with no hud drawn after its world)
+    LightGovern();
+    light_frame_++;
     if (stereo_ && eye_ == stereo::kScopeEye) {
         if (Target* t = EnsureTarget(front, false)) KeepScope(*t);
         return;

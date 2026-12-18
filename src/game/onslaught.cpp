@@ -1149,6 +1149,64 @@ void DropAllies(X86Context& ctx) {
     }
 }
 
+// ---- random spawn spots (user 2026-12-17: section 5 of mission 1 sent every enemy from the same 3 spawners, 105-217 m
+// off, outside the 100 m wall, and none found a way in: "can you randomly spawn enemies?"). A spawner still makes
+// each one (only it can), then it's moved at once to a random spot 30-70 m from the player, on its group's side:
+// ground under it, open sky over it (no building's inside), inside the wall, out of every player's sight, and joined
+// by open ground (a clear line at knee and chest height) to a place a player has walked, so its way to the player
+// is the player's own. None of 40 tries: left at the spawner, brought in as before
+// (user 2026-12-17) the wave's last enemy marked in the headset (vr_tags.cpp draws it as a red tag through walls):
+// over its head, set each wave tick while it's the only one left; stale after 0.5 s
+std::mutex g_last_lock;
+float g_last_at[3] = {}, g_last_dist = 0;
+uint64_t g_last_set = 0;
+std::vector<std::array<float, 3>> g_trail;  // where the player has stood, every 4 m (and the start)
+void Trail(const float* feet) {
+    if (!g_trail.empty() && Dist(g_trail.back().data(), feet) < 4.0f) return;
+    for (const auto& t : g_trail)
+        if (Dist(t.data(), feet) < 3.0f) return;
+    if (g_trail.size() >= 600) g_trail.erase(g_trail.begin());
+    g_trail.push_back({feet[0], feet[1], feet[2]});
+}
+bool Outdoors(X86Context& ctx, const float* p);
+bool RandomSpot(X86Context& ctx, const float* pl, float* out) {
+    float aim = -10;  // the group's side (radians), none: all round
+    if (!g_groups.empty()) {
+        const auto& g = g_groups[(g_group_next + g_groups.size() - 1) % g_groups.size()];
+        aim = std::atan2(g[0] - pl[0], g[2] - pl[2]);
+    }
+    std::uniform_real_distribution<float> u(0, 1);
+    for (int t = 0; t < 40; t++) {
+        const float a = aim > -9 && t < 28 ? aim + (u(g_rng) - 0.5f) * 1.4f : u(g_rng) * 6.2832f;  // (+-40 degrees)
+        const float r = 30.0f + 40.0f * u(g_rng);
+        float c[3] = {pl[0] + std::sin(a) * r, pl[1], pl[2] + std::cos(a) * r};
+        if (g_anywhere && g_center_set && Flat(c, g_center) > g_radius - 5.0f) continue;
+        bool ground = false;
+        for (float up : {8.0f, 3.0f, -2.0f})
+            if (FloorAt(ctx, c[0], pl[1] + up, c[2], c[1])) { ground = true; break; }
+        if (!ground || !Outdoors(ctx, c) || SeenByAny(ctx, c)) continue;
+        bool joined = false;
+        for (const auto& w : g_trail) {
+            if (Dist(w.data(), c) > 30.0f) continue;
+            const float k0[3] = {c[0], c[1] + 0.6f, c[2]}, k1[3] = {w[0], w[1] + 0.6f, w[2]};
+            const float h0[3] = {c[0], c[1] + 1.4f, c[2]}, h1[3] = {w[0], w[1] + 1.4f, w[2]};
+            if (ClearLine(ctx, k0, k1) && ClearLine(ctx, h0, h1)) { joined = true; break; }
+        }
+        if (!joined) continue;
+        std::memcpy(out, c, 12);
+        return true;
+    }
+    return false;
+}
+void PlaceAt(X86Context& ctx, uint32_t ch, const float* at, const float* pl) {
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(16, 16);
+    const float to[4] = {at[0], at[1], at[2], std::atan2(pl[0] - at[0], pl[2] - at[2]) * 57.2957795f};
+    std::memcpy(HostPtr(buf), to, 16);
+    static constexpr hle::Map kTp = hle::Make({hle::esi, hle::ebx});
+    hle::Call(ctx, 0x1CCCA0, kTp, {ch, buf});
+}
+
 // one enemy made: a random spawner's, of a kind for this wave
 bool SpawnOne(X86Context& ctx, int wave) {
     uint32_t p = Player();
@@ -1213,7 +1271,16 @@ bool SpawnOne(X86Context& ctx, int wave) {
     if (std::filesystem::exists(app::ExeDir() / "dev_onslaught_brain")) StartBrain(ctx, ch);
     // (Fight left out: 0x29 is the dead's class: TakeDamage sets it at a death; a level's REG is 36, 37)
     if (std::filesystem::exists(app::ExeDir() / "dev_onslaught_fight")) Fight(ctx, ch);
-    BringIn(ctx, ch);
+    float spot[3];
+    if (RandomSpot(ctx, feet, spot)) {
+        PlaceAt(ctx, ch, spot, feet);
+        static int told = 0;
+        if (told++ < 20) LOGR("onslaught: placed at random %.0f m from the player (%zu trail places)", double(Dist(spot, feet)), g_trail.size());
+    } else {
+        static int told = 0;
+        if (told++ < 10) LOGR("onslaught: no random spot, from its spawner (%zu trail places)", g_trail.size());
+        BringIn(ctx, ch);
+    }
     Alert(ctx, ch);
     LOGR("onslaught: wave %d #%d a %s%s (class %u, health %.0f) from %016llX at %.1f %.1f %.1f, %.0f m away", wave,
          g_made + 1, kd.label, kd.gun && !armed ? " (its gun unloaded: the spawner's own)" : "",
@@ -1469,6 +1536,10 @@ bool Outdoors(X86Context& ctx, const float* p) {
     return ClearLine(ctx, a, b);
 }
 
+}  // namespace
+void ShutSection(int level, int s);
+int Section();
+namespace {
 void PickArena(X86Context& ctx) {
     {
         // the current unit's slot: its list of spawners
@@ -1488,6 +1559,9 @@ void PickArena(X86Context& ctx) {
         for (auto& q : places) if (Outdoors(ctx, q.data())) out.push_back(q);
         LOGR("onslaught: anywhere: %zu of %zu spawner places under open sky", out.size(), places.size());
         if (!out.empty()) places.swap(out);
+        // (user 2026-12-17: level 5's section 6 put the player in three basement rooms with no way out: none of its
+        // places under open sky) a section with none is left out of the picker from now on
+        else if (!places.empty()) ShutSection(Level(), Section());
     }
     if (places.empty()) {
         LOGR("onslaught: anywhere: no spawner places, the level's start kept");
@@ -1603,6 +1677,7 @@ void WaveTick(X86Context& ctx, uint64_t now) {
         if (now - dropped > 2000) dropped = now, DropAllies(ctx);
     }
     const float* feet = &G<float>(p + kCharPos);
+    Trail(feet);
     // our enemies: deaths counted, the far ones kept hunting, the lost ones let go for another
     for (auto it = g_foes.begin(); it != g_foes.end();) {
         Foe& f = *it;
@@ -1638,6 +1713,14 @@ void WaveTick(X86Context& ctx, uint64_t now) {
         ++it;
     }
     g_left = g_total - g_killed;
+    if (g_left == 1 && g_made >= g_total && g_foes.size() == 1 && Alive(g_foes[0])) {
+        const float* e = &G<float>(g_foes[0].ch + kCharPos);
+        std::lock_guard lock(g_last_lock);
+        g_last_at[0] = e[0], g_last_at[1] = e[1] + 2.1f, g_last_at[2] = e[2];
+        g_last_dist = Dist(e, feet), g_last_set = now;
+        static int told = 0;
+        if (told++ < 3) LOGR("onslaught: the last enemy marked, %.0f m away", double(g_last_dist));
+    }
     // every 5 s: where the player stands (user 2026-12-10: a screenshot's time finds a place on the map, the museum's
     // door to blow)
     {
@@ -1762,6 +1845,34 @@ void LearnUnits(int level, int count) {
         std::fclose(f);
     }
     LOGR("onslaught: level %d has %d units (sections)", level, count);
+}
+
+// sections with no outdoor start (PickArena found none of its spawner places under open sky), kept in
+// onslaught_shut.txt ("level section" lines); level 5's 6 seen 2026-12-17 (three basement rooms, no way out)
+std::set<std::pair<int, int>>& Shut() {
+    static std::set<std::pair<int, int>> m = [] {
+        std::set<std::pair<int, int>> r{{5, 6}};
+        if (FILE* f = std::fopen((app::ExeDir() / "onslaught_shut.txt").string().c_str(), "r")) {
+            int l, c;
+            while (std::fscanf(f, "%d %d", &l, &c) == 2) r.insert({l, c});
+            std::fclose(f);
+        }
+        return r;
+    }();
+    return m;
+}
+bool SectionShut(int level, int s) {
+    std::lock_guard lock(g_units_lock);
+    return Shut().count({level, s}) != 0;
+}
+void ShutSection(int level, int s) {
+    std::lock_guard lock(g_units_lock);
+    if (!Shut().insert({level, s}).second) return;
+    if (FILE* f = std::fopen((app::ExeDir() / "onslaught_shut.txt").string().c_str(), "w")) {
+        for (auto& [l, c] : Shut()) std::fprintf(f, "%d %d\n", l, c);
+        std::fclose(f);
+    }
+    LOGR("onslaught: level %d's section %d has no outdoor start: left out of the picker", level, s);
 }
 
 void SetRequested(bool on) {
@@ -2020,6 +2131,7 @@ void LevelReset() {
     g_started = false;
     g_foes.clear();
     g_spawner_at.clear();
+    g_trail.clear();
     g_refused.clear();
     g_hints.clear();
     g_down = false;
@@ -2118,6 +2230,15 @@ uint32_t Text(uint32_t id, uint32_t original) {
 }  // namespace onslaught
 
 namespace game {
+// render thread: the wave's last enemy, for its marker (false: none now)
+bool OnslaughtLastEnemy(float* at, float& distance) {
+    using namespace onslaught;
+    std::lock_guard lock(g_last_lock);
+    if (!Active() || !g_last_set || NowMs() - g_last_set > 500) return false;
+    std::memcpy(at, g_last_at, 12);
+    distance = g_last_dist;
+    return true;
+}
 
 using namespace onslaught;
 
@@ -2139,6 +2260,15 @@ float OnslaughtNight() {
         return 0.5f;  // (user 2026-12-10: lit as mission 2's night, by the moon; was 0.34, too dark)
     }();
     return night;
+}
+
+// the sky's light for the screen-space lighting (vulkan.cpp): onslaught's look, or the mission's own: 3 a soft low
+// evening sun on Veblensk City Street (user 2026-12-17: an evening mission), the moon on the night levels (1 the
+// forest), the sun elsewhere
+int SkyLook() {
+    if (onslaught::Active() && InPlay()) return g_look_now.load();
+    const int level = Level();
+    return level == 0 ? 3 : NightLevel(level) ? 0 : 2;
 }
 
 float OnslaughtNightTint() {

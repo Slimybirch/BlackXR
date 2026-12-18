@@ -402,6 +402,9 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             const int known = onslaught::SectionCount(level), n = known ? known : 8;
             if (onslaught::Section() > n) onslaught::SetSection(n);
             if (step) onslaught::SetSection((onslaught::Section() - 1 + n + step) % n + 1);
+            // (user 2026-12-17) past the sections with no outdoor start (level 5's 6: a basement with no way out)
+            for (int k = 0; k < n && onslaught::SectionShut(level, onslaught::Section()); k++)
+                onslaught::SetSection((onslaught::Section() - 1 + n + (step < 0 ? -1 : 1)) % n + 1);
             put(std::to_string(onslaught::Section()) + (known ? " OF " + std::to_string(known) : std::string()));
             break;
         }

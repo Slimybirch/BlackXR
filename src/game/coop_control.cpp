@@ -42,6 +42,7 @@
 #include "game/layout.h"
 #include "xdk/hle.h"
 #include "xr.h"
+namespace game { void TestExplosionLight(const float* at, float radius); }  // vr_lights.cpp
 
 using namespace kernel;
 
@@ -634,6 +635,11 @@ std::string Run(const std::string& line) {
     if (c == "fire") {  // fire <trigger id hex>: armed and fired as if stood in
         if (a.size() < 2) return "error fire <id>";
         return FireTrigger(*g_ctx, std::strtoull(a[1].c_str(), nullptr, 16)) ? "fired" : "not fired";
+    }
+    if (c == "light" && a.size() >= 4) {  // light <x> <y> <z> [radius]: an explosion's light alone there (vr_lights.cpp)
+        const float at[3] = {float(std::atof(a[1].c_str())), float(std::atof(a[2].c_str())), float(std::atof(a[3].c_str()))};
+        ::game::TestExplosionLight(at, a.size() > 4 ? float(std::atof(a[4].c_str())) : 6.0f);
+        return "lit";
     }
     if (c == "explode") {  // explode <x> <y> <z>: the level's own blast there
         if (a.size() < 4) return "error explode <x> <y> <z>";

@@ -36,6 +36,7 @@ void LevelReset();                  // coop_world.cpp LevelReset: a level (re)lo
 int Section();          // onslaught's section, 1-3 (vr_coop.cpp's SECTION row): the level's units stepped on to
 void SetSection(int s);
 void LearnUnits(int level, int count);  // its count, seen as it loads
+bool SectionShut(int level, int s);  // a section with no outdoor start (left out of the picker)
 int SectionCount(int level);  // the level's sections (units) once it was loaded here, 0 not known yet
 int Look();  // the time of day picked for this level: 0 night, 1 an overcast morning, 2 mid afternoon
 uint32_t Text(uint32_t id, uint32_t original);  // prompts.cpp 0x1F3A80: onslaught's words (the caption, the loading

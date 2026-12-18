@@ -214,11 +214,17 @@ bool VrGrenadeGrip(bool grip, bool grip_was, const xr::Hand* right, const xr::Ha
     // down too, which put the hand near the floor in the waist zone) no grenade from a hand this near the floor: more
     // than kFloorGuard under the standing head height, about 0.45 m over the floor; the hip stays over it even crouched
     constexpr float kFloorGuard = 1.25f;
+    // (user 2026-12-17: pcvr took no grenade, "2.46 m under") the standing top is read in the head's height frame (on
+    // pcvr the floor, stage space) but the hands are in local space (steamvr's origin at the head): measure a hand
+    // from the head, then put it in the top's frame
     const float top = VrStandTop();
-    const bool low = right && right->ok && top > -1e8f && right->pos[1] < top - kFloorGuard;
-    if (press && low && AtWaist(d, yaw, crouched)) LOGR("vr grenade: no take, the hand %.2f m under the standing head (reaching down)", double(top - right->pos[1]));
+    float head_y = head[1];
+    xr::HeadHeight(head_y);
+    const auto hand_y = [&](const xr::Hand* h) { return h->pos[1] - head[1] + head_y; };
+    const bool low = right && right->ok && top > -1e8f && hand_y(right) < top - kFloorGuard;
+    if (press && low && AtWaist(d, yaw, crouched)) LOGR("vr grenade: no take, the hand %.2f m under the standing head (reaching down)", double(top - hand_y(right)));
     const bool right_take = press && right && right->ok && !low && AtWaist(d, yaw, crouched);
-    const bool left_low = left && left->ok && top > -1e8f && left->pos[1] < top - kFloorGuard;
+    const bool left_low = left && left->ok && top > -1e8f && hand_y(left) < top - kFloorGuard;
     const bool left_take = !right_take && lpress && !left_low && AtLeftHip(dl, yaw, crouched) && !VrOffHandBusy() &&
                            !VrMagInHand() && !VrLeftOnGun();
     if (hold == kHoldGun && (right_take || left_take)) {

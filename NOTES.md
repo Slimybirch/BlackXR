@@ -4580,3 +4580,95 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
 - Hud words, take two (headset screenshot 2026-12-16, level 8: no sized text draw by wave 1, so the stand-in strips
   stayed: LIVES and SCORE, no WAVE/ENEMIES): the first text draw borrowed again, its scale set to 5.333 (the earlier
   runs') when under 1.
+
+## 2026-12-17: explosions light the world (user: "light sources give off light and shadows, as well as explosions")
+
+- The blast: 0x1E0970 (cdecl-ish: [esp+8] its place, a float3; xmm2 its damage radius, maxss with [0x28B524]; eax a
+  kind, cmp 0x0D). Callers: 0x1E17E1 (level explosion outputs, 0x1E1790), 0x1805A6, 0x1E15FF, 0x1E2F2D, 0x1E35B1
+  (near the rocket's 0x1E35F0), 0x1E375E, 0x1E41DF, 0x1E5B14 (projectiles). Found from the explode output's run
+  (0x1E1790 -> 0x1E0970), its args read from its first lines. Wrapped in vr_lights.cpp (X86_FUNC override, no
+  recompile): the newest blast's place and reach (2x the radius, 8-30 m), fading over 0.7 s (exp(-t/0.22), flicker),
+  colour 1 0.58 0.24 x 3.2. Log: "light: blast kind ..." (first 30).
+- The light (vulkan.cpp): fixed-function light 7's constant slots (lt[49..55]) carry it on the world's lit draws (not
+  additive ones, not fixed-function draws using light 7): the inverse of eye_m · VP_game · P_game (rows 49-52, final
+  clip back to the game's view space), the blast in view space + reach (53), colour + on (54), the host viewport (55,
+  kept by SetViewport). The pixel hook rebuilds its view position from SV_Position, the normal from ddx/ddy, and adds
+  colour × distance falloff² × (0.3 + 0.7 facing). No shadows yet.
+- Dev: control "light x y z [radius]" lights it alone. Sim check: 5 m ahead, 1.1 m down came out as view (0 -1.1 5),
+  on screen at 1079 785 of 1728x1296 (left eye), depth 0.984: the chain is right. Not seen on screen (the PC's display
+  was asleep: screen captures black). Not yet seen with a real blast.
+- Seen in the sim (2026-12-17, mission 1's forest, the light held 5 m ahead): first too faint (3.2, falloff², 0.03 glow:
+  the forest's textures are dark). Now 5.0 × exp(-t/0.22), falloff smoothstep(1 - d/r), glow 0.12 × facing: the ground,
+  grass and trunks around it lit orange. dev_lightdebug paints reach (red), facing (green), distance/10 m (blue): it
+  showed the place right. "light: N draws lit in the last second" (first 10): ~55,000 a second, all the world's.
+- Street lights (user 2026-12-17, PCVR first): the game has no light objects for its lamps. D3DDevice_SetLight
+  (0x26AE50) is never called on level 0 (logged: none); a scan of every committed guest page for RenderWare RpLight
+  headers (type 3, subtype 0x80/0x81/0x82/1/2, a frame, radius, colour) found only noise (14 hits, all zero radius
+  or colour, at 0 0 0). The lamps are baked: lit textures, prelit vertex colours, glow sprites. Real light from them
+  needs their places from elsewhere (placed by hand per level, or found from their glow sprites).
+- Shootable bulbs: props (the control's "props"), but on level 0 the 1-hp props near the start are a wall of window
+  panes (a grid at x -10, y 0.3-2.3); a prop's list entry carries no sign of being a light (an id hash, kind, state,
+  health, place). Telling bulbs from glass needs their models' names: not looked for (user: move on to sun and moon).
+
+## 2026-12-17: screen-space lighting, sun and moon (PCVR; user: "TimeSplitters-style")
+
+- vulkan.cpp kLightHlsl/LightPass: once per eye, before the first gun (mark 2) or hud (overlay) draw, else at the
+  eye's change (BeginEye) or Present: the eye's colour and depth targets copied (Feedback) and a full-screen pass
+  draws over the colour. Matrices kept from the eye's first listed world draw (LightKeep: final clip <-> the game's
+  view space, as the explosion light's; the game's view; the host viewport). Per pixel: its view place from depth,
+  its surface's way from the nearer of each pair of neighbours, lit from the sky's light (world 0.35 0.82 0.45, y up,
+  a guess: to match each level's shafts later), shadowed by 24 steps toward it over 8 m against the depth image
+  (screen-space shadows), ambient occlusion from 8 neighbours out to 0.5 m (0.55). colour x lerp(1, shade + light x
+  lit) x ao: moon 0.33 0.41 0.6, shade 0.82 (looks 0 and Veblensk City Street, the forest); overcast 0.3 0.31 0.33,
+  0.85; sun 0.62 0.55 0.42, 0.78 (game::SkyLook, onslaught.cpp). Not on Android.
+- Dev: dev_lightingdebug (red lit, green not shadowed, blue ao), dev_nolighting (off). Log "lighting: pass on ..." (4).
+- Seen in the sim (mission 1's start): the debug view right (the ground lit, foliage shaded); the look: moonlit
+  patches on the ground, dark under the trees. Sim frames ~33/s with it (the sim's usual).
+- Tuned (user 2026-12-17): Veblensk City Street (level 0) is evening: SkyLook 3, a low soft sun (world 0.62 0.38
+  0.69; 0.5 0.34 0.2, shade 0.86). Half resolution + governor (option vr_light_half, GRAPHICS' LIGHTING row: on by
+  default on the Quest, off on PCVR and the Steam Frame): the factor (shade, light, ao) drawn at half size into
+  light_half_ (RGBA8, halved; grown only, the GPU idle first) and the colour times it filtered up; LightGovern at each
+  present: a second under 92% of the headset's rate drops a quality step (3: 24 shadow steps, 8 ao taps; 2: 12, 4;
+  1: 8, none; 0 off), five seconds at 98% raise one. The lighting now runs on the Quest too (half res there).
+  Seen in the sim: the governor went 3 -> 0 in 3 s (the sim runs ~35 of 72 fps); dev_lightnogovern holds it at 3:
+  Veblensk's start warm and soft at half resolution, no blocks seen. The Quest build not built yet (user: wait).
+- (user 2026-12-17) An orange flicker as Veblensk loaded, better after: the pass began with the first frame of world
+  draws (still loading) and kept the eye's first world draw's camera; then the governor took it off. Now the last
+  world draw's matrices before the pass (LightKeep on each, same-size targets), and the light waits for 2 s of frames
+  with the world drawn, then fades in over 1 s (light_fade_ into sun.w, ao too). Half resolution + governor always
+  (the option and GRAPHICS' LIGHTING row removed: full resolution was too dear). Lighting on the Quest too.
+- (user 2026-12-17) The moonlight flashed on and off each frame: the game draws the world twice per eye, into the
+  eye's image and again into a quarter-size copy (522x392 by 2088x1566, its glow); LightKeep kept the last, so the
+  pass lit the copy every other frame. Now targets under 800 wide aren't kept. Two captures in a row both lit. Moon
+  toned down: 0.2 0.26 0.4, shade 0.88 (was 0.33 0.41 0.6, 0.82: too blue). The Quest build installed earlier has
+  the flashing too (not rebuilt).
+- (user 2026-12-17) Still the ground flashing blue: two more causes. (1) The last world draw's camera varied (parts of
+  the world through other projections): back to the eye's first world draw on its own image (LightKeep returns while
+  pending on the same target). The pass also runs before any Clear or Copy (the game clears depth for the gun).
+  (2) The half-resolution factor image was one for both eyes: full resolution (dev_lightfull) was steady in 4
+  captures, half flickered (one frame strongly lit, three not). Now an image per eye (light_half_[2]): 4 captures
+  steady. The barriers looked right (Transition's masks); the cause of the shared image's trouble not pinned down.
+- (user 2026-12-17, the real cause) The renderer draws the eyes interleaved, in batches (a few dozen draws of the
+  left, then the right, and back: logged "world draw eye 0 x64, eye 1 x18 ..."). The pass ran at each change of eye
+  (BeginEye), so right after the world's first draw, and whether a later trigger relit it depended on the batches:
+  the flicker. Also the gun is drawn right after the world's first draw (so not a trigger). Now all of it is per eye
+  (light_pending_/rt/ds/inv/fwd/v/vp [2], LightPass(e)); triggers: the eye's hud draw, the game reading the eye's
+  world image or depth (BindTargetTexture), a clear of them, any Copy, Present (both). Once an eye a frame
+  (light_done_). Measured on the sim's captures (blue in the view, 14 in a row): before 20.2-34 jumping, now 18.8
+  every one; dev_lightingdebug's colours cover the whole world.
+- (user 2026-12-17) Lighting off on the Quest (LightKeep under !__ANDROID__): its 10 s run (screenrecord) had the
+  governor take it 3 -> 0 in 2 s at 36-50 fps of 72 as play began, never back; the user: too dear to be worth it.
+  The explosion light (forward, in the pixel hook) stays on the Quest. PCVR keeps half resolution + the governor.
+
+## 2026-12-17: pcvr grenade take, onslaught random spawn spots
+- PCVR took no grenade: the floor guard (vr_grenade.cpp) compared the hand's local-space height (steamvr's local
+  origin at the head) with VrStandTop, read from the floor (stage space, xr.cpp g_head_y): "2.46 m under the standing
+  head" on every grab. Now the hand is measured from the head, then put in the head height's frame (xr::HeadHeight).
+  The Quest's frames agree (local), unchanged there.
+- Onslaught section 5, mission 1 (PC log): 3 spawners only, enemies 105-217 m off outside the 100 m wall, never
+  reached the player. Now each spawner-made enemy is moved at once (teleport 0x1CCCA0) to a random spot 30-70 m
+  from the player on its group's side: FloorAt ground, Outdoors, inside the wall, unseen (SeenByAny), and a clear
+  knee and chest line within 30 m to a place the player has walked (g_trail, every 4 m). 40 tries, else the spawner
+  and BringIn as before. Logs "onslaught: placed at random" / "no random spot".
+- Onslaught last enemy marker (2026-12-17): onslaught.cpp sets its place (feet + 2.1 m) each wave tick while it is the only one left (g_left 1, all made); vr_tags.cpp adds it as a red tag (coop::Tag.enemy, never sent) on the partners' tag quads, through walls.
+- Onslaught shut sections (2026-12-17): level 5 section 6 started in three basement rooms with no way out (PickArena: 0 of 3 spawner places under open sky, it used them anyway). Such a section is now written to onslaught_shut.txt (level 5 section 6 built in) and the SECTION picker (vr_coop.cpp case 20) steps past it.

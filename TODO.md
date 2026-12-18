@@ -585,7 +585,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [ ] Onslaught in co-op: player two gets mission 1's tags and friendly AI, and no wrist store
 - [~] (2026-12-16 built twice; second: forced over any target, no rushes over the game's fight; not run) Onslaught AI: some enemies shoot, some don't; hearing and vision more aggressive, converging inside the perimeter, searching, shooting when they find the player(s)
 - [ ] Onslaught: mission 2's radio talk still plays (user 2026-12-16): not the triggers or streams; next, dump the start's clips (dev_dumpsound) for the user to pick the radio one (NOTES 2026-12-16)
-- [ ] lighting and frame rate: ideas from the TimeSplitters 2 VR repo
+- [ ] (user 2026-12-17, big) updated lighting (explosions lit 2026-12-17, user: looks good; screen-space sun and moon light, shadows and AO done 2026-12-17 (PCVR); next: the light's direction per level to match its shafts, explosion and muzzle-flash light into the pass, a half-res governor, a setting; bulbs are props but not marked as lights): light sources (lamps, fires, muzzle flashes) and explosions give off real light and cast shadows; ideas from the TimeSplitters 2 VR repo; frame rate first on Quest
 - [ ] co-op: teammate names in 3D
 - [x] (done, user 2026-12-14) M249: lift the top cover by hand to reload; its right side
 - [ ] magnum: the speed loader at the chest; a game animation still takes over the hands

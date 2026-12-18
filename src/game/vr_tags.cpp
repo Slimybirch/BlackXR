@@ -12,6 +12,7 @@
 
 namespace game {
 bool VrWorldToLocal(const float* w, float* local);  // vr_gun.cpp
+bool OnslaughtLastEnemy(float* at, float& distance);  // onslaught.cpp: the wave's last enemy
 
 namespace {
 constexpr float kTagAngle = 0.075f;  // the tag's width over its distance: about 4.3 degrees across
@@ -34,6 +35,14 @@ bool VrTagsWanted() {
             width[g_count] = std::clamp(all[i].distance * kTagAngle, kTagMin, kTagMax);
             g_tags[g_count++] = all[i];
         }
+        // (user 2026-12-17) onslaught's last enemy: a red tag over it, through walls
+        coop::Tag e{};
+        if (g_count < int(xr::kMaxTags) && OnslaughtLastEnemy(e.at, e.distance) && VrWorldToLocal(e.at, at[g_count])) {
+            std::snprintf(e.name, sizeof e.name, "LAST ENEMY");
+            e.health = -1, e.enemy = true;
+            width[g_count] = std::clamp(e.distance * kTagAngle, kTagMin, kTagMax);
+            g_tags[g_count++] = e;
+        }
     }
     xr::SetTags(at, width, g_count);
     return g_count > 0;
@@ -55,7 +64,7 @@ void VrTagsUi() {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 6));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 3.0f);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(16, 18, 22, 170));
-        ImGui::PushStyleColor(ImGuiCol_Border, t.down ? IM_COL32(240, 85, 75, 255) : IM_COL32(90, 200, 230, 255));
+        ImGui::PushStyleColor(ImGuiCol_Border, t.down || t.enemy ? IM_COL32(240, 85, 75, 255) : IM_COL32(90, 200, 230, 255));
         ImGui::Begin(id, nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -75,7 +84,7 @@ void VrTagsUi() {
         float top = (H - ns.y - ls.y - (bar ? kBarH + kBarGap : 0)) / 2;
         ImGui::SetWindowFontScale(scale);
         ImGui::SetCursorPos(ImVec2((W - ns.x) / 2, top));
-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(245, 245, 245, 255));
+        ImGui::PushStyleColor(ImGuiCol_Text, t.enemy ? IM_COL32(250, 95, 80, 255) : IM_COL32(245, 245, 245, 255));
         ImGui::TextUnformatted(t.name);
         ImGui::PopStyleColor();
         ImGui::SetWindowFontScale(30.0f / em);
