@@ -1,6 +1,0 @@
-- PCVR / Steam Frame: **sun and moon lighting**: soft light and shadows from the sky, darker corners, an evening sun on Veblensk City Street; it runs at half resolution and backs off on its own if the frame rate drops (not on the Quest: too costly there).
-- All: **explosions light up** the walls and ground around them in a warm flash that fades.
-- PCVR / Steam Frame: **grenades from the hip work again** (a height mix-up made every grab look like reaching for the floor).
-- All: Onslaught enemies **appear at random spots** 30-70 m away on their group's side, out of sight and on ground joined to where you've walked, so they reach you (they came from far-off fixed spawners and some never arrived).
-- All: Onslaught marks the wave's **last enemy** with a red LAST ENEMY tag and its distance, seen through walls.
-- All: Onslaught's SECTION picker skips **mission 6's section 6** (a basement start with no way out), and any other section found to have no outdoor start.
