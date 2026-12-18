@@ -60,7 +60,7 @@ def changed(*paths):
     return prev is None or bool(git('diff', '--name-only', prev, 'HEAD', '--', *paths))
 # the recompiled code's inputs: its hooks and symbols, the recompiler's pin, the native build's flags
 full = changed('config/game.toml', 'tools/CMakeLists.txt', 'CMakeLists.txt')
-hd = prev is not None and changed('tools/hd_map.txt', 'builder/HdPack.cs')
+hd = prev is not None and changed('tools/hd_map.txt', 'tools/hd_fnv.txt', 'builder/HdPack.cs')  # (an update redoes them: user 2026-12-18, no extra steps)
 # NEXT_RELEASE.md: the player's list of what's new, kept while commits gather (user: a few commits make an update);
 # the commit subjects when it's empty. Empty it after the release
 nf = os.path.join(root, 'NEXT_RELEASE.md')
