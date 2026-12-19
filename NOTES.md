@@ -4779,3 +4779,32 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   (tried on "Black copy (USA).iso", a hard link); build.bat echoed %ISO% inside a ( ) block, where a ")" in the name
   ends it: now outside any block. (The test wrote S:\BlackQuest\assets\default.xbe again from the data folder's
   Black.iso: its certificate-undone sha c5bfed25... is disc.txt's, the same code and data.)
+
+## 2026-12-18: the SPAS's folding stock (blackVR's, MIT) and its shoulder anchor
+- vr_spas.cpp: blackVR's src/vr/spas_stock.h ported (StockPose: arms 155 degrees about kStockPin {0,.03475,.061}, the
+  plate 115 more about kPlatePin {0,.082,-.1332} past 55% open; their frame = ours with x, z negated; SpasStock's grab
+  (arms or plate within 5.5 cm), swing by the angle about the pin, detents at 3.5%, spring back 4/s). The vertex runs
+  from their vr.cpp: black finish (last index 4971) arms 987+260, plate 1247+247, arms 1494+964; silver (4972) arms
+  3749+1224, plate 2683+247; each checked on row 108 (Shotgun_Root), weight 255, in the stock's box. Bent on our copy
+  of the draw (VrMirror -> VrSpasBend; normals DEC3N 11/11/10 repacked), never the game's memory.
+- Hand: their overhand grasp (palm rotation arms * {.4798,-.3746,-.4882,.6253}, palm {-.0146,.115,z+.0033}, curls and
+  thumb kStockFingers) through place_fit on row 108; vr_reload.cpp runs VrSpasTick in the hands' frame (its grips its
+  own while held); the fore-grip doesn't take hold then.
+- Anchor (ours): the butt (the plate's pad unfolded, model) through row 108 into the viewmodel (C before K), then from
+  the game's grip along its gun axes (VrGunPose: rest, G) = the hand's axes; in HandInCamera the gun hand's shoulder
+  (head + 17 cm right, 6 back, 24 down, yaw-turned): within 16 cm (21 to let go) the gun turns about the hand so the
+  butt sits on it; the one-handed kick and spread off while shouldered. Simulator: vertices found (black), the stock
+  open side on; the butt 16.5 cm back, 3.9 up, 2.5 aside of the grip. The shouldered state untried (fixed test hands).
+- Control channel: "spasstock open|fold" (tests).
+
+## 2026-12-18: rolled back after the user's run; a PCVR crash
+- Taken out (user): the SPAS's shoulder anchor ("a no-go"; the stock still folds), blackVR's two-handed pistol and rack
+  grasps (back to ours: the game's laid grips; "the hands wouldn't move with the pistol slide ... the fingers didn't
+  grab the charge handle"), the silencer by hand (vr_silencer.cpp back to 3f4307f: the game's attach and detach).
+  Kept: the arms (elbow way, grasp bend, body-tracked elbows) and the fingers closing on held items.
+- PCVR crash 22:13 (0xC0000005 at exe 0x99a280, dump BlackXR.exe.24300.dmp): TakeDamage's body (sub_001E74B0) read
+  [ecx+0x268] with ecx 0. Its caller was ours, cheats.cpp CheatTakeDamage's AK path: when the AK's extra 20% kills, the
+  hit runs again from a sliver with esp restored but not ecx, which the first call left as 0. Now ctx.ecx = victim
+  again. Traced from the dump: a small Python minidump reader (the exception context: rdx 0, r8 0x268, rsi the
+  context), the function's prologue (8 pushes + 0x38) putting its return at rsp+0x78 (RVA 0x93160), that caller's
+  disassembly writing 0.001f to +0x2F0 (kCharHealth) before the call. llvm-objdump: the NDK's.

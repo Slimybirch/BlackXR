@@ -80,6 +80,12 @@ void VrM249At(int which, const float* pts, int n);  // their grip points along t
 bool VrSlideHeld();
 bool VrSilencerInHand();  // vr_silencer.cpp: ours in the off hand
 bool VrRackOwed();  // vr_reload.cpp: an empty gun's fresh magazine waits for its rack
+// vr_spas.cpp: the SPAS's folding stock
+bool VrSpasHeld();
+bool VrSpasHandFit(float* q, float* palm);
+void VrSpasNoteRoot(const float* model_to_c);
+bool VrSpasBend(const std::string& code, const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices,
+                bool index16, uint32_t count, const uint8_t*& out_v, uint32_t& out_vbytes);
 // a tracked elbow (body tracking, xr.cpp), local space: 0 the left, 1 the right; false none
 bool VrTrackedElbow(int h, float* local);
 float VrMagOutSeconds();
@@ -158,59 +164,15 @@ const std::map<std::string, Grip> kGrips = {
                                            // fore is back from the muzzle, so the walther's up, the GRL's down)
 };
 constexpr Grip kDefaultGrip = {0.35f, 0.08f, 0.18f, true};
-// (user 2026-12-18) blackVR's two-handed pistol grasps (MIT: its src/vr/weapons.cpp supports[], fitted to the guns'
-// fpguns/*.db): the off hand's rotation against the gun (the hand: +x into the palm, +y to the thumb, -z along the
-// fingers; the gun: x right, y up, -z forward: ours turned half about up), its palm (the wrist and middle knuckle's
-// midpoint) from the model's root, the four fingers' curls (each bone's way from the wrist's straight, radians: index
-// first) and the thumb's three bones' ways (the wrist's -x along the fingers, -y to the thumb, +z into the palm)
+// a fitted hand (blackVR's, MIT): its rotation against the gun (+x into the palm, +y to the thumb, -z along the fingers;
+// the gun x right, y up, -z forward: ours turned half about up), its palm from the model's root, the fingers' curls
+// (each bone's way from straight, index first) and the thumb's three bones' ways (the wrist's -x along the fingers, -y to
+// the thumb, +z into the palm). The SPAS's stock (vr_spas.cpp) uses it; the pistols' and racks' were tried 2026-12-18
+// and taken out again (user: ours)
 struct PistolFit {
     const char* codes[3];
     float q[4], palm[3], curl[4][3], thumb[3][3];
 };
-const PistolFit kPistolFits[] = {
-    // the Glock: the palm on the grip's left panel, the fingers round its front over the gun hand's, the thumb forward
-    // along the frame under the slide, the hand along the gun 11 degrees down
-    {{"GK1", "GK5", ""}, {-.0985f, .0139f, .0044f, .9950f}, {-.0354f, -.0408f, .0831f},
-     {{.3395f, 1.1890f, 1.7193f}, {.6715f, 1.3210f, 2.0717f}, {.4632f, 1.3417f, 2.1390f}, {1.2286f, 1.4678f, 2.4060f}},
-     {{-.9128f, -.4082f, -.0113f}, {-.9465f, -.3210f, .0338f}, {-.9689f, -.1928f, .1550f}}},
-    // the M9 (and its silver twin): its short grip leaves the little finger under it
-    {{"PST", "PS5", ""}, {-.0450f, .0006f, .0118f, .9989f}, {-.0325f, -.0494f, .0739f},
-     {{.4703f, 1.0165f, 2.1198f}, {.6545f, 1.2059f, 2.4506f}, {1.3079f, 1.7620f, 3.0473f}, {1.3016f, 2.1473f, 3.0561f}},
-     {{-.9103f, -.4139f, -.0014f}, {-.9464f, -.3224f, .0184f}, {-.9954f, -.0891f, .0337f}}},
-    // the magnum: its grip leaning 21 degrees, the thumb along the frame under the cylinder, ending behind the trigger
-    {{"MGN", "MG5", ""}, {-.1322f, .0011f, .0260f, .9909f}, {-.0392f, -.0508f, .0952f},
-     {{.4553f, 1.2429f, 1.8546f}, {.4905f, 1.1870f, 1.9737f}, {.8900f, 1.5047f, 2.3735f}, {1.1597f, 1.8558f, 2.3734f}},
-     {{-.9386f, -.3345f, .0844f}, {-.9404f, -.3261f, .0965f}, {-.9514f, -.2974f, .0801f}}},
-};
-const PistolFit* PistolFitOf(const std::string& c) {
-    for (const PistolFit& f : kPistolFits)
-        if (c == f.codes[0] || c == f.codes[1] || (f.codes[2][0] && c == f.codes[2])) return &f;
-    return nullptr;
-}
-// the pistols' model root: the row before their first own bone (the M9's magazine 114, the Glock's rounds 114, the
-// magnum's hammer 114), at the mesh's origin
-constexpr int kPistolRoot = 111;
-// (user 2026-12-18) blackVR's rack grasps (MIT: its racks[], posed on the game's hand in Blender and checked on the
-// models' triangles), as PistolFit but the palm from the model's root with the slide or handle at rest: taken through
-// its own bone (vr_reload.cpp's rack bone), so the hand rides it back. The Glock and M9: the palm flat on the slide's
-// top-left, the fingers down its right side, the thumb on its rear-left. The M16's T-handle: from above and behind,
-// the thumb along the T's back face, the index round the front of its left wing, the other three loosely beside
-const PistolFit kRackFits[] = {
-    {{"GK1", "GK5", ""}, {.5221f, -.4046f, -.4599f, .5934f}, {-.0222f, .0797f, .0519f},
-     {{1.3200f, 2.1200f, 2.2600f}, {1.3200f, 2.1200f, 2.2600f}, {1.2800f, 2.0600f, 2.1800f}, {1.1200f, 1.8800f, 2.0400f}},
-     {{-.1153f, -.9933f, .0109f}, {-.7694f, -.2364f, .5935f}, {-.3971f, .8320f, .3874f}}},
-    {{"PST", "PS5", ""}, {.5286f, -.4096f, -.4554f, .5877f}, {-.0241f, .0832f, .0538f},
-     {{1.1800f, 2.0400f, 2.3400f}, {1.2000f, 2.0600f, 2.3600f}, {1.1600f, 2.0000f, 2.2800f}, {1.1000f, 1.8800f, 2.1400f}},
-     {{-.1346f, -.9460f, .2947f}, {-.9173f, -.0906f, .3878f}, {-.4679f, .8829f, -.0387f}}},
-    {{"M16", "M45", "BNS"}, {.4777f, -.2350f, -.6081f, .5889f}, {-.0682f, .1240f, .0854f},
-     {{1.6000f, 3.2600f, 3.7900f}, {1.1900f, 2.0600f, 2.5500f}, {1.2900f, 2.2100f, 2.7000f}, {1.3900f, 2.3600f, 2.8500f}},
-     {{-.8261f, -.5156f, .2273f}, {-.8653f, -.4281f, .2609f}, {-.9553f, 0, -.2955f}}},
-};
-const PistolFit* RackFitOf(const std::string& c) {
-    for (const PistolFit& f : kRackFits)
-        if (c == f.codes[0] || c == f.codes[1] || (f.codes[2][0] && c == f.codes[2])) return &f;
-    return nullptr;
-}
 // the Walther's gripping off hand turned back to the right about the gun's up, radians (negative: its fingers away from
 // the muzzle; user 2026-12-06: "rotated a few degrees to the left"). 0 was the M16's hold as it came
 constexpr float kWaltherHandTurn = -6 * 3.14159265f / 180;
@@ -2213,11 +2175,17 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
                 // the AK's gun hand: a like rifle's fingers (GripDonor), the game's pose of theirs kept for it
                 if (h == 1 && held && DonorRank(code) < 9) CaptureGrip(c, rig[h], found->second[h], code);
                 if (h == 1 && held && (code == "AK1" || code == "AK5")) LayDonorGrip(c, rig[h], found->second[h]);
-                // (user 2026-12-18) the off hand on a pistol: blackVR's fitted two-handed grasp
-                const PistolFit* pfit = h == 0 && g_left_on.load(std::memory_order_relaxed) && wrap.radius <= 0 &&
-                                                !Opt().vr_gunstock ? PistolFitOf(code) : nullptr;
-                // and on a slide or the M16's T-handle while it's held: blackVR's rack grasp
-                if (h == 0 && !pfit && wrap.radius <= 0 && VrRackHeld()) pfit = RackFitOf(code);
+                // (user 2026-12-18: blackVR's pistol and rack grasps tried and taken out again: ours, the game's laid grips)
+                const PistolFit* pfit = nullptr;
+                // the SPAS's stock in the hand: blackVR's overhand grasp on it (thumb along the near rail)
+                static PistolFit stock_fit = {{"", "", ""}, {0, 0, 0, 1}, {0, 0, 0},
+                    {{1.20f, 2.43f, 2.43f}, {1.22f, 2.32f, 2.32f}, {1.34f, 2.04f, 2.04f}, {1.112f, 1.923f, 1.927f}},
+                    {{.3821f, -.7983f, .4653f}, {.2098f, -.8976f, .3873f}, {.1474f, -.9720f, .1823f}}};
+                if (h == 0 && !pfit && VrSpasHeld() && VrSpasHandFit(stock_fit.q, stock_fit.palm)) {
+                    held = true;
+                    std::fill(eased[h], eased[h] + 5, 1.0f);
+                    pfit = &stock_fit;
+                }
                 CurlFingers(c, rig[h], found->second[h], eased[h], held || h == 1, borrowed, code, wrap,
                             pfit ? pfit->curl : nullptr, pfit ? pfit->thumb : nullptr);
                 {
@@ -2267,7 +2235,7 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
     // it, on the part as drawn, while it's held (not the controller's turn: the hand rides the part, which follows
     // the controller). Not the shells' or launchers' rounds (their own pinch and wrap)
     const bool rack_grip = free_left && !VrShellGun() &&
-                           ((VrRackHeld() && !RackFitOf(code) && LayGrip(c, Dinv, code, "rack", g_drawn_rack)) ||
+                           ((VrRackHeld() && LayGrip(c, Dinv, code, "rack", g_drawn_rack)) ||
                             (VrMagInHand() && LayGrip(c, Dinv, code, "mag", g_drawn_mag)) ||
                             M249Grip(c, Dinv, code));  // (the M249's cover or belt)
     {
@@ -2312,19 +2280,14 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
             LOGR("vr arms: %s off hand on blackVR's %s (palm moved %.1f cm)", code.c_str(), what, Dist(to, co) * 100);
         return true;
     };
-    int rk_mag = -1, rk_bone = -1;
-    float rk_mid[3], rk_pt[3];
-    bool rk_shells = false;
-    const bool rack_fit = free_left && VrRackHeld() && RackFitOf(code) &&
-                          VrPartsOf(code, rk_mag, rk_mid, rk_bone, rk_pt, rk_shells) &&
-                          place_fit(RackFitOf(code), rk_bone, "rack grasp");
-    if (rack_fit) {
+    PistolFit spas_fit = {{"", "", ""}, {0, 0, 0, 1}, {0, 0, 0}, {}, {}};
+    const bool spas_stock = free_left && VrSpasHeld() && VrSpasHandFit(spas_fit.q, spas_fit.palm) &&
+                            place_fit(&spas_fit, 108, "SPAS stock");
+    if (spas_stock) {
         // (placed above)
     } else if (free_left && !rack_grip) {
         float lr[9], lp[3];
         if (VrGunPose(yaw, pitch, frame, 0, lr, lp)) left_delta = Compose(FromRotPos(lr, lp), Inverse(FromRotPos(kr, kp)));
-    } else if (!free_left && !rack_grip && place_fit(PistolFitOf(code), kPistolRoot, "two-handed grasp")) {
-        // (the off hand on a pistol: placed above)
     } else if (float pb = PumpBack(); pb != 0) {
         // on a shotgun's fore-end: back with the pump (a launcher's tube: forward with it)
         Frame f;
@@ -3908,6 +3871,11 @@ bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], con
         Normalize(fwd);
         VrRackAt(at, to, up, fwd);
     }
+    // the SPAS: its root (row 108, the stock's) model -> C for the stock's hand (vr_spas.cpp)
+    if ((count < 2880 || count > 2970) && (HeldGunCode() == "SHG" || HeldGunCode() == "SH5")) {
+        const Aff rootc = Compose(D, Bone(c, 108));
+        VrSpasNoteRoot(rootc.m);
+    }
     // the magazine's shape: measured where this draw has it (the other draw of the pair may not)
     const MagShape& measured = MeasureMag(bone, vb, stride, vbytes, indices, index16, count, base);
     if (measured.ok) g_shapes[bone] = measured;  // from whichever draw of the pair has it
@@ -4677,6 +4645,11 @@ bool VrMirror(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* i
               uint32_t& out_icount) {
     if (stride != 36 || !vb || !indices || !count) return false;
     if (AkMirrored()) return MirrorAk(vb, stride, vbytes, indices, index16, count, strip, out_v, out_vbytes, out_i, out_icount);
+    // the SPAS's stock bent open (vr_spas.cpp): its vertices only, the indices as drawn
+    if (VrSpasBend(HeldGunCode(), vb, stride, vbytes, indices, index16, count, out_v, out_vbytes)) {
+        out_i = indices, out_icount = count;
+        return true;
+    }
     static const bool dump = std::filesystem::exists(app::ExeDir() / "dev_dumpgun");
     if (!dump) return false;
     std::string code = HeldGunCode();
@@ -5032,6 +5005,8 @@ void LeftHold(const Frame& f) {
         if (on && released && !held_on) {
             on = false;
             LOGR("vr gun: off hand let go: grip %.2f%s", g, toggle ? " (toggle press)" : "");
+        } else if (!on && take && near && VrSpasHeld()) {
+            carry = false;  // (the SPAS's stock in the hand: vr_spas.cpp)
         } else if (!on && take && near && VrRackOwed()) {
             // (user 2026-12-18) a rack owed: this grip is the handle's (vr_reload.cpp), not the fore-grip's
             carry = false;

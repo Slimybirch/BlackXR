@@ -749,6 +749,7 @@ bool HeldMagOf(const xr::Hand& h, float yaw, float pitch, float hold, float* mid
 // a gun's parts from the table, whether or not ours reloads it now (vr_gun.cpp learns the game's grips with the
 // hold-off off, dev_dumpreload): its magazine bone and middle, its rack part and point, shells or a launcher's round
 bool AkMirrored();  // vr_gun.cpp: the AK drawn mirrored, its handle on the right
+bool VrSpasTick(const std::string& code, const float* hc, bool grip, bool grip_edge, bool free, float dt);  // vr_spas.cpp
 bool VrPartsOf(const std::string& code, int& mag, float* mid, int& rack_bone, float* rack, bool& shells) {
     auto it = kParts.find(code);
     if (it == kParts.end()) return false;
@@ -1690,6 +1691,15 @@ void VrReloadTick() {
         if (near_rack && !rack_was) xr::Pulse(0, 0.12f, 0.015f);
         if (near_mag && !mag_was) xr::Pulse(0, 0.12f, 0.015f);
         rack_was = near_rack, mag_was = near_mag;
+    }
+    // the SPAS's folding stock (vr_spas.cpp): a grip that takes it is its own, held till let go
+    {
+        static auto last = std::chrono::steady_clock::now();
+        const auto now_t = std::chrono::steady_clock::now();
+        const float dt = std::min(std::chrono::duration<float>(now_t - last).count(), 0.1f);
+        last = now_t;
+        const bool spas_free = state == 0 && !VrLeftOnGun() && !VrMagInHand() && !g_racking;
+        if (VrSpasTick(code, hc, grip, grip_edge, spas_free, dt)) grip_edge = grab_edge = false, near_rack = near_mag = false;
     }
     // the M249's top cover and belt: a grip it takes is theirs alone
     bool m249_near = false;

@@ -197,7 +197,7 @@ To build the Builder: `dotnet build builder -c Release`. To pack a release zip: 
   resolution's ideas, its step-up ceiling.
 - [blackVR](https://github.com/dpusceddu/blackVR) by dpusceddu (MIT): the AK-47 drawn mirrored (its handle on the right),
   the silencer appearing in the hand, the rack owed after an empty reload, and the arms (the elbow's way, the gun
-  arm's bend, body-tracked elbows), the fingers closing on what the hand holds, the two-handed pistol grasps, and the pistol slide and M16 T-handle rack grasps.
+  arm's bend, body-tracked elbows), the fingers closing on what the hand holds, the two-handed pistol grasps, the pistol slide and M16 T-handle rack grasps, and the SPAS-12's folding stock.
 
 ## Licence
 

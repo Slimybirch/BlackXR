@@ -115,7 +115,9 @@ void CheatTakeDamage(X86Context& ctx, uint8_t* base) {
             } else {
                 const uint32_t after = ctx.esp;
                 health = kSliver;
-                ctx.esp = esp;
+                // (PCVR crash 2026-12-18, exe 0x99a280: the first call leaves ecx as it likes, here 0, and the second
+                // read [0+0x268]: the victim given again, as the hit's own thiscall had it)
+                ctx.esp = esp, ctx.ecx = victim;
                 __imp__sub_001E74B0(ctx, base);
                 ctx.esp = after;
             }

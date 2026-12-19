@@ -53,6 +53,9 @@ std::string DevDropPickup(X86Context& ctx, const std::string& want);  // weapons
 namespace weapons {
 bool GiveCode(X86Context& ctx, const std::string& code);  // weapons.cpp
 }
+namespace game {
+void VrSpasDevSet(bool open);  // vr_spas.cpp
+}
 namespace host {
 bool CanUpdateHere();  // native/update.cpp
 void StartUpdate();
@@ -728,6 +731,10 @@ std::string Run(const std::string& line) {
         if (c == "yaw") G<float>(ctl + kControllerYaw) = v;
         else if (c == "pitch") G<float>(ctl + kControllerPitch) = v;
         else G<float>(ctl + kControllerYaw) += v;
+        return "ok";
+    }
+    if (c == "spasstock" && a.size() == 2) {  // spasstock open|fold: the SPAS's stock set (vr_spas.cpp, tests)
+        ::game::VrSpasDevSet(a[1] == "open");
         return "ok";
     }
     if (c == "update") {  // update: the in-headset update's UPDATE NOW (pcvr: tests in the simulator)
