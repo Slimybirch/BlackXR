@@ -4766,3 +4766,16 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   control channel's new "update" (host::StartUpdate, as UPDATE NOW): the card in front (91% "reading the guns'
   animations"), the Builder rebuilt in ~30 s, "rebuilt; restarting", the new exe (built 12:50:59) up in the headset.
   The progress card given the solid fill too. (Run from build-win it can't: the exe moved aside is the build folder's.)
+
+## 2026-12-18: GitHub issues
+- #2 ALVR floor (GoldSrc3): the view 1.5 m up with ALVR's "Local floor"; its "Local" at 0 m fixed the view but read
+  as always crouching. The view was the headset's local height added to the game's eye, which took local space's
+  origin at the standing head (the Quest's, steamvr's start); ALVR's local floor puts it on the floor. Now (desktop,
+  stage space known) xr.cpp keeps local space's origin over the floor (stage head less local head) and VrViewLift
+  adds origin - standing top: the view is the head over the floor less the standing height, wherever the origin is.
+  And vr_body.cpp takes the standing height again when the floor-measured head jumps 40 cm in a tick (a recentre with
+  no event: the old top kept "crouching"). Simulator: head 1.70 top 1.70, the view as before, no jumps.
+- #1 an ISO with spaces (C0br4, v0.5.8): xdvdfs.py and animgrips.py take a quoted path with spaces and brackets fine
+  (tried on "Black copy (USA).iso", a hard link); build.bat echoed %ISO% inside a ( ) block, where a ")" in the name
+  ends it: now outside any block. (The test wrote S:\BlackQuest\assets\default.xbe again from the data folder's
+  Black.iso: its certificate-undone sha c5bfed25... is disc.txt's, the same code and data.)

@@ -160,7 +160,13 @@ std::atomic<float> g_vignette{0};  // 0..1, the edges' darkening now
 constexpr float kSeatedRaise = 0.45f;
 float VrViewLift() {
     float seated = Opt().vr_seated ? kSeatedRaise : 0;
-    return g_lift.load(std::memory_order_relaxed) + seated + (float(Opt().vr_view_height) - 20) * 0.01f;
+    float floor_fix = 0;
+    // (issue #2, ALVR, 2026-12-18) the view is the headset's local height added to the game's eye, which took local
+    // space's origin at the standing head (the Quest's, steamvr's start). Where the floor's known (stage space) it's
+    // the head over the floor less the standing height instead, wherever the runtime puts the origin (ALVR's "local
+    // floor" put it on the floor: the view 1.5 m up)
+    if (float origin; g.top > 0.5f && g.top < 2.6f && xr::LocalOriginHeight(origin)) floor_fix = origin - g.top;
+    return g_lift.load(std::memory_order_relaxed) + seated + floor_fix + (float(Opt().vr_view_height) - 20) * 0.01f;
 }
 void VrCalibrateHeight() { g_calibrate.store(true); }
 float VrStandingHeight() { return g_standing.load(std::memory_order_relaxed); }
@@ -469,6 +475,16 @@ void VrPad(input::Pad& pad) {
     }
     int64_t now = NowMs();
     if (xr::HeightRebased()) g.top = head, g.real = false;  // a recentre: the old standing height means nothing now
+    {
+        // (issue #2: ALVR's recentre moved the floor with no event, the standing height stale: crouched for good) a
+        // head 40 cm off in one tick is the floor moved, not the player: standing taken again from here
+        static float last = -1e9f;
+        if (last > -1e8f && std::fabs(head - last) > 0.4f) {
+            LOGR("vr body: the head's height jumped %.2f -> %.2f m: the floor moved, standing height taken again", last, head);
+            g.top = head, g.real = false;
+        }
+        last = head;
+    }
     if (g_calibrate.exchange(false)) {
         g.top = head;  // stood straight: this is standing (not the highest the head was ever lifted)
         g_standing.store(1, std::memory_order_relaxed);

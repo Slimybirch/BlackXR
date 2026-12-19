@@ -1,0 +1,2 @@
+- PCVR: the **floor height with ALVR** (and other runtimes whose local space starts on the floor): the view was 1.5 m too high, and a recentre could leave you crouching (issue #2).
+- All: a disc image named with **spaces or brackets** ("Black (USA).iso") builds (issue #1).

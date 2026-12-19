@@ -95,6 +95,8 @@ XrView g_render_views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
 XrView g_next_views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
 // the head's height in local space, latest located, for the game thread (vr_body.cpp)
 std::atomic<float> g_head_y{0};
+std::atomic<float> g_local_origin{0};      // local space's origin over the floor (desktop, stage space)
+std::atomic<bool> g_local_origin_ok{false};
 std::atomic<float> g_head_yaw{0}, g_head_pitch{0};
 std::atomic<bool> g_dev_view{false};
 std::atomic<float> g_dev_yaw{0}, g_dev_pitch{0};
@@ -1035,6 +1037,11 @@ void SetDevView(bool on, float yaw, float pitch) {
     g_dev_yaw.store(yaw), g_dev_pitch.store(pitch), g_dev_view.store(on);
 }
 bool HeightRebased() { return g_height_rebased.exchange(false, std::memory_order_relaxed); }
+bool LocalOriginHeight(float& y) {
+    if (!g_local_origin_ok.load(std::memory_order_relaxed)) return false;
+    y = g_local_origin.load(std::memory_order_relaxed);
+    return true;
+}
 bool HeadHeight(float& y) {
     if (!Stereo() || !g_head_valid.load(std::memory_order_relaxed)) return false;
     y = g_head_y.load(std::memory_order_relaxed);
@@ -1158,6 +1165,12 @@ bool BeginFrame() {
             }
 #endif
             g_head_y.store(head_y, std::memory_order_relaxed);
+#ifndef __ANDROID__
+            // (issue #2, ALVR's "local floor": local space's origin on the floor, the view 1.5 m up) how far over the
+            // floor local space's origin is: the head's stage height less its local one (vr_body.cpp VrViewLift)
+            if (g_stage) g_local_origin.store(head_y - 0.5f * (v[0].pose.position.y + v[1].pose.position.y), std::memory_order_relaxed),
+                         g_local_origin_ok.store(true, std::memory_order_relaxed);
+#endif
             LocateBody(fs.predictedDisplayTime);
             {
                 // the head's look: forward = R (0, 0, -1); yaw about +y (left positive), pitch up positive

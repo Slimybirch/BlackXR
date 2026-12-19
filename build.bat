@@ -60,7 +60,12 @@ rem BLACK_ISO picks one image; else assets, iso, then the repo root (blackquest 
 set "ISO=%BLACK_ISO%"
 for %%f in (assets\*.iso iso\*.iso *.iso) do if not defined ISO set "ISO=%%f"
 if not defined ISO goto :nogame
-where python >nul 2>nul || (echo       %GAME_XBE% is not in assets and Python is missing to take it from %ISO%. & goto :nogame)
+rem (issue #1: a disc's name with spaces or brackets, "Black (USA).iso": the disc's path is never inside a ( ) block, where its
+rem ")" ended the block early)
+where python >nul 2>nul && goto :havepython
+echo       %GAME_XBE% is not in assets and Python is missing to take it from the disc.
+goto :nogame
+:havepython
 if not exist assets mkdir assets
 echo       taking it from %ISO%
 python -I tools\xdvdfs.py "%ISO%" %GAME_XBE% assets\%GAME_XBE% || goto :fail

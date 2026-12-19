@@ -37,6 +37,8 @@ VkExtent2D ScreenExtent();
 bool Stereo();
 // the head's height in local space (metres), any thread; false before the first located view or without stereo
 bool HeadHeight(float& y);
+// desktop: how far over the floor local space's origin is (stage space; false none: the Quest)
+bool LocalOriginHeight(float& y);
 bool HeightRebased();  // once after the space the head's height is read in moved (desktop: a steamvr recentre)
 // the head's look in local space (radians): yaw about +y, left positive; pitch, up positive
 bool HeadAngles(float& yaw, float& pitch);
