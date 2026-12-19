@@ -1,3 +1,0 @@
-- All: the **SPAS-12's stock folds out** by hand (from blackVR): grab its arms or end plate and swing it over; it clicks into place either way.
-- All: a **crash when an AK-47 hit finished an enemy** (its extra damage ran the kill again without the victim): fixed.
-- All: **pistols, racking and the silencer back to how they were** before v0.8.4: the hands on pistols and on slides and charging handles are ours again (riding the slide, fingers on the handle), and the silencer goes on and off with the game's own animation.
