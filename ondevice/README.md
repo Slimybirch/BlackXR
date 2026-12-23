@@ -13,6 +13,8 @@ This folder holds two things:
 1. Put your disc image in `/storage/emulated/0/Black` on the headset, as `Black.iso` or any name ending in `.iso`.
    `default.xbe` also works, and so do the `assets` folder and the `Black` folder on an SD card. The USA and Europe
    releases both work; a Europe xbe is converted first, as the game itself does.
+   Or keep the image in any other folder and pick it with **Choose the disc** on the build screen: it is read where
+   it is, and the choice is remembered.
 2. Install the APK. Open **BlackQuest** from Library > Unknown Sources.
 3. Tap **File access** and allow all files access, then come back. The build starts by itself and the progress
    shows on screen. You can take the headset off while it runs. When it's done, the game starts.

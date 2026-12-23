@@ -87,7 +87,8 @@ patched dumps are fine; an XISO or a full disc dump both work, and a dump named 
 No PC build needed: the headset recompiles and compiles the game from your disc itself, at the first launch.
 
 1. Copy your disc image to the headset as `/storage/emulated/0/Black/Black.iso` (the `Black` folder at the top of its
-   storage; a `default.xbe` there works too). USA or Europe release.
+   storage; a `default.xbe` there works too). USA or Europe release. Or keep it in any other folder and pick it with
+   **Choose the disc** on the build screen.
 2. Install the on-device APK (`BlackXR-<version>-Quest.apk`) and start **Black XR** from the Library's
    **Unknown Sources**.
 3. Allow **file access** when asked (the build screen's **File access** button opens the setting).
@@ -197,7 +198,8 @@ To build the Builder: `dotnet build builder -c Release`. To pack a release zip: 
   resolution's ideas, its step-up ceiling.
 - [blackVR](https://github.com/dpusceddu/blackVR) by dpusceddu (MIT): the AK-47 drawn mirrored (its handle on the right),
   the silencer appearing in the hand, the rack owed after an empty reload, and the arms (the elbow's way, the gun
-  arm's bend, body-tracked elbows), the fingers closing on what the hand holds, the two-handed pistol grasps, the pistol slide and M16 T-handle rack grasps, and the SPAS-12's folding stock.
+  arm's bend, body-tracked elbows), the fingers closing on what the hand holds, the two-handed pistol grasps, the pistol slide and M16 T-handle rack grasps, the SPAS-12's folding stock, and choosing the disc with
+  the headset's file picker.
 
 ## Licence
 

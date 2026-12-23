@@ -46,7 +46,7 @@ final class GripExtractor {
     };
     private static final double[] PALM = {0.117, -0.003, 0.204};  // kRig[0].palm (the mesh)
 
-    // the folders the game reads (Places.gameFolders): an .iso there, or the disc's files loose; the grips' file
+    // where the game is read from (Places.gameFolders): the chosen image itself, an .iso in the folders, or the disc's files loose; the grips' file
     static void run(List<File> folders, File out, Log log) {
         long t0 = System.currentTimeMillis();
         try {
@@ -95,10 +95,10 @@ final class GripExtractor {
 
         static Disc find(List<File> folders) {
             for (File d : folders) {
-                File[] list = d.listFiles();
+                File[] list = d.isFile() ? new File[] {d} : d.listFiles();
                 if (list == null) continue;
                 for (File f : list) {
-                    if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".iso")) {
+                    if (f == d || f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".iso")) {
                         try {
                             Disc x = new Disc();
                             x.open(f);

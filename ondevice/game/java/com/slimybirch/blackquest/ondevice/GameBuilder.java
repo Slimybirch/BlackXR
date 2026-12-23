@@ -212,7 +212,15 @@ final class GameBuilder extends Job {
     private Xbe findXbe() throws Exception {
         say("all files access: " + Places.hasAccess());
         List<File> loose = new ArrayList<>(), isos = new ArrayList<>();
+        File us = new File(build, "default.xbe");
+        String saved = com.slimybirch.blackquest.DiscChoice.saved(ctx);
+        if (saved != null) say("the player's chosen disc: " + saved);
         for (File dir : Places.gameFolders(ctx)) {
+            if (dir.isFile()) {  // the chosen image, before all else
+                Xbe x = fromIso(dir, us);
+                if (x != null) return x;
+                continue;
+            }
             File[] list = dir.listFiles();
             say("looking in " + dir + (list == null ? " (not readable or missing)" : ""));
             if (list == null) continue;
@@ -223,28 +231,33 @@ final class GameBuilder extends Job {
                 else if (n.endsWith(".iso") && f.isFile()) isos.add(f);
             }
         }
-        File us = new File(build, "default.xbe");
         for (File f : loose) {
             Xbe x = consider(f.getName(), Files.readAllBytes(f.toPath()), us);
             if (x != null) return x;
         }
-        File extracted = new File(build, "extracted.xbe");
         for (File iso : isos) {
-            say("reading default.xbe from " + iso);
-            try {
-                long base = Xdvdfs.extract(iso, "default.xbe", extracted);
-                say(String.format(Locale.US, "  partition at 0x%X, %d bytes", base, extracted.length()));
-                Xbe x = consider(iso.getName(), Files.readAllBytes(extracted.toPath()), us);
-                extracted.delete();
-                if (x != null) return x;
-            } catch (IOException e) {
-                say("  " + e.getMessage());
-            }
+            Xbe x = fromIso(iso, us);
+            if (x != null) return x;
         }
-        say(loose.isEmpty() && isos.isEmpty()
-                ? "FAILED: no game found. Put Black.iso (or default.xbe) in /storage/emulated/0/Black, and allow all files access."
+        say(loose.isEmpty() && isos.isEmpty() && com.slimybirch.blackquest.DiscChoice.get(ctx) == null
+                ? "FAILED: no game found. Press Choose the disc and pick your Black .iso, or put it in /storage/emulated/0/Black, and allow all files access."
                 : "FAILED: the game found is not the USA or Europe release of Black this build is for (USA sha1 " + US_SHA1 + ").");
         return null;
+    }
+
+    private Xbe fromIso(File iso, File us) throws Exception {
+        File extracted = new File(build, "extracted.xbe");
+        say("reading default.xbe from " + iso);
+        try {
+            long base = Xdvdfs.extract(iso, "default.xbe", extracted);
+            say(String.format(Locale.US, "  partition at 0x%X, %d bytes", base, extracted.length()));
+            return consider(iso.getName(), Files.readAllBytes(extracted.toPath()), us);
+        } catch (IOException e) {
+            say("  " + e.getMessage());
+            return null;
+        } finally {
+            extracted.delete();
+        }
     }
 
     // the US xbe (a Europe one converted first, as the game itself does) written to build/default.xbe, else null

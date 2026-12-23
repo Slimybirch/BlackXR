@@ -1,5 +1,5 @@
 // The game on Android: its files or a disc image (.iso) in the Black folder on the phone's storage or on an SD card
-// (all files access granted) or in the app's own assets folder. The xbe must be the one this build was recompiled from; the Europe xbe
+// (all files access granted), in the app's own assets folder, or the image the player chose in any other folder. The xbe must be the one this build was recompiled from; the Europe xbe
 // is turned into the US one by src/common/europe.patch, linked into the library.
 #ifdef __ANDROID__
 #include <jni.h>
@@ -371,6 +371,26 @@ bool AskOtherRelease(const fs::path& name, const std::string& sha) {
     return answer >= 1;
 }
 
+// the image the player chose with the file picker, in any folder: DiscChoice.java's files/disc_path.txt. On the desktop
+// the same file beside the settings, unless BLACK_ISO names one
+fs::path ChosenDisc() {
+#ifndef __ANDROID__
+    if (const char* iso = std::getenv("BLACK_ISO"); iso && *iso) return {};
+#endif
+    std::ifstream f(ExeDir() / "disc_path.txt", std::ios::binary);
+    std::string line;
+    if (!std::getline(f, line)) return {};
+    while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+    if (line.empty()) return {};
+    fs::path p(std::u8string(line.begin(), line.end()));
+    std::error_code ec;
+    if (fs::is_regular_file(p, ec)) return p;
+    static bool logged = false;
+    if (!logged) LOGW("game: the chosen disc %s is not there, looking in the usual folders", line.c_str());
+    logged = true;
+    return {};
+}
+
 // 1 found, 0 none there, -1 the player turned down another release
 int Search(GameFiles& game) {
     // the first copy with this xbe wins, the extracted files before any image; another release is kept to offer
@@ -402,6 +422,26 @@ int Search(GameFiles& game) {
         return false;
     };
 
+    auto open_image = [&](const fs::path& assets, const fs::path& iso) {
+        std::vector<uint8_t> xbe;
+        auto disc = std::make_unique<kernel::Disc>();
+        std::string error;
+        if (!disc->Open(iso, error)) {
+            LOGW("game: %s: %s", iso.string().c_str(), error.c_str());
+            return false;
+        }
+        if (!disc->Load(IMAGE_XBE, xbe)) {
+            LOGW("game: %s has no %s", iso.string().c_str(), IMAGE_XBE);
+            return false;
+        }
+        CheckImage(*disc, iso);
+        if (!consider(assets, iso, std::move(xbe), std::move(disc))) return false;
+        host::SetLoadedDisc(iso.string());  // (the in-headset update rebuilds from the same: update.cpp)
+        return true;
+    };
+
+    if (fs::path chosen = ChosenDisc(); !chosen.empty() && open_image(chosen.parent_path(), chosen)) return 1;
+
     std::error_code ec;
     for (const fs::path& assets : AssetFolders()) {
         if (!fs::is_directory(assets, ec)) continue;
@@ -414,23 +454,8 @@ int Search(GameFiles& game) {
             if (ext == ".iso" && e.is_regular_file(ec)) isos.push_back(e.path());
         }
         std::sort(isos.begin(), isos.end());
-        for (const fs::path& iso : isos) {
-            auto disc = std::make_unique<kernel::Disc>();
-            std::string error;
-            if (!disc->Open(iso, error)) {
-                LOGW("game: %s: %s", iso.string().c_str(), error.c_str());
-                continue;
-            }
-            if (!disc->Load(IMAGE_XBE, xbe)) {
-                LOGW("game: %s has no %s", iso.string().c_str(), IMAGE_XBE);
-                continue;
-            }
-            CheckImage(*disc, iso);
-            if (consider(assets, iso, std::move(xbe), std::move(disc))) {
-                host::SetLoadedDisc(iso.string());  // (the in-headset update rebuilds from the same: update.cpp)
-                return 1;
-            }
-        }
+        for (const fs::path& iso : isos)
+            if (open_image(assets, iso)) return 1;
     }
 
     if (other_name.empty()) return 0;

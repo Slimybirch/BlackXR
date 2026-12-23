@@ -4808,3 +4808,13 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   again. Traced from the dump: a small Python minidump reader (the exception context: rdx 0, r8 0x268, rsi the
   context), the function's prologue (8 pushes + 0x38) putting its return at rsp+0x78 (RVA 0x93160), that caller's
   disassembly writing 0.001f to +0x2F0 (kCharHealth) before the call. llvm-objdump: the NDK's.
+
+## 2026-12-22: Black.iso in any folder on the headset (built, not tried on the headset)
+
+- blackVR (6e6f829, MIT): Android's file picker (ACTION_OPEN_DOCUMENT), the uri and its lasting read permission kept, the game reading the
+  disc through that open file, or a copy into the app's data. Ours: the same picker, but the picked file's path is kept (files/disc_path.txt,
+  DiscChoice.java), as the xbe's extraction, the grips and the game all open paths and all files access is asked for anyway. The path is
+  the open file's link (/proc/self/fd), else the document's id; the size must match. No path (a cloud drive): copied as Import game did.
+- The chosen image comes before the Black folders everywhere (Places.gameFolders, native ChosenDisc); gone, those are looked in again.
+- The launcher shows the disc it found, and neither builds, counts down nor plays without one. The HD pack is still looked for in Black.
+- disc_path.txt beside the desktop build's settings works too (BLACK_ISO first).

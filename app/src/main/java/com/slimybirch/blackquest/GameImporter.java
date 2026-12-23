@@ -24,11 +24,11 @@ import java.nio.channels.FileChannel;
 import java.util.Arrays;
 import java.util.function.Consumer;
 
-// Copies a disc image (.iso) the player picks with Android's file picker (Downloads, a cloud drive, a USB stick)
-// into the folder the game is read from. The copy is written as .part and renamed at the end: the game looks for
+// Takes the disc image the player picks with Android's file picker: read where it lies when it has a path (DiscChoice),
+// else (a cloud drive, no all files access) copied into the folder the game is read from. The copy is written as .part and renamed at the end: the game looks for
 // any .iso there every second and would open a half written one.
-final class GameImporter {
-    static final int REQUEST = 0x8A11;
+public final class GameImporter {
+    public static final int REQUEST = 0x8A11;
     private static final String TAG = "BlackImport";
     private static final byte[] MAGIC = "MICROSOFT*XBOX*MEDIA".getBytes();
     // where the volume descriptor sits: the game partition alone, redump, XGD3, XGD1 video offsets
@@ -39,12 +39,12 @@ final class GameImporter {
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean cancelled;
 
-    GameImporter(Activity activity) {
+    public GameImporter(Activity activity) {
         this.activity = activity;
     }
 
     // the picker; any file type, since phones rarely know a type for .iso
-    boolean pick() {
+    public boolean pick() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -52,17 +52,46 @@ final class GameImporter {
             activity.startActivityForResult(i, REQUEST);
             return true;
         } catch (ActivityNotFoundException e) {
-            message("Import game", "This phone has no file picker to choose the disc image with.", null);
+            message("Choose the disc", "This device has no file picker to choose the disc image with.", null);
             return false;
         }
     }
 
+    // the picked file remembered where it is, or copied into dir; done runs on the main thread with true once it's set
+    public void choose(Uri uri, File dir, Consumer<Boolean> done) {
+        new Thread(() -> {
+            File f = DiscChoice.resolve(activity, uri);
+            Boolean image = null;
+            if (f != null) {
+                try (FileInputStream in = new FileInputStream(f)) {
+                    image = isXboxImage(in.getChannel());
+                } catch (java.io.IOException e) {
+                    Log.i(TAG, f + " cannot be read: " + e);
+                }
+            }
+            Boolean ok = image;
+            main.post(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                if (ok == null) {
+                    copy(uri, dir, done);
+                } else if (!ok) {
+                    message("Choose the disc", f.getName() + " is not an Xbox disc image.", () -> done.accept(false));
+                } else if (!DiscChoice.save(activity, f)) {
+                    message("Choose the disc", "The choice could not be saved.", () -> done.accept(false));
+                } else {
+                    Log.i(TAG, "disc: " + f);
+                    done.accept(true);
+                }
+            });
+        }, "DiscChoice").start();
+    }
+
     // the picked file into dir; done runs on the main thread with true once the image is in place
-    void copy(Uri uri, File dir, Consumer<Boolean> done) {
+    private void copy(Uri uri, File dir, Consumer<Boolean> done) {
         String name = displayName(uri);
         long size = size(uri);
         if (name == null || !name.toLowerCase().endsWith(".iso")) {
-            message("Import game", "Choose the game's disc image, a file ending in .iso.", () -> done.accept(false));
+            message("Choose the disc", "Choose the game's disc image, a file ending in .iso.", () -> done.accept(false));
             return;
         }
         dir.mkdirs();

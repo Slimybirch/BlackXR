@@ -12,6 +12,8 @@ fixed, its line here gets `retest N` in its parenthesis (e.g. `(confirm; retest 
 Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay one item each.
 
 ## Newest first (user 2026-12-01: reordered, most recent to oldest)
+- [ ] Headset launcher: with no disc in the Black folder it says so and waits; Choose the disc picks Black.iso in another folder, nothing is copied, it builds and plays from there (confirm)
+- [ ] Headset launcher: move the chosen Black.iso away: it says it's gone and doesn't start the game; choose it again and it plays (confirm)
 - [ ] PCVR/Steam Frame: pause by clicking both sticks together, the SteamVR dashboard not opening; CONTROLS shows PAUSE (confirm)
 - [ ] PCVR/Steam Frame: standing, no crouch held and full walking speed, also after a SteamVR recentre; a real crouch still crouches (confirm)
 - [ ] PCVR/Steam Frame: off-hand grips from the disc's animations (log: "vr arms: N grips from the disc's animations") (confirm)

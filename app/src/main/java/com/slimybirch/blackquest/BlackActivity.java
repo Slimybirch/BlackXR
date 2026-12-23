@@ -304,6 +304,7 @@ public class BlackActivity extends SDLActivity {
             if (!notNow) askAllFilesAccess();
             return;
         }
+        if (DiscChoice.get(this) != null) return;
         File shared = new File(Environment.getExternalStorageDirectory(), SHARED);
         shared.mkdirs();
         if (hasGame(shared) || hasGame(new File(shared, "assets"))) return;
@@ -418,7 +419,7 @@ public class BlackActivity extends SDLActivity {
                 .setCancelable(false)
                 .setPositiveButton("Allow access", (d, w) -> openAccessSettings())
                 .setNegativeButton("Not now", (d, w) -> notNow = true)
-                .setNeutralButton("Import game", (d, w) -> startImport())
+                .setNeutralButton("Choose file", (d, w) -> startImport())
                 .setOnDismissListener(d -> tellOfUpdate())
                 .show();
     }
@@ -432,14 +433,14 @@ public class BlackActivity extends SDLActivity {
                                  : "or into a Black folder at the top of your SD card.\n\n")
                         + "Its disc image (.iso), or default.xbe with its folders. The game starts as soon as they "
                         + "are there.\n\n"
-                        + "Or import the disc image from your Downloads, a cloud drive or a USB stick.")
+                        + "Or keep the disc image in any other folder and choose it here.")
                 .setPositiveButton("OK", null)
-                .setNeutralButton("Import game", (d, w) -> startImport())
+                .setNeutralButton("Choose file", (d, w) -> startImport())
                 .setOnDismissListener(d -> tellOfUpdate())
                 .show();
     }
 
-    // the disc image the player picks, copied where the game looks: the Black folder with all files access, else the
+    // the disc image the player picks, read where it is, or copied where the game looks if it can't be: the Black folder with all files access, else the
     // app's own assets folder, which needs none
     private void startImport() {
         importing = importer.pick();
@@ -459,7 +460,7 @@ public class BlackActivity extends SDLActivity {
         File dir = hasStorageAccess()
                 ? new File(Environment.getExternalStorageDirectory(), SHARED)
                 : new File(getExternalFilesDir(null), "assets");
-        importer.copy(uri, dir, ok -> {
+        importer.choose(uri, dir, ok -> {
             importing = false;
             if (!ok) askForGame();
             tellOfUpdate();

@@ -1,0 +1,1 @@
+- Quest: **Black.iso can stay in any folder**: press Choose the disc on the launcher and pick it. Nothing is copied, and the choice is remembered. The Black folder still works as before

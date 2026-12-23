@@ -24,6 +24,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.slimybirch.blackquest.BlackActivity;
+import com.slimybirch.blackquest.DiscChoice;
+import com.slimybirch.blackquest.GameImporter;
 import com.slimybirch.blackquest.UpdateChecker;
 
 import java.io.File;
@@ -39,12 +41,15 @@ import java.util.Locale;
 // adb: am start -n com.slimybirch.blackquest/.ondevice.BuildActivity -e run clean|resume [--ei jobs N] [-e hd 1]
 // (-e hd 1 alone converts the textures); --ez stay true stays on this screen
 public class BuildActivity extends Activity {
-    private TextView timer, updateText, access, game, hd, status, readout;
+    private TextView timer, updateText, access, disc, game, hd, status, readout;
     private LinearLayout working;  // the status, its bar and the readout: shown while a build, conversion or update runs
     private ProgressBar progress;
     private ScrollView scroll;
     private CheckBox withHd;
-    private Button play, update;
+    private Button play, update, choose;
+    private final GameImporter importer = new GameImporter(this);
+    private boolean choosing;      // the file picker is up, or its file being copied
+    private File found;            // the disc (or default.xbe) the game would be read from
     private UpdateChecker.Release release;  // the newer release with an apk, or null
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean autoStarted;   // the first build was started by itself this time
@@ -96,8 +101,8 @@ public class BuildActivity extends Activity {
         working.setVisibility(View.GONE);
         root.addView(working);
         TextView about = new TextView(this);
-        about.setText("The game is built here on the headset from your own disc: put Black.iso (or default.xbe) in "
-                + "/storage/emulated/0/Black and allow file access. The first build takes a few minutes, then the game "
+        about.setText("The game is built here on the headset from your own disc: allow file access, then put "
+                + "Black.iso in /storage/emulated/0/Black, or keep it in any folder and press Choose the disc. The first build takes a few minutes, then the game "
                 + "starts. HD textures: copy the HD Reimagined pack's folder into /storage/emulated/0/Black (now or "
                 + "any time later) and convert it here, then turn it on in VR SETTINGS > TEXTURES > HD PACK.");
         root.addView(about);
@@ -110,9 +115,10 @@ public class BuildActivity extends Activity {
         updateText.setVisibility(View.GONE);
 
         access = new TextView(this);
+        disc = new TextView(this);
         game = new TextView(this);
         hd = new TextView(this);
-        for (TextView t : new TextView[] {access, game, hd}) {
+        for (TextView t : new TextView[] {access, disc, game, hd}) {
             t.setTextSize(15);
             root.addView(t);
         }
@@ -136,6 +142,8 @@ public class BuildActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.addView(button("File access", v -> openAccessSettings()));
+        choose = button("Choose the disc", v -> chooseDisc());
+        row2.addView(choose);
         row2.addView(button("Licenses", v -> showLicenses()));
         withHd = new CheckBox(this);
         withHd.setText("Also convert the HD textures (when the pack is there)");
@@ -273,8 +281,44 @@ public class BuildActivity extends Activity {
         BuildService.running = true;
     }
 
+    // the player's .iso, in whatever folder it is (DiscChoice)
+    private void chooseDisc() {
+        if (BuildService.running || Updater.busy || choosing) return;
+        if (!Places.hasAccess()) {
+            askAccess();
+            return;
+        }
+        choosing = importer.pick();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request != GameImporter.REQUEST) {
+            super.onActivityResult(request, result, data);
+            return;
+        }
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (uri == null) {
+            choosing = false;
+            return;
+        }
+        choosing = true;
+        importer.choose(uri, Places.blackFolders(this).get(0), ok -> {
+            choosing = false;
+            found = Places.findGame(this);
+            if (ok) autoStarted = false;  // (not built yet: the build starts by itself, from it)
+        });
+    }
+
+    private String discText() {
+        if (found != null) return "Disc: " + found;
+        String gone = DiscChoice.saved(this);
+        return gone != null ? "Disc: " + gone + " is not there any more (press Choose the disc)"
+                : "Disc: none found (press Choose the disc)";
+    }
+
     private void startGame() {
-        if (BuildService.running || !GameBuilder.ready(this)) return;
+        if (choosing || BuildService.running || !GameBuilder.ready(this)) return;
         countdown = -1;
         startActivity(new Intent(this, BlackActivity.class));
         finish();
@@ -291,14 +335,19 @@ public class BuildActivity extends Activity {
             game.setText("Game: " + (ready ? "built" : built ? "this app was updated, the game needs building again"
                     : "not built yet"));
             if (ticks % 10 == 0) hd.setText(hdText());
+            if (ticks % 4 == 0) found = Places.findGame(BuildActivity.this);
+            disc.setText(discText());
             // without it nothing can be read: asked once a run by itself (the button stays for a later change of mind)
             if (!Places.hasAccess() && !accessAsked && !isFinishing()) askAccess();
             if (Places.hasAccess() && accessDialog != null && accessDialog.isShowing()) accessDialog.dismiss();
             boolean updating = Updater.busy;
-            play.setEnabled(ready && !running && !updating);
+            // (without a disc the game would only wait for one)
+            if (found == null || choosing) countdown = -1;
+            play.setEnabled(ready && !running && !updating && !choosing && found != null);
+            choose.setEnabled(!running && !updating && !choosing);
             update.setEnabled(!running && !updating);
             // first launch (or after an update): the build starts by itself once the files can be read
-            if (!ready && !running && !autoStarted && Places.hasAccess()) {
+            if (!ready && !running && !autoStarted && !choosing && found != null && Places.hasAccess()) {
                 autoStarted = true;
                 startBuild(false, withHd.isChecked());
                 running = true;
