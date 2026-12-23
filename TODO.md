@@ -602,3 +602,9 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
       every copy puts the partners' bodies in its enemies' squad slots (only the host's does now); hits go to the
       owner, the host settles kills, spawns, waves and level scripts. A new co-op protocol. Smaller step first: the
       partners' positions sent more often with prediction, the host still the only one simulating
+
+## From the user's list (2026-12-23)
+- [x] wrist hud, reticle, stopping hints, objective text, the magazine well, the HD pack's picker (built; TOTEST)
+- [ ] Quest resolution, small: the glow and blur targets kept at the game's size (NOTES 2026-12-23)
+- [ ] Quest resolution, medium: clears as LOAD_OP_CLEAR, DONT_CARE where nothing's read
+- [ ] Quest resolution, big: multiview, both eyes in one pass

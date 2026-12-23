@@ -5,6 +5,7 @@
 // charging handle (the user keeps the off hand's trigger for grenades and the m16's launcher). Seating fills the
 // clip from the reserve. The magazine is one of the gun's bones (each gun's own, named in its model: kParts); the
 // renderer moves or hides it (vr_gun.cpp VrPoseGun) as this says
+#include <fstream>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -544,7 +545,10 @@ void PlaySound(const std::string& code, Sound which) {
 void PlayRack(const std::string& code, bool release) { PlaySound(code, release ? kRelease : kPull); }
 // seating (the user's rule): the held magazine's top within this far of the well (the line from its mouth up to
 // where the top sits seated), whatever angle it's held at; then it slides home along the well in this long
+float g_well_low = 0;     // how far out it has been since then
+bool g_well_left = true;  // the held magazine has been clear of the well since it was pulled out (game thread)
 constexpr float kSeatReach = 0.02f, kSeatTime = 0.1f;
+constexpr float kWellReach = 0.045f, kWellAlong = 0.09f, kWellAlongPistol = 0.04f, kWellBelow = 0.04f, kWellOver = 0.05f;
 // a magazine's base: what's left out of a well that takes all the rest (a pistol's)
 constexpr float kMagBase = 0.015f;
 // the fist's axis (little finger to thumb) against the controller's aim: tilted up from its -z toward its +y
@@ -777,6 +781,7 @@ bool VrGunEmpty() { return g_empty.load(std::memory_order_relaxed); }
 // the rounds in the magazine in the off hand (a fresh one's full, one pulled out what it had) and in the last one to
 // leave the gun (ejected or knocked out): its rounds drawn only if it has some (user 2026-12-08, the AK)
 std::atomic<int> g_hand_mag_rounds{0}, g_drop_rounds{0};
+std::atomic<int> g_reserve_now{0}, g_size_now{30};  // the held gun's reserve and magazine's size, this tick
 int VrHandMagRounds() { return g_hand_mag_rounds.load(std::memory_order_relaxed); }
 int VrDropRounds() { return g_drop_rounds.load(std::memory_order_relaxed); }
 bool VrTakeSeatPin() { return g_seat_pin.exchange(false); }
@@ -802,6 +807,28 @@ float VrMagInsert() { return g_insert.load(std::memory_order_relaxed); }
 void VrMagThrow(float* v) {
     std::lock_guard lock(g_lock);
     std::memcpy(v, g_throw, 12);
+}
+// the wrist hud (vr_gun.cpp VrHudPlane, ons_hud.cpp): a magazine in the hand to read, its top over its middle; its rounds
+// and the reserve less them (one pulled out has gone back to the reserve already); a gun read off its side: no
+// magazine to pull, or none by hand
+bool VrHudMagHeld(float& top) {
+    std::lock_guard lock(g_lock);
+    const int s = g_state.load(std::memory_order_relaxed);
+    top = g_parts.top;
+    return (s == 2 || s == 3) && !g_parts.shells && !g_parts.launcher && !g_parts.revolver;
+}
+bool VrHudMagCount(int& rounds, int& rest, int* size) {
+    float top;
+    if (!VrHudMagHeld(top)) return false;
+    if (size) *size = g_size_now.load(std::memory_order_relaxed);
+    rounds = VrHandMagRounds(), rest = std::max(0, g_reserve_now.load(std::memory_order_relaxed) - rounds);
+    return true;
+}
+bool VrHudSideGun() {
+    if (!On()) return true;
+    const std::string code = weapons::HeldCode();
+    std::lock_guard lock(g_lock);
+    return g_parts.shells || g_parts.launcher || g_parts.revolver || g_parts.mag < 0 || code == "BNS" || code == "BN5";
 }
 // the off hand holds a magazine (its fingers closed on it, and it can't take the gun meanwhile)
 bool VrMagInHand() {
@@ -997,6 +1024,19 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
         else if (t < 13) step = 10;    // gripped
         else step = 0;
         ahead(-0.10f, -0.14f, -0.55f, h[0].pos);
+        // dev_reload_pull: the magazine gripped in the gun, drawn 13 cm out, looked at, pushed back (no A, no chest)
+        static const bool pull = std::filesystem::exists(app::ExeDir() / "dev_reload_pull");
+        if (pull) step = t < 1 ? 0 : t < 1.3f ? 12 : t < 4.5f ? 13 : 0;
+        if (step == 12 || step == 13) {
+            std::lock_guard lock(g_lock);
+            if (g_well_ok) {
+                WellPalm(c);
+                const float out = t < 1.8f ? 0 : t < 2.4f ? (t - 1.8f) / 0.6f : t < 3.2f ? 1 : std::max(0.0f, 1 - (t - 3.2f) / 0.6f);
+                for (int i = 0; i < 3; i++) c[i] += g_axis[i] * (0.03f - 0.13f * out);
+                to_local(c, h[0].pos);
+            }
+            h[0].grip = step == 13 ? 1.0f : 0.0f;
+        }
         if (step == 1) h[1].primary = true;
         if (step == 2 || step == 3) {
             h[0].pos[0] = head[0] - sy * kChestAhead, h[0].pos[2] = head[2] - cy * kChestAhead;
@@ -1007,9 +1047,23 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
             std::lock_guard lock(g_lock);
             if (g_well_ok) {
                 WellPalm(c);
+                // dev_reload_at: "along side" metres off the well (ahead along the gun, to its side), read each cycle
+                static float off[2] = {};
+                static int cycle = -1;
+                if (const int n = int((std::chrono::duration<float>(now - since).count() - 6) / 16); n != cycle) {
+                    cycle = n;
+                    off[0] = off[1] = 0;
+                    if (std::ifstream f(app::ExeDir() / "dev_reload_at"); f) f >> off[0] >> off[1];
+                    LOGR("vr reload: dev_reload at %.2f along, %.2f to the side", off[0], off[1]);
+                }
+                const float side[3] = {fwd[1] * g_axis[2] - fwd[2] * g_axis[1], fwd[2] * g_axis[0] - fwd[0] * g_axis[2], fwd[0] * g_axis[1] - fwd[1] * g_axis[0]};
+                for (int i = 0; i < 3; i++) c[i] += fwd[i] * off[0] + side[i] * off[1];
                 to_local(c, h[0].pos);
             }
             h[0].grip = step == 4 ? 1.0f : 0.0f;
+            // dev_reload_look: held before the eyes first
+            static const bool look = std::filesystem::exists(app::ExeDir() / "dev_reload_look");
+            if (look && step == 4 && t < 5.5f) ahead(-0.12f, -0.12f, -0.38f, h[0].pos);
         }
         if (step >= 6 && step <= 8) {
             std::lock_guard lock(g_lock);
@@ -1397,6 +1451,7 @@ void VrReloadTick() {
     uint16_t& clip = G<uint16_t>(a.ammo + a.clip);  // (the M203's an int never below 0: its low half)
     g_empty.store(!clip && !g_pending, std::memory_order_relaxed);
     uint16_t& reserve = G<uint16_t>(a.reserve);
+    g_reserve_now.store(reserve, std::memory_order_relaxed), g_size_now.store(int(a.size), std::memory_order_relaxed);
     // a bolt worked by hand: a shot (the clip down since the last tick, nothing of ours) leaves the rest waiting for
     // a rack, the bolt forward (none left: it locks back below)
     static uint16_t last_clip = 0;
@@ -2016,6 +2071,7 @@ void VrReloadTick() {
         // a fresh one from the chest: into an empty well, or to knock the old one out with (a shell: into the hand).
         // The knock (a tactical reload) is the AK's alone (user 2026-11-29): the rest drop the old one first
         state = state == 1 || g_parts.shells || g_parts.revolver ? 2 : 3;
+        g_well_left = true;
         g_hand_mag_rounds = int(std::min<uint32_t>(a.size, reserve));  // (a fresh one: full, or what the reserve has)
         xr::Pulse(0, 0.5f, 0.04f);
         if (g_parts.launcher) TestEvent(g_parts.take == kTakeShoulder ? "rocket_taken" : "grenade_taken:" + code);
@@ -2061,6 +2117,7 @@ void VrReloadTick() {
             clip = 0, g_pending = 0;
             state = 2;
             g_out_at = std::chrono::steady_clock::now() - std::chrono::seconds(1000);  // it's the hand's now
+            g_well_left = false, g_well_low = 0;
             xr::Pulse(0, 0.5f, 0.04f);
             LOGR("vr reload: %s magazine pulled out by hand, reserve %u", code.c_str(), reserve);
             PlaySound(code, kUnload);
@@ -2080,6 +2137,7 @@ void VrReloadTick() {
         if (!HeldMagOf(hand[0], yaw, pitch, g_parts.hold, pc, pu, pf)) PalmInCamera(hand[0], yaw, pitch, pc);
         float dist = 1, below = 0;
         bool known = false;
+        const float room = g_parts.entry_below == kPistolEntryBelow ? kWellAlongPistol : kWellAlong;
         {
             std::lock_guard lock(g_lock);
             if (g_well_ok && g_bone >= 0) {
@@ -2088,8 +2146,22 @@ void VrReloadTick() {
                 float v[3];
                 for (int i = 0; i < 3; i++) v[i] = (pc[i] + pu[i] * g_mag_top) - (g_well[i] + g_axis[i] * g_mag_top);
                 float s = v[0] * g_axis[0] + v[1] * g_axis[1] + v[2] * g_axis[2];  // < 0: below its seat
-                float t = std::clamp(s, -(depth + g_parts.entry_below), 0.0f), d2 = 0;
-                for (int i = 0; i < 3; i++) d2 += (v[i] - g_axis[i] * t) * (v[i] - g_axis[i] * t);
+                // (user 2026-12-23: a bigger way in, along the gun's length above all: kWellAlong before and behind the
+                // well's line for nothing, kWellReach round that, from kWellBelow under it to kWellOver past the seat)
+                float t = std::clamp(s, -(depth + g_parts.entry_below + kWellBelow), kWellOver), d2 = 0, e[3], f[3] = {}, fa = 0, along_gun = 0;
+                for (int i = 0; i < 3; i++) e[i] = v[i] - g_axis[i] * t;
+                if (hand[1].ok && hand[1].aim_ok && !g_parts.shells && !g_parts.launcher && !g_parts.revolver) {
+                    const float* q = hand[1].aim;
+                    const float w[3] = {-2 * (q[0] * q[2] + q[3] * q[1]), -2 * (q[1] * q[2] - q[3] * q[0]), -(1 - 2 * (q[0] * q[0] + q[1] * q[1]))};
+                    for (int i = 0; i < 3; i++) f[i] = U[i] * w[0] + U[3 + i] * w[1] + U[6 + i] * w[2], fa += f[i] * g_axis[i];
+                    float n = 0;
+                    for (int i = 0; i < 3; i++) f[i] -= g_axis[i] * fa, n += f[i] * f[i];
+                    n = std::sqrt(n);
+                    for (int i = 0; i < 3 && n > 0.1f; i++) along_gun += e[i] * f[i] / n;
+                    const float k = std::clamp(along_gun, -room, room);
+                    for (int i = 0; i < 3 && n > 0.1f; i++) e[i] -= f[i] / n * k;
+                }
+                for (int i = 0; i < 3; i++) d2 += e[i] * e[i];
                 dist = std::sqrt(d2);
                 below = std::max(-s, 0.0f);
                 if (g_parts.shells && !g_parts.launcher) {
@@ -2109,11 +2181,18 @@ void VrReloadTick() {
             told = now;
             LOGR("vr reload: %s held top %.3f from the well, %.3f below its seat", code.c_str(), dist, below);
         }
+        // one just pulled out has to come clear of the way in before it goes back (the way in's big: it'd snap home)
+        // clear of it, or 5 cm out and on its way back in (drawn half out for a look at its rounds)
+        if (!g_well_left && known) {
+            g_well_low = std::max(g_well_low, below);
+            if (dist > kWellReach + 0.015f || (g_well_low > 0.05f && below < g_well_low - 0.02f)) g_well_left = true;
+        }
+        if (!g_well_left) dist = 1;
         if (dev_phase >= (tube ? 4 : 2) && dev_phase < (tube ? 6 : 4)) dist = 0;  // dev_shells: at the port
         if (std::filesystem::exists(app::ExeDir() / "dev_maghand")) dist = 1;  // dev_maghand: held, never put in
         if (rev_dev_seat) dist = 0;  // dev_revolver: at the cylinder
         if (!g_seating && known &&
-            dist < (g_parts.shells ? kShellReach : g_parts.seat_reach > 0 ? g_parts.seat_reach : kSeatReach)) {
+            dist < (g_parts.shells ? kShellReach : g_parts.launcher || g_parts.revolver ? (g_parts.seat_reach > 0 ? g_parts.seat_reach : kSeatReach) : kWellReach)) {
             g_seating = true;
             g_seat_from = std::min(below, 0.1f);
             g_seat_at = now;

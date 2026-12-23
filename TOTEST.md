@@ -12,6 +12,14 @@ fixed, its line here gets `retest N` in its parenthesis (e.g. `(confirm; retest 
 Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay one item each.
 
 ## Newest first (user 2026-12-01: reordered, most recent to oldest)
+- [ ] VR SETTINGS > HEALTH AND AMMO: ON YOUR WRIST; turn the inside of your left wrist to your eyes: the health bar round it, the health packs under it (auto: wrist_health) (confirm)
+- [ ] Wrist hud: pull a magazine out, or take one from your chest: its rounds and the rest over it (auto: mag_checked) (confirm)
+- [ ] Wrist hud: a shotgun, launcher or the magnum turned side on to your eyes: its rounds on its side (auto: side_ammo) (confirm)
+- [ ] The reticle: a small dot, red on an enemy, green on a friend, black on what burns or breaks, grey on the rest; RETICLE has three sizes (confirm)
+- [ ] Objectives and hints: smaller and lower, still easy to read (confirm)
+- [ ] Mission 0 or 1 from the start: the game never stops to show a text (health pack, hit ring, heartbeat) (confirm)
+- [ ] Put a magazine in up to 4 in ahead of or behind the well: it snaps in, and the hand doesn't grab the gun (confirm)
+- [ ] The launcher's Choose the HD pack: a folder anywhere, or the .zip; it converts (confirm)
 - [ ] Headset launcher: with no disc in the Black folder it says so and waits; Choose the disc picks Black.iso in another folder, nothing is copied, it builds and plays from there (confirm)
 - [ ] Headset launcher: move the chosen Black.iso away: it says it's gone and doesn't start the game; choose it again and it plays (confirm)
 - [ ] PCVR/Steam Frame: pause by clicking both sticks together, the SteamVR dashboard not opening; CONTROLS shows PAUSE (confirm)

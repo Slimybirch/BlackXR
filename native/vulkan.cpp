@@ -92,6 +92,8 @@ bool VrScopeWanted();                    // vr_gun.cpp: a scoped gun held up nea
 bool VrScopeEye(xr::EyeView& ev);        // vr_gun.cpp: the scope's view (its camera at the eyepiece, down the barrel)
 bool VrScopeLens(int eye, float* lens);  // vr_gun.cpp: where its glass is in an eye's image (the filter's lens, lens2)
 bool VrScopeSkin(std::vector<uint8_t>& bgra, uint32_t& size);  // vr_scope.cpp: the game's sniper skin for the lens
+bool VrHudWorn();                       // hud.cpp: the health on the wrist, the rounds by the magazine or gun
+bool VrHudPlane(int place, float* at, float* axes, float& per, float& radius);  // vr_gun.cpp: where they are now
 bool VrReticle(int eye, float* ret);     // vr_gun.cpp: where the barrel points in an eye's image (the filter's ret)
 bool VrDotColour(float* rgb);            // hud.cpp: the game's crosshair colour now (what it's over)
 bool VrSilencerPose(float* rear, float* front, float* radius);  // vr_silencer.cpp: our silencer, local space
@@ -1085,6 +1087,7 @@ void EnsureProgramHash(const State& s) {
 constexpr uint64_t kDeclarationSalt = 0x10000;
 constexpr uint64_t kPretransformedSalt = 0x5A5A;
 constexpr uint64_t kPointsSalt = 0x9017;
+constexpr uint64_t kBentSalt = 0xB3D7;
 constexpr uint64_t kPixelKeySalt = 0x9E3779B97F4A7C15ull;
 
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
@@ -1093,6 +1096,7 @@ uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
     if (!sh.prog && a.pretransformed) vkey ^= kPretransformedSalt;
     if (!sh.prog) vkey = Hash(&sh.fk, sizeof(sh.fk), vkey);
     if (a.topology == Topology::Points) vkey ^= kPointsSalt;
+    if (s.transforms[4][1] == 2.0f) vkey ^= kBentSalt;  // (the wrist's: EyeHlsl bends it)
     return vkey;
 }
 
@@ -1328,9 +1332,39 @@ void QuatMatrix(const float* q, float* R) {
 // the 2d layer (hud, flash over play) on a plane fixed ahead of the head: its clip position, the target's as the
 // game drew it, becomes a point on the plane, seen by the eye from its offset off the head's middle. without it
 // each eye showed the hud at the same spot of its own (asymmetric) frustum, which doesn't fuse
-bool HudMatrix(int eye, float aspect, float* out) {
+// place: 1 bent round the wrist, 2 the ammunition's (hud.cpp SetPlace); clip then gets the bend (EyeHlsl)
+bool HudMatrix(int eye, float aspect, float* out, int place = 0, float* clip = nullptr) {
     xr::EyeView ev, other;
     if (!xr::RenderEye(eye, ev) || !xr::RenderEye(1 - eye, other)) return false;
+    if (place) {
+        float at[3], axes[9], per = 0, radius = 0;
+        const bool shown = ::game::VrHudPlane(place, at, axes, per, radius);
+        if (!shown) {
+            // (not looked at: every point on one)
+            std::memset(out, 0, 64);
+            out[15] = 1;
+            return true;
+        }
+        float Re[9], A[9], b[3], d[3] = {at[0] - ev.pos[0], at[1] - ev.pos[1], at[2] - ev.pos[2]};
+        QuatMatrix(ev.quat, Re);
+        for (int i = 0; i < 3; i++) {
+            b[i] = Re[i] * d[0] + Re[3 + i] * d[1] + Re[6 + i] * d[2];
+            for (int j = 0; j < 3; j++) A[i * 3 + j] = Re[i] * axes[j] + Re[3 + i] * axes[3 + j] + Re[6 + i] * axes[6 + j];
+        }
+        // the screen's half as the game's 640x480 lays it, in metres; bent, the shader gives metres itself
+        const float w = 320 * per, h = 240 * per, sx = radius > 0 ? 1 : w, sy = radius > 0 ? 1 : h, sz = radius > 0 ? 1 : 0;
+        if (radius > 0 && clip) clip[0] = w / radius, clip[1] = h, clip[2] = radius, clip[3] = -7777;
+        const float l = ev.tan[0], r = ev.tan[1], u = ev.tan[2], dn = ev.tan[3];
+        const float X[4] = {A[0] * sx, A[1] * sy, A[2] * sz, b[0]}, Y[4] = {A[3] * sx, A[4] * sy, A[5] * sz, b[1]},
+                    Z[4] = {-A[6] * sx, -A[7] * sy, -A[8] * sz, -b[2]};
+        for (int k = 0; k < 4; k++) {
+            out[k] = (2 * X[k] - (r + l) * Z[k]) / (r - l);
+            out[4 + k] = (2 * Y[k] - (u + dn) * Z[k]) / (u - dn);
+            out[8 + k] = 1e-4f * Z[k];
+            out[12 + k] = Z[k];
+        }
+        return true;
+    }
     // the pause menu (a menu page over play: user, fixed in space): the plane stays in the room where it was ahead
     // of the head as the menu came up, upright, turned with the head's yaw; the eye looks at it from where it is
     {
@@ -1586,7 +1620,7 @@ bool EyeMatrix(const State& s, GuestExtent size, int eye, bool gun, float* out, 
 }
 
 // the shaders' clip position through the matrix pushed with each draw: identity unless a stereo world draw
-std::string EyeHlsl(std::string src) {
+std::string EyeHlsl(std::string src, bool bends = false) {
     bool any = false;
     for (const char* var : {"q", "cp"}) {
         std::string at = std::string("    o.pos = ") + var + ";\n";
@@ -1605,6 +1639,18 @@ std::string EyeHlsl(std::string src) {
             if (size_t a = src.find(at); a != std::string::npos)
                 src.insert(a + at.size(), std::string("    o.eye_cd = dot(eye_clip, ") + var + ");\n");
         }
+    }
+    // the wrist hud's: a plane bent round the wrist (HudMatrix: eye_clip its radians and metres across and up
+    // to the screen's edge, its radius, the mark), the point given in metres from the forearm's middle line
+    if (bends) {
+        for (const char* var : {"q", "cp"}) {
+            const std::string at = std::string("    o.pos = mul(eye_m, ") + var + ");\n", cd = std::string("    o.eye_cd = dot(eye_clip, ") + var + ");\n";
+            if (size_t a = src.find(at); a != std::string::npos) src.replace(a, at.size(), std::string("    o.pos = mul(eye_m, EyeBend(") + var + "));\n");
+            if (size_t a = src.find(cd); a != std::string::npos)
+                src.replace(a, cd.size(), std::string("    o.eye_cd = eye_clip.w == -7777 ? 1 : dot(eye_clip, ") + var + ");\n");
+        }
+        src = "float4 EyeBend(float4 p) {\n    if (eye_clip.w != -7777) return p;\n    float2 v = p.xy / p.w;\n"
+              "    return float4(sin(v.x * eye_clip.x) * eye_clip.z, v.y * eye_clip.y, cos(v.x * eye_clip.x) * eye_clip.z, 1);\n}\n" + src;
     }
     // a cbuffer, not a struct variable: glslang makes the latter a member of $Global, a uniform nothing fills
     return "[[vk::push_constant]] cbuffer EyePc { row_major float4x4 eye_m; float4 eye_clip; };\n" + src;
@@ -3650,7 +3696,7 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
             entry = "main_points";
         }
     }
-    src = EyeHlsl(std::move(src));
+    src = EyeHlsl(std::move(src), s.transforms[4][1] == 2.0f);
     sh.vs = Module(src, entry, vkshader::Stage::Vertex, sh.vh);
     shader_src_[sh.vkey] = sh.vh;
 }
@@ -4408,11 +4454,11 @@ bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) co
 }
 
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
-    if (eye_ == stereo::kScopeEye && (s.transforms[4][0] == 2.0f || s.transforms[4][1] == 1.0f)) return;
+    if (eye_ == stereo::kScopeEye && (s.transforms[4][0] == 2.0f || s.transforms[4][1] >= 1.0f)) return;
     // the lighting before the gun's and the hud's first draw (PCVR)
     // (the hud's, not the gun's: the game draws the gun right after the world's first draw, the pass then lit almost
     // nothing and a later one now and then lit it all: the flicker, user 2026-12-17)
-    if (s.transforms[4][1] == 1.0f) LightPass(eye_ & 1);
+    if (s.transforms[4][1] >= 1.0f) LightPass(eye_ & 1);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
     if (!Assemble(s, prim, start, count, indices, a)) return;
@@ -4871,11 +4917,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
     // which camera a draw is through: the world's and the gun's move to the eye, the 2d layer's goes on the hud
     // plane, the rest (post passes, shadow maps, other targets' 2d) stays where the game put it
-    float eye_m[16];
+    float eye_m[16], bend[4] = {};
     std::memcpy(eye_m, kIdentity, sizeof(eye_m));
     const float* proj = s.transforms[kTsProjection].data();
     int mark = int(s.transforms[4][0]);  // d3d::SceneDraws: 1 the world's draw lists, 2 the gun's
-    bool overlay = s.transforms[4][1] == 1.0f;
+    bool overlay = s.transforms[4][1] >= 1.0f;
     bool depth = s.rs[kRsZEnable] && CmpIndex(SimpleState(s, kMZFunc)) != 7;
     bool persp = proj[11] != 0 && proj[15] == 0;
     int pe = eye_ & 1;
@@ -4912,7 +4958,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     static const bool noeye = std::filesystem::exists(app::ExeDir() / "stereo_noeye");
     if (stereo_ && !noeye && (world || gun || hud)) {
         VkExtent2D se = xr::ScreenExtent();
-        bool ok = hud ? HudMatrix(eye_, float(se.width) / float(se.height), eye_m)
+        bool ok = hud ? HudMatrix(eye_, float(se.width) / float(se.height), eye_m, int(s.transforms[4][1]) - 1, bend)
                       : EyeMatrix(s, size, eye_, gun, eye_m);
         if (!ok) {
             std::memcpy(eye_m, kIdentity, sizeof(eye_m));
@@ -5051,7 +5097,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             std::fflush(rec);
         }
     }
-    if (!gun_away || m67_draw) emit(eye_m, nullptr);
+    if (!gun_away || m67_draw) emit(eye_m, bend[3] != 0 ? bend : nullptr);
     // the extra mesh's buffers, kept for the hand pass (a shotgun's shell is drawn in the hand too)
     Alloc stock_vb{}, stock_ib{};
     uint32_t stock_draw_count = 0;
@@ -5545,7 +5591,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         }
         int icon_state = ::game::VrSilencerIcon();
         icon[0] = 0;
-        if (icon_state >= 0 && !::game::VrMenuOverPlay()) {
+        if (icon_state >= 0 && !::game::VrMenuOverPlay() && !::game::VrHudWorn()) {
             // under the ammunition and grenades (the hud's 640x480: about x 588, y 94), through the hud's own plane
             VkExtent2D se = xr::ScreenExtent();
             float m[16];

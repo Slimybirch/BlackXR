@@ -46,7 +46,8 @@ public class BuildActivity extends Activity {
     private ProgressBar progress;
     private ScrollView scroll;
     private CheckBox withHd;
-    private Button play, update, choose;
+    private Button play, update, choose, chooseHd;
+    private static final int REQUEST_HD_FOLDER = 7101, REQUEST_HD_ZIP = 7102;
     private final GameImporter importer = new GameImporter(this);
     private boolean choosing;      // the file picker is up, or its file being copied
     private File found;            // the disc (or default.xbe) the game would be read from
@@ -144,6 +145,8 @@ public class BuildActivity extends Activity {
         row2.addView(button("File access", v -> openAccessSettings()));
         choose = button("Choose the disc", v -> chooseDisc());
         row2.addView(choose);
+        chooseHd = button("Choose the HD pack", v -> chooseHdPack());
+        row2.addView(chooseHd);
         row2.addView(button("Licenses", v -> showLicenses()));
         withHd = new CheckBox(this);
         withHd.setText("Also convert the HD textures (when the pack is there)");
@@ -291,8 +294,59 @@ public class BuildActivity extends Activity {
         choosing = importer.pick();
     }
 
+    // the HD texture pack wherever it is, unpacked or the .zip as downloaded (HdChoice)
+    private void chooseHdPack() {
+        if (BuildService.running || Updater.busy || choosing) return;
+        if (!Places.hasAccess()) {
+            askAccess();
+            return;
+        }
+        countdown = -1;  // (the game doesn't start under the question)
+        new AlertDialog.Builder(this).setTitle("Where is the HD texture pack?")
+                .setMessage("A folder: the unpacked pack, with SLUS-21376 in it. A .zip: the pack as one file.")
+                .setPositiveButton("A folder", (d, w) -> pickHd(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_HD_FOLDER))
+                .setNeutralButton("A .zip file", (d, w) -> pickHd(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), REQUEST_HD_ZIP))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void pickHd(Intent i, int request) {
+        try {
+            startActivityForResult(i, request);
+            choosing = true;
+        } catch (android.content.ActivityNotFoundException e) {
+            new AlertDialog.Builder(this).setMessage("This headset has no file picker. Copy the pack's folder into "
+                    + "/storage/emulated/0/Black instead.").setPositiveButton("OK", null).show();
+        }
+    }
+
+    private void hdPicked(Uri uri, boolean folder) {
+        // (off the screen's thread: a big zip's list, a card's folders)
+        new Thread(() -> {
+            String wrong = HdChoice.choose(this, uri, folder);
+            handler.post(() -> {
+                choosing = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (wrong != null) {
+                    new AlertDialog.Builder(this).setMessage(wrong).setPositiveButton("OK", null).show();
+                    return;
+                }
+                withHd.setChecked(true);
+                hd.setText(hdText());
+                if (GameBuilder.ready(this)) startHd();  // (else the build converts them after itself)
+            });
+        }).start();
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == REQUEST_HD_FOLDER || request == REQUEST_HD_ZIP) {
+            Uri at = result == RESULT_OK && data != null ? data.getData() : null;
+            if (at == null) choosing = false;
+            else hdPicked(at, request == REQUEST_HD_FOLDER);
+            return;
+        }
         if (request != GameImporter.REQUEST) {
             super.onActivityResult(request, result, data);
             return;
@@ -345,6 +399,7 @@ public class BuildActivity extends Activity {
             if (found == null || choosing) countdown = -1;
             play.setEnabled(ready && !running && !updating && !choosing && found != null);
             choose.setEnabled(!running && !updating && !choosing);
+            chooseHd.setEnabled(!running && !updating && !choosing);
             update.setEnabled(!running && !updating);
             // first launch (or after an update): the build starts by itself once the files can be read
             if (!ready && !running && !autoStarted && !choosing && found != null && Places.hasAccess()) {
@@ -425,7 +480,7 @@ public class BuildActivity extends Activity {
         File pack = Places.hasAccess() ? HdJob.findPack(this) : null;
         String[] done = HdJob.outDir(this).list((d, n) -> n.endsWith(".ktx2"));
         int n = done == null ? 0 : done.length;
-        return "HD textures: " + (pack == null ? "no pack found in /storage/emulated/0/Black" : "pack found (" + pack + ")")
+        return "HD textures: " + (pack == null ? "no pack found (press Choose the HD pack)" : "pack found (" + pack + ")")
                 + ", " + n + " converted";
     }
 

@@ -130,6 +130,8 @@ const app::GameInfo app::kGame = {
                 {"vr_hd_textures", &game::Opt().vr_hd_textures, nullptr},
                 {"vr_dump_textures", &game::Opt().vr_dump_textures, nullptr},
                 {"vr_reticle", &game::Opt().vr_reticle, nullptr},
+                {"vr_reticle_size", nullptr, &game::Opt().vr_reticle_size},
+                {"vr_wrist_hud", &game::Opt().vr_wrist_hud, nullptr},
                 {"ragdoll_deaths", &game::Opt().ragdoll, nullptr},  // (was "ragdoll", saved on when it defaulted on)
                 {"vr_arms", nullptr, &game::Opt().vr_arms},
                 {"vr_wall_pull", &game::Opt().vr_wall_pull, nullptr},

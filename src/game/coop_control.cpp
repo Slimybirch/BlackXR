@@ -673,6 +673,15 @@ std::string Run(const std::string& line) {
         LOGR("ctl: %s", line.c_str());
         return "ok";
     }
+    if (c == "hint" && a.size() > 1) {  // hint <n>: the game's own hint n, as it sets one (0x12C110)
+        X86Context was = *g_ctx;  // (the game goes on with its own registers)
+        static const uint32_t colour = mem::AllocSystem(16, 16);
+        for (int i = 0; i < 4; i++) G<float>(colour + uint32_t(i) * 4) = 1;
+        g_ctx->eax = colour;
+        kernel::CallGuest(*g_ctx, 0x12C110, {uint32_t(std::atoi(a[1].c_str()))});
+        *g_ctx = was;
+        return "ok";
+    }
     if (c == "peek" || c == "peekf") {
         // peek <address> [dwords]: hex, a guest address; @player and @world stand for those objects
         if (a.size() < 2) return "error " + c + " <address|@player+off|@world+off> [count]";

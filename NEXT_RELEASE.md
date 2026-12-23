@@ -1,1 +1,6 @@
-- Quest: **Black.iso can stay in any folder**: press Choose the disc on the launcher and pick it. Nothing is copied, and the choice is remembered. The Black folder still works as before
+- All: **health and ammo off the screen and onto you** (VR SETTINGS > HEALTH AND AMMO): health is a bracelet inside your left wrist, a magazine in your hand shows its rounds and what's left, and shotguns, launchers and the magnum show theirs on their side
+- All: a much smaller reticle in three sizes, its colour now from what your gun points at: red on enemies, green on friends, as in the original
+- All: the game no longer stops to show a tip
+- All: objectives and tips are smaller and lower, out of your way
+- All: magazines go in from further ahead of and behind the well and snap into place, and the hand no longer grabs the gun while loading
+- Quest: **Choose the HD pack** in the launcher: any folder, or the pack's .zip as it is

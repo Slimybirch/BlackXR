@@ -283,7 +283,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold, kAutoUpdate, kVrTurn, kVrGrip, kVrReload, kVrTotest, kVrGunstock, kVrGunAngle,
              kVrStockHeight, kVrTurnSpeed, kVrViewHeight, kVrHdTextures, kVrVignette, kVrSeated,
-             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause,
+             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause,
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
@@ -381,6 +381,7 @@ constexpr Row kControlsRows[] = {
     {Kind::Value, kVrGrip, "OFF-HAND GRIP"},
     {Kind::Value, kVrReload, "RELOAD"},
     {Kind::Value, kVrReticle, "RETICLE"},
+    {Kind::Value, kVrWristHud, "HEALTH AND AMMO"},
     {Kind::Value, kVrArms, "ARMS"},
     {Kind::Value, kVrWallPull, "GUN AT WALLS"},
     {Kind::Heading, -1, "GUNSTOCK"},
@@ -751,10 +752,24 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
                 std::snprintf(text, sizeof(text), where == 2 ? "IN THE INVENTORY" : where == 1 ? "ON THE GROUND" : "PRESS");
             }
             return true;
+        case kVrWristHud:
+            // blackquest (user 2026-12-23): the health and rounds before the eyes, or worn: the health inside the left
+            // wrist, the rounds on a magazine in the hand or the side of a shotgun, launcher or the magnum
+            if (step) o.vr_wrist_hud = !o.vr_wrist_hud;
+            std::snprintf(text, sizeof(text), o.vr_wrist_hud ? "ON YOUR WRIST" : "ON SCREEN");
+            return true;
         case kVrReticle:
             // blackquest: a reticle where the barrel points (the game's head-fixed crosshair hidden), or none
-            if (step) o.vr_reticle = !o.vr_reticle;
-            std::snprintf(text, sizeof(text), o.vr_reticle ? "ON THE BARREL" : "OFF");
+            // (user 2026-12-23: its size too: off, small, medium, large)
+            if (step) {
+                const int at = ((o.vr_reticle ? int(std::min(o.vr_reticle_size, 2u)) + 1 : 0) + (step > 0 ? 1 : 3)) % 4;
+                o.vr_reticle = at > 0;
+                if (at) o.vr_reticle_size = uint32_t(at - 1);
+            }
+            {
+                constexpr const char* kSize[] = {"SMALL", "MEDIUM", "LARGE"};
+                std::snprintf(text, sizeof(text), "%s", o.vr_reticle ? kSize[std::min(o.vr_reticle_size, 2u)] : "OFF");
+            }
             return true;
         case kVrShake:
             // blackquest (user 2026-12-08): the game's shake of its camera (explosions) a little less, or none

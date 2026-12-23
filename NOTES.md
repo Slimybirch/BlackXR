@@ -4818,3 +4818,29 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
 - The chosen image comes before the Black folders everywhere (Places.gameFolders, native ChosenDisc); gone, those are looked in again.
 - The launcher shows the disc it found, and neither builds, counts down nor plays without one. The HD pack is still looked for in Black.
 - disc_path.txt beside the desktop build's settings works too (BLACK_ISO first).
+
+## 2026-12-23: the wrist hud, the reticle's colour, no stopping hints, the well, the HD pack's picker (PC simulator only, no headset)
+- **Wrist hud** (vr_wrist_hud, off by default; the way from blackVR, MIT, Daniele Pusceddu). The hud's components by vtable (list hud +0xA0): health
+  0x290F90, its frame 0x290FC4, packs 0x290FB8; rounds, reserve, grenades 0x290F28 (blackVR's; seen in ours with dev_huditems). hud.cpp SetPlace draws the
+  game's waiting quads (count 0x2F3710, flush 0xD4C50) when the place changes and marks the draws: transforms[4][1] 1 the head's plane, 2 the
+  wrist, 3 the ammunition. Each group's points are centred by its box of the frame before. vulkan.cpp HudMatrix asks vr_gun.cpp VrHudPlane where; not
+  looked at: every point on one. The bend: EyeHlsl's EyeBend, only in shaders of the wrist's draws (kBentSalt), the push constant eye_clip its
+  radians, metres, radius and the mark -7777; EmitBent cuts the quads in 7 pixel strips.
+- Shown when turned to the eyes within 40 degrees and within 30 of the look, kept to 55 and 40. Wrist: VrPoseArms' drawn wrist, 3.5 cm up the forearm, radius 3.8 cm.
+- The clip's row: 15 items at 0x2E2548, 0x50 apart, colour alpha +0x24 (1 lit, 0.2 not): the magazine's while one's in the hand. Counts: 0xD84B0 at
+  557,39 (clip), 557,62 (reserve), 531,62 (grenades). A magazine in the hand: its rounds, the reserve less them.
+- **Reticle**: the barrel's ray (0x1DAFF0) had mask 1, walls alone, and the points' fourth part 0: now 0x47, the player skipped, 1. Colour from the
+  hit's entity (result +0x24): type +0xC4 1 a person (+0x39C an enemy), 3 and 4 props (+0xD0 flags 0x42 black, 4 blue, while 0x1BB670 / 0x1BC440 say they
+  can break). Red seen on enemies in the simulator; green, black and blue not seen. Dot: tan 0.0012 / 0.0018 / 0.0028 (was 0.0041).
+- **Hints**: 0x12B3C0 overridden: the five at 0x28AA80 are never set in vr. 0x12C110 (eax the colour's address, N pushed) raises one: ctl "hint N".
+- **Lines** under the 0.5 anchor, callbacks 0x1355B0 / 0x135370: objectives at y 82, 107, 132 of 480, hints 402: now 0.74 to 0.81 and 0.86 of the height, grown 0.7
+  (was 1.25). Above 70 (Onslaught's score): as before.
+- **The well**: free along the gun by 9 cm either way (pistols 4), 4.5 cm round that, 4 cm further under, 5 past the seat. Scripted (dev_reload with
+  dev_reload_at "along side"): in at +8, -8 and +12 cm, not at +15 or 9 to the side. A magazine just pulled out has to come clear, or 5 cm out and turn back, first (dev_reload_pull)
+  (g_well_left). The fore-grip isn't taken by a grip still held till 0.4 s after the hand's off the magazine.
+- **HD pack** (HdChoice.java): files/hd_path.txt, a folder or a .zip. On the PC: the real pack by its top, SLUS-21376 or replacements; 4 images out of
+  a zip the same bytes as unpacked. The picker itself isn't tried on a headset.
+- **Quest speed, blackVR's ways** (read, nothing taken yet): a full clear waits and becomes the next pass's LOAD_OP_CLEAR, and DONT_CARE where the old picture
+  isn't needed (ours loads and stores every time, clears as draws); its glow and blur targets (160x120, 80x60) stay the game's size on the Quest (ours grow
+  with the render scale); multiview, both eyes in one pass (ours draws all twice). Both ask for performance levels. It has no foveation or space warp.
+- dev markers: dev_wristhud (both always shown), dev_reticlelog, dev_reload_look (the magazine before the eyes first).

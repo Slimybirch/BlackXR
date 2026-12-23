@@ -60,7 +60,7 @@ public final class DiscChoice {
     }
 
     // the picked file's own path, or null where it has none this app can read (a cloud drive, no all files access)
-    static File resolve(Context ctx, Uri uri) {
+    public static File resolve(Context ctx, Uri uri) {
         List<String> tries = new ArrayList<>();
         long size = -1;
         try (ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(uri, "r")) {
@@ -88,7 +88,7 @@ public final class DiscChoice {
 
     // a path or a storage document's id as a path under /storage: "primary:Download/a.iso", "1A2B-3C4D:a.iso",
     // "raw:/storage/...", "/mnt/user/0/emulated/0/..."; null for any other
-    static String pathOf(String s) {
+    public static String pathOf(String s) {
         if (s == null) return null;
         if (s.startsWith("raw:")) s = s.substring(4);
         if (s.startsWith("/storage/")) return s;

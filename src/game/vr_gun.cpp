@@ -95,6 +95,7 @@ bool VrPartsOf(const std::string& code, int& mag, float* mid, int& rack_bone, fl
 void VrRackAt(const float* c, const float* to, const float* up, const float* fwd);
 float VrMagInsert();
 void VrMagThrow(float* v);
+bool VrMenuOverPlay(bool hints = false);  // vr_body.cpp
 bool VrMagInHand();
 bool VrShellGun();
 int VrLauncherRoot();      // vr_reload.cpp: the held launcher's root bone (-1 none)
@@ -287,6 +288,11 @@ int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
+std::atomic<bool> g_seat_pinned{false};  // the off hand still on the magazine it seated
+std::mutex g_wrist_lock;
+float g_wrist_at[3], g_wrist_way[3], g_wrist_palm[3];  // local space (VrPoseArms)
+int64_t g_wrist_ms = 0;
 
 // a hand's aim orientation (3x3, columns its axes in local space) and grip position. dev_fakehands in the app's
 // folder holds both hands still ahead of the head, to look at the gun without wearing the controllers
@@ -1660,6 +1666,7 @@ bool VrGunPose(float yaw, float pitch, const float* frame, int hand, float* rot,
                 if (l.grip < 0.4f || d2 > 0.12f * 0.12f) pinned = false;
                 else std::memcpy(rot, pr, sizeof pr), std::memcpy(pos, pp, sizeof pp);
             }
+            g_seat_pinned.store(pinned, std::memory_order_relaxed);
         }
     }
     return true;
@@ -2401,6 +2408,21 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
                 next = SteadyMs() + 250;
                 LOGR("dev_elbowlog: elbow way %.2f %.2f %.2f, wrist from the shoulder %.2f %.2f %.2f", pole[0], pole[1],
                      pole[2], w1[0] - s1[0], w1[1] - s1[1], w1[2] - s1[2]);
+            }
+        }
+        if (h == 0) {
+            // the wrist hud's place (VrHudPlane): the drawn wrist, the forearm's way to the hand, the palm's side
+            float AC[9], hc[3];
+            if (HandInCamera(yaw, pitch, 0, AC, hc, false)) {
+                float way[3] = {w1[0] - e1[0], w1[1] - e1[1], w1[2] - e1[2]};
+                Normalize(way);
+                std::lock_guard lock(g_wrist_lock);
+                for (int i = 0; i < 3; i++) {
+                    g_wrist_at[i] = U[i * 3] * w1[0] + U[i * 3 + 1] * w1[1] + U[i * 3 + 2] * w1[2] - (i == 1 ? xr::kEyeRaise + VrViewLift() : 0);
+                    g_wrist_way[i] = U[i * 3] * way[0] + U[i * 3 + 1] * way[1] + U[i * 3 + 2] * way[2];
+                    g_wrist_palm[i] = U[i * 3] * AC[0] + U[i * 3 + 1] * AC[3] + U[i * 3 + 2] * AC[6];
+                }
+                g_wrist_ms = NowMs();
             }
         }
         // upper arm: turned from its drawn line onto shoulder → elbow, moved to the shoulder
@@ -4991,8 +5013,12 @@ void LeftHold(const Frame& f) {
         static bool carry = false;
         if (g < 0.4f) carry = false;
         else if (VrMagInHand() || VrSlideHeld()) carry = true;
+        // (user 2026-12-23: a magazine going in never turns into a grip on the gun: not till the hand's off it, 0.4 s)
+        static int64_t mag_until = 0;
+        if (VrMagInHand() || g_seat_pinned.load(std::memory_order_relaxed)) mag_until = NowMs() + 400;
+        const bool on_mag = NowMs() < mag_until;
         static const bool no_carry = std::filesystem::exists(app::ExeDir() / "dev_nocarry");  // (the fix's test)
-        const bool take = press || (carry && !no_carry && !VrMagInHand() && !VrSlideHeld());
+        const bool take = press || (carry && !no_carry && !on_mag && !VrMagInHand() && !VrSlideHeld());
         // hold (the default): held while the grip is; toggle (VR settings): the next press lets go
         // (a grip held all along let go of the walther after 1-2 s, user 2026-12-01: let go only once the grip's been
         // under 0.4 for 0.15 s, and say why)
@@ -5698,7 +5724,29 @@ bool VrShellPort(float* pos, float* axes, float* out) {
 }
 
 // the reticle's distance down the barrel: what the game's own ray hits there (VrReticleTick), kReticleFar if nothing
-constexpr float kReticleFar = 60.0f, kReticleUp = 0.06f;
+// the wrist hud: how far up the forearm from the wrist, the radius it's bent to, metres a pixel; the rounds' metres a pixel
+constexpr float kWristBack = 0.035f, kWristRadius = 0.038f, kWristPixel = 0.00055f, kAmmoPixel = 0.0007f;
+bool VrHudMagHeld(float& top);  // vr_reload.cpp: a magazine in the hand to read, how far its top's over its middle
+bool VrHudSideGun();            // vr_reload.cpp: a gun whose rounds are read off its side
+constexpr float kReticleFar = 100.0f, kReticleUp = 0.06f;
+void VrBarrelColour(uint32_t rgb);  // hud.cpp
+// the reticle's colour by what the barrel's on, as the game's crosshair takes it (0x1DCCFB, 0x139E14; blackVR's reading
+// of them, MIT, Daniele Pusceddu): red an enemy, green a friend, black what burns or breaks, blue an objective, else
+// the hud's grey. (user 2026-12-23: ours took the crosshair's, what the head looks at)
+uint32_t ReticleColour(X86Context ctx, uint32_t target) {
+    constexpr uint32_t kGrey = 0xC6C6C6;
+    if (!target) return kGrey;
+    const uint32_t type = R32(target + 0xC4);
+    if (type == 1) return R32(target + 0x39C) ? 0xE01010 : 0x10C010;
+    if (type != 3 && type != 4) return kGrey;
+    const uint8_t flags = G<uint8_t>(target + 0xD0);
+    if (!(flags & 0x46)) return kGrey;
+    // (whether it can still be broken, the game's own checks)
+    if (type == 3) ctx.ecx = target;
+    else ctx.esi = target;
+    if (!(CallGuest(ctx, type == 3 ? 0x1BB670 : 0x1BC440, {}) & 0xFF)) return kGrey;
+    return (flags & 0x42) ? 0x000000 : 0x2050E0;
+}
 std::atomic<float> g_ret_range{20.0f};
 // the muzzle as drawn, in the gun hand's axes from its grip (VrReticleTick): the reticle's line starts there, the
 // shots' own (user 2026-12-04: the reticle off the shots; it ran from 6 cm over the grip, a few cm off the barrel
@@ -5803,10 +5851,22 @@ void VrReticleTick(X86Context& ctx) {
     std::memset(h, 0, 256);
     std::memcpy(h, wa, 12);
     std::memcpy(h + 4, wb, 12);
+    h[3] = h[7] = 1;
     uint32_t eax = ctx.eax, ecx = ctx.ecx;
     ctx.eax = buf, ctx.ecx = buf + 16;
-    uint32_t hit = CallGuest(ctx, 0x1DAFF0, {world, 1, 0, 0, buf + 32}) & 0xFF;
+    // (people and props too, not the player: 0x47, blackVR's mask, the game's own shots' less the bit that marks)
+    uint32_t hit = CallGuest(ctx, 0x1DAFF0, {world, 0x47, Player(), 1, buf + 32}) & 0xFF;
     ctx.eax = eax, ctx.ecx = ecx;
+    const uint32_t colour = ReticleColour(ctx, hit ? R32(buf + 32 + 0x24) : 0);
+    VrBarrelColour(colour);
+    static const bool told_all = std::filesystem::exists(app::ExeDir() / "dev_reticlelog");  // each colour change
+    static int64_t told_at = 0;
+    if (static uint32_t was = 1; told_all && (colour != was || NowMs() - told_at > 1000)) {
+        was = colour, told_at = NowMs();
+        const uint32_t e = hit ? R32(buf + 32 + 0x24) : 0;
+        LOGR("vr reticle: from %.1f %.1f %.1f to %.1f %.1f %.1f: %06X, on %08X type %u flags %02X at %.1f m", wa[0], wa[1], wa[2], wb[0], wb[1], wb[2], colour, e, e ? R32(e + 0xC4) : 0, e ? G<uint8_t>(e + 0xD0) : 0,
+             hit ? double(G<float>(buf + 32 + 0x20) * kReticleFar) : -1.0);
+    }
     float range = kReticleFar;
     if (hit) {
         float lp[3];
@@ -5898,6 +5958,91 @@ void VrWallTick(X86Context& ctx) {
     }
 }
 
+// render thread: the wrist hud's planes (hud.cpp SetPlace), local space: at, its axes (columns: right, up, out to the
+// reader), metres a pixel of the game's 640x480, and for the wrist the radius it's bent to about `at` (0 flat). False:
+// not looked at now. 1: the health, on the inside of the left wrist. 2: the rounds, over a magazine in the hand; on the
+// side of a gun turned to be looked at for those with no magazine to pull (and any gun with RELOAD by the button)
+bool VrHudPlane(int place, float* at, float* axes, float& per, float& radius) {
+    xr::EyeView e0, e1;
+    if (VrMenuOverPlay() || !xr::RenderEye(0, e0) || !xr::RenderEye(1, e1)) return false;
+    float head[3], look[3];
+    for (int i = 0; i < 3; i++) head[i] = (e0.pos[i] + e1.pos[i]) * 0.5f;
+    {
+        const float* q = e0.quat;
+        look[0] = -2 * (q[0] * q[2] + q[3] * q[1]), look[1] = -2 * (q[1] * q[2] - q[3] * q[0]), look[2] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+    }
+    auto frame = [&](const float* up, const float* out) {  // up x out: the reader's right
+        float x[3];
+        Cross(up, out, x);
+        Normalize(x);
+        for (int i = 0; i < 3; i++) axes[i * 3] = x[i], axes[i * 3 + 1] = up[i], axes[i * 3 + 2] = out[i];
+    };
+    // turned to the eyes and near the middle of the view (blackVR's angles: 40 and 30 degrees to show, 55 and 40 to stay)
+    auto glanced = [&](const float* p, const float* out, bool was) {
+        float to[3] = {head[0] - p[0], head[1] - p[1], head[2] - p[2]};
+        Normalize(to);
+        const float facing = to[0] * out[0] + to[1] * out[1] + to[2] * out[2], centred = -(to[0] * look[0] + to[1] * look[1] + to[2] * look[2]);
+        return facing > (was ? 0.574f : 0.766f) && centred > (was ? 0.766f : 0.866f);
+    };
+    static const bool always = std::filesystem::exists(app::ExeDir() / "dev_wristhud");  // (test hands can't turn)
+    static bool shown[2] = {};
+    if (place == 1) {
+        float w[3], way[3], out[3];
+        {
+            std::lock_guard lock(g_wrist_lock);
+            if (NowMs() - g_wrist_ms > 250) return false;
+            std::memcpy(w, g_wrist_at, 12), std::memcpy(way, g_wrist_way, 12), std::memcpy(out, g_wrist_palm, 12);
+        }
+        const float d = out[0] * way[0] + out[1] * way[1] + out[2] * way[2];
+        for (int i = 0; i < 3; i++) out[i] -= way[i] * d;
+        Normalize(out);
+        radius = kWristRadius, per = kWristPixel;
+        float face[3];
+        for (int i = 0; i < 3; i++) at[i] = w[i] - way[i] * kWristBack, face[i] = at[i] + out[i] * radius;
+        shown[0] = glanced(face, out, shown[0]);
+        frame(way, out);
+        if (shown[0]) TestEvent("wrist_health");
+        return shown[0] || always;
+    }
+    radius = 0, per = kAmmoPixel;
+    const float eye_up[3] = {2 * (e0.quat[0] * e0.quat[1] - e0.quat[3] * e0.quat[2]), 1 - 2 * (e0.quat[0] * e0.quat[0] + e0.quat[2] * e0.quat[2]),
+                             2 * (e0.quat[1] * e0.quat[2] + e0.quat[3] * e0.quat[0])};
+    float yaw, pitch, mid[3], up[3], front[3], top = 0;
+    if (VrHudMagHeld(top) && VrLookAngles(yaw, pitch) && VrHeldMag(yaw, pitch, mid, up, front)) {
+        const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+        const float U[9] = {cy, sy * sp, sy * cp, 0, cp, -sp, -sy, cy * sp, cy * cp};
+        for (int i = 0; i < 3; i++) mid[i] += up[i] * (top + 0.03f);
+        for (int i = 0; i < 3; i++) at[i] = U[i * 3] * mid[0] + U[i * 3 + 1] * mid[1] + U[i * 3 + 2] * mid[2] - (i == 1 ? xr::kEyeRaise + VrViewLift() : 0);
+        // facing the eyes, upright to them
+        float out[3] = {head[0] - at[0], head[1] - at[1], head[2] - at[2]}, u[3];
+        Normalize(out);
+        const float d = out[0] * eye_up[0] + out[1] * eye_up[1] + out[2] * eye_up[2];
+        for (int i = 0; i < 3; i++) u[i] = eye_up[i] - out[i] * d;
+        Normalize(u);
+        frame(u, out);
+        TestEvent("mag_checked");
+        return true;
+    }
+    if (!VrHudSideGun() || VrGunAway()) return shown[1] = false;
+    float A[9], p[3];
+    {
+        std::lock_guard lock(g_scope_lock);
+        if (NowMs() - g_scope_ms > 250) return shown[1] = false;
+        std::memcpy(A, g_scope_a, sizeof(A)), std::memcpy(p, g_scope_p, sizeof(p));
+    }
+    float to = 0, out[3], u[3];
+    for (int i = 0; i < 3; i++) to += (head[i] - p[i]) * A[i * 3];
+    const float side = to < 0 ? -1.0f : 1.0f;
+    for (int i = 0; i < 3; i++) {
+        out[i] = A[i * 3] * side, u[i] = A[i * 3 + 1];
+        at[i] = p[i] + A[i * 3 + 1] * 0.055f - A[i * 3 + 2] * 0.09f + out[i] * 0.045f;
+    }
+    shown[1] = glanced(at, out, shown[1]);
+    frame(u, out);
+    if (shown[1]) TestEvent("side_ammo");
+    return shown[1] || always;
+}
+
 // the barrel's reticle (user): where the barrel's line meets the world (VrReticleTick), in each eye; off with no gun
 // in the hand, a melee swing on, or RETICLE off
 bool VrReticle(int eye, float* ret) {
@@ -5917,7 +6062,9 @@ bool VrReticle(int eye, float* ret) {
     xr::EyeView ev;
     if (!xr::RenderEye(eye, ev)) return false;
     const float kRange = g_ret_range.load(std::memory_order_relaxed);
-    constexpr float kRadius = 0.0095f;  // tan of its radius (about half a degree)
+    // tan of the dot's radius by its size (user 2026-12-23: too big, it was 0.0041), the glow's edge past it
+    constexpr float kDot[] = {0.0012f, 0.0018f, 0.0028f};
+    const float kRadius = kDot[std::min(Opt().vr_reticle_size, 2u)] / 0.43f;
     float off[3] = {0, kReticleUp, 0}, way[3] = {0, 0, -1};
     {
         std::lock_guard lock(g_ret_lock);

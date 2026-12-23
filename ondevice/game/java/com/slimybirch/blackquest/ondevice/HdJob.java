@@ -12,10 +12,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipFile;
 
 // the HD Reimagined pack, found in a Black folder, converted into textures_hd beside the game's settings (the
 // loader's folder, native/vulkan.cpp). Done files are skipped, so a stopped run goes on where it was
@@ -29,7 +31,10 @@ final class HdJob extends Job {
     }
 
     // a folder of the pack's images under a Black folder, up to 3 folders down (the pack's own folder, renamed or not)
+    // (the one the player chose first, HdChoice: that may be a .zip)
     static File findPack(Context ctx) {
+        File chosen = HdChoice.get(ctx);
+        if (chosen != null) return chosen;
         for (File black : Places.blackFolders(ctx)) {
             File hit = search(black, 3);
             if (hit != null) return hit;
@@ -37,7 +42,7 @@ final class HdJob extends Job {
         return null;
     }
 
-    private static File search(File dir, int depth) {
+    static File search(File dir, int depth) {
         File[] kids = dir.listFiles(File::isDirectory);
         if (kids == null) return null;
         for (File k : kids) {
@@ -60,7 +65,7 @@ final class HdJob extends Job {
         File dir = findPack(ctx);
         if (dir == null) {
             say("FAILED: no HD Reimagined pack (a folder with SLUS-21376/replacements and its .dds files) under "
-                    + Places.blackFolders(ctx) + ". Copy the pack's folder into /storage/emulated/0/Black");
+                    + Places.blackFolders(ctx) + ": press Choose the HD pack in the launcher");
             return false;
         }
         say("pack images: " + dir);
@@ -89,18 +94,24 @@ final class HdJob extends Job {
                 (int) ((memKb("MemAvailable") / 1024 - 512) / 256)));
         status("Converting " + pairs.size() + " HD textures (" + threads + " threads)");
         HdConvert.ImageReader images = HdJob::readPng;
+        final ZipFile zip = dir.isFile() ? new ZipFile(dir) : null;
+        final Map<String, String> inZip = zip == null ? null : HdChoice.entries(dir);
+        final File cache = ctx.getCacheDir();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         for (String[] p : pairs) {
             pool.execute(() -> {
                 if (stopRequested) return;
-                File src = new File(dir, p[1]), out = new File(dest, p[0] + ".ktx2");
+                File src = zip == null ? new File(dir, p[1]) : null, out = new File(dest, p[0] + ".ktx2");
+                String entry = zip == null ? null : inZip.get(p[1]);
                 try {
-                    if (!src.exists()) {
+                    if (zip == null ? !src.exists() : entry == null) {
                         missing.incrementAndGet();
-                    } else if (out.exists() && out.lastModified() >= src.lastModified()) {
+                    } else if (out.exists() && out.lastModified() >= (zip == null ? src.lastModified()
+                            : zip.getEntry(entry).getTime())) {
                         skipped.incrementAndGet();
                     } else {
                         long t = System.nanoTime();
+                        if (zip != null) src = HdChoice.extract(zip, entry, cache);
                         HdConvert.write(out, HdConvert.convertOne(src, HdConvert.CAP, images));
                         converted.incrementAndGet();
                         long ms = (System.nanoTime() - t) / 1000000;
@@ -109,6 +120,8 @@ final class HdJob extends Job {
                 } catch (Throwable e) {
                     failed.incrementAndGet();
                     say("  " + p[1] + ": " + e);
+                } finally {
+                    if (zip != null && src != null) src.delete();
                 }
                 stepDone();
                 status = "HD textures: " + progressDone + " / " + progressTotal;
@@ -118,6 +131,7 @@ final class HdJob extends Job {
         while (!pool.awaitTermination(1, TimeUnit.SECONDS)) {
             // (stopRequested: the queued ones return at once)
         }
+        if (zip != null) zip.close();
         say(String.format(Locale.US, "HD textures: %d converted, %d already there, %d pack images missing, %d failed",
                 converted.get(), skipped.get(), missing.get(), failed.get()));
         if (stopRequested) return false;

@@ -44,6 +44,8 @@ struct Options {
     bool vr_wall_pull = true;  // vr: the gun pulled back along its barrel where it would go into a wall (user)
     bool ragdoll = false;  // ragdoll deaths and hit flinches (ragdoll.cpp; VR settings > ENEMIES; the test build always)
     bool vr_reticle = true;  // vr: a reticle where the barrel points, the game's crosshair hidden (user)
+    uint32_t vr_reticle_size = 1;  // vr: 0 small, 1 medium, 2 large
+    bool vr_wrist_hud = false;     // vr: the health on the wrist, the rounds on the magazine or gun (user 2026-12-23)
     uint32_t vr_arms = 0;    // vr: the arms drawn: 0 full, 1 short (half the forearm), 2 the hands alone (user 2026-12-04)
     uint32_t coop = 0;
     uint32_t coop_port = 45410;

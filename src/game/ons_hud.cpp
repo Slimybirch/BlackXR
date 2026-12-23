@@ -14,6 +14,8 @@
 #include <chrono>
 #include <cctype>
 #include <cstring>
+#include <algorithm>
+#include <cstdio>
 #include <string>
 
 #include "core/log.h"
@@ -25,6 +27,9 @@ using namespace kernel;
 
 namespace game {
 bool OnslaughtHudLines(int& score, int& cash, int& lives, int& wave, int& waves, int& enemies);  // onslaught.cpp
+bool VrHudWorn();                                   // hud.cpp: the wrist hud on
+int HudPlace(X86Context& ctx, int place);           // hud.cpp
+bool VrHudMagCount(int& rounds, int& rest, int* size = nullptr);         // vr_reload.cpp: a magazine in the hand, what's in it, the rest
 std::atomic<bool> g_hud_font{false};
 bool OnslaughtGameFont() { return g_hud_font.load(std::memory_order_relaxed); }
 }  // namespace game
@@ -119,16 +124,28 @@ X86_FUNC(sub_000D84B0) {
                  double(G<float>(frame + 4)), double(G<float>(frame + 8)));
         }
     }
+    // the wrist hud, a magazine in the hand: its own rounds and the reserve without them, in the game's count's place (the
+    // clip's at 557, 39; the reserve's at 557, 62; the grenades' single digit at 531)
+    uint32_t text = 0;
+    if (int rounds, rest; item && frame && game::VrHudWorn() && G<float>(frame) > 545 && game::VrHudMagCount(rounds, rest)) {
+        char n[8];
+        std::snprintf(n, sizeof n, "%03d", std::clamp(G<float>(frame + 4) < 50 ? rounds : rest, 0, 999));
+        text = R32(item);
+        W32(item, Wide(n));
+    }
     __imp__sub_000D84B0(ctx, base);
+    if (text) W32(item, text);
     static int frame_mark = -1;
     if (frame_mark == g_health_calls) return;  // (once a frame)
     frame_mark = g_health_calls;
     int score, cash, lives, wave, waves, enemies;
     if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies)) return;
+    const int place = game::HudPlace(ctx, 0);
     Word(ctx, "WAVE", 506, 98);
     Number(ctx, base, wave, 572, 95);
     Word(ctx, "ENEMIES", 506, 118);
     Number(ctx, base, enemies, 572, 115);
+    game::HudPlace(ctx, place);
 }
 
 // the health: the lives under it (its callback runs twice a frame, headset shot 2026-12-10: every other call drew a
@@ -153,8 +170,10 @@ X86_FUNC(sub_000D8D90) {
     g_score_due = true;
     int score, cash, lives, wave, waves, enemies;
     if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies)) return;
+    const int place = game::HudPlace(ctx, 0);
     Word(ctx, "LIVES", 36, 98);
     Number(ctx, base, lives, 96, 95);
+    game::HudPlace(ctx, place);
 }
 
 // the top middle's text (its first call after the health): the score, and the cash beside the green dollar

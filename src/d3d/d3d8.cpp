@@ -284,6 +284,11 @@ void Overlay(bool on) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_state.transforms[4][1] = on ? 1.0f : 0.0f;
 }
+// where the 2d layer's next draws go in vr: 0 before the head, 1 the wrist, 2 the ammunition's plane (hud.cpp)
+void OverlayPlace(int place) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_state.transforms[4][1] != 0) g_state.transforms[4][1] = 1.0f + float(place);
+}
 
 }  // namespace d3d
 

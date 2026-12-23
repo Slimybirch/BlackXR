@@ -22,7 +22,9 @@
 
 namespace d3d {
 void Overlay(bool on);
+void OverlayPlace(int place);  // d3d8.cpp
 }
+namespace game { bool VrHudMagCount(int& rounds, int& rest, int* size = nullptr); }  // vr_reload.cpp
 
 using namespace kernel;
 using namespace layout;
@@ -54,8 +56,19 @@ constexpr float kVrPullX = 0.975f, kVrPullY = 0.69f, kVrGrow = 1.25f, kVrPullBot
 constexpr float kVrGrowMiddle = kVrGrow * 0.6f;  // the middle's crosshair and title fade (HudItem)
 // the middle's texts: the objectives, the mission's, the fire mode's (user 2026-11-26: half again, in the way)
 constexpr float kVrGrowText = kVrGrowMiddle * 0.5f;
+// the lines of text (objectives, hints, checkpoints: user 2026-12-23, smaller and out of the way): their size, and where
+// the objectives' top would sit (0.5 the middle: their lines at 0.74 to 0.81), and a hint's own line, 402 of the 480
+constexpr float kVrGrowLine = 0.7f, kVrLineTop = 0.62f, kVrLineHint = 0.86f, kVrHintY = 402.0f / 480.0f;
+bool g_vr_line = false;
 float g_vr_ax = -1, g_vr_ay = -1, g_vr_grow = kVrGrow;
 uint32_t g_vr_cb = 0;  // the hud item drawing (its draw callback)
+// WRIST HUD (user 2026-12-23; the way from blackVR, MIT, Daniele Pusceddu): the game's own health bar and round counts
+// drawn on planes of their own, bent round the inside of the left wrist and by the magazine or gun looked at
+// (vr_gun.cpp VrHudPlane). Their points are centred in the screen here, the renderer puts the screen there.
+// 0 the head's plane, 1 the wrist's, 2 the ammunition's
+int g_place = 0;
+struct Box { float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; };
+Box g_box[3], g_boxing[3];  // each group's extent, the last frame's and this one's
 uint32_t g_hud = 0;  // the player's HUD while its list draws
 bool g_overlay = false;  // a 2d layer over the whole screen is open: its draws go on the vr hud plane
 float g_inset = 0;   // 640x480 pixels a sprite's uv is pulled in by at each edge
@@ -78,6 +91,24 @@ void FollowOutput() {
 // in the vertex buffer: strips are joined there with copies of vertices. Centred, a point on a screen side stays
 template <typename F>
 void Emit(X86Context& ctx, uint8_t* base, uint32_t count, F emit) {
+    if (g_place && xr::Active()) {
+        static std::vector<float> vs;
+        uint32_t pts = ctx.eax;
+        const float off = G<float>(R32(ctx.esp + 4)), w = g_width, h = g_width * 0.75f;
+        const Box& b = g_box[g_place];
+        const bool known = b.x1 >= b.x0;
+        Box& to = g_boxing[g_place];
+        vs.resize(count * 2);
+        for (uint32_t i = 0; i < count; i++) {
+            float &x = G<float>(pts + i * 8), &y = G<float>(pts + i * 8 + 4);
+            vs[i * 2] = x, vs[i * 2 + 1] = y;
+            to.x0 = std::min(to.x0, x + off), to.x1 = std::max(to.x1, x + off), to.y0 = std::min(to.y0, y), to.y1 = std::max(to.y1, y);
+            x += known ? w * 0.5f - (b.x0 + b.x1) * 0.5f : 1e5f, y += known ? h * 0.5f - (b.y0 + b.y1) * 0.5f : 1e5f;
+        }
+        emit(ctx, base);
+        for (uint32_t i = 0; i < count; i++) G<float>(pts + i * 8) = vs[i * 2], G<float>(pts + i * 8 + 4) = vs[i * 2 + 1];
+        return;
+    }
     if (g_vr_ax >= 0 && xr::Active()) {
         // the hud item's points about its anchor: the anchor pulled in, the item grown about it
         static std::vector<float> vs;
@@ -88,19 +119,25 @@ void Emit(X86Context& ctx, uint8_t* base, uint32_t count, F emit) {
         // (the bottom middle's items, the objective lines and the tips, pulled up further: at kVrPullY they sat out
         // of view under the lenses, user 2026-11-27)
         const float pull_y = g_vr_ax == kCentre && g_vr_ay > 0.9f ? kVrPullBottom : kVrPullY;
-        float nx = w * 0.5f + (ax - w * 0.5f) * kVrPullX, ny = h * 0.5f + (ay - h * 0.5f) * pull_y;
+        // (an objective's lines are at 82, 107 and 132 of the 480 under a top anchor, a hint's at 402 under the same)
+        // (Onslaught's score over them all, above 70, stays at the top)
+        const bool lines = g_vr_line && count && G<float>(pts + 4) - ay > h * 70 / 480;
+        const float grow = lines ? kVrGrowLine : g_vr_grow;
+        float line = kVrLineTop;
+        if (count && G<float>(pts + 4) > h * 0.5f) line = kVrLineHint - (kVrHintY - ay / h) * kVrGrowLine;
+        float nx = w * 0.5f + (ax - w * 0.5f) * kVrPullX, ny = lines ? h * line : h * 0.5f + (ay - h * 0.5f) * pull_y;
         vs.resize(count * 2);
         for (uint32_t i = 0; i < count; i++) {
             float& x = G<float>(pts + i * 8);
             float& y = G<float>(pts + i * 8 + 4);
             vs[i * 2] = x, vs[i * 2 + 1] = y;
-            x = nx + (x + off - ax) * g_vr_grow - off;
-            y = ny + (y - ay) * g_vr_grow;
+            x = nx + (x + off - ax) * grow - off;
+            y = ny + (y - ay) * grow;
         }
         // no hud text under the lenses (user 2026-11-27: the objective lines and tips sat too low to see, at any
         // anchor): whatever reaches into the lower part (past kVrLow of the height) goes up by one fixed amount, the
         // same for every line, so lines keep their spacing (each clamped to one height had them all on one line)
-        if (g_vr_cb != kCrosshair && count) {
+        if (g_vr_cb != kCrosshair && count && !lines) {
             float low = -1e9f;
             for (uint32_t i = 0; i < count; i++) low = std::max(low, G<float>(pts + i * 8 + 4));
             if (low > h * kVrLow)
@@ -123,6 +160,44 @@ void Emit(X86Context& ctx, uint8_t* base, uint32_t count, F emit) {
     }
     emit(ctx, base);
     for (uint32_t i = 0; i < count; i++) G<float>(points + i * 8) = saved[i];
+}
+
+// quads bound for the wrist, cut across into strips so that they bend (the renderer bends corners, not lines): each
+// strip its own call, a quad outside it left without width
+template <typename F>
+void EmitBent(X86Context& ctx, uint8_t* base, uint32_t quads, bool textured, F emit) {
+    constexpr float kStrip = 7;  // the screen's pixels
+    float* p = &G<float>(ctx.eax);
+    float* t = textured ? &G<float>(R32(ctx.esp + 0xC)) : nullptr;
+    std::vector<float> ps(p, p + quads * 4), ts;
+    if (t) ts.assign(t, t + quads * 4);
+    float lo = 1e9f, hi = -1e9f;
+    for (uint32_t q = 0; q < quads; q++) lo = std::min({lo, p[q * 4], p[q * 4 + 2]}), hi = std::max({hi, p[q * 4], p[q * 4 + 2]});
+    const int n = std::clamp(int(std::ceil((hi - lo) / kStrip)), 1, 48);
+    const X86Context from = ctx;
+    uint32_t args[8];
+    for (uint32_t i = 0; i < 8; i++) args[i] = R32(ctx.esp + i * 4);
+    for (int k = 0; k < n; k++) {
+        const float a = lo + (hi - lo) * float(k) / float(n), b = lo + (hi - lo) * float(k + 1) / float(n);
+        bool any = false;
+        for (uint32_t q = 0; q < quads; q++) {
+            const float x0 = ps[q * 4], x1 = ps[q * 4 + 2], d = x1 - x0;
+            float s0 = 0, s1 = 0;
+            if (std::fabs(d) > 1e-4f) {
+                s0 = std::clamp((a - x0) / d, 0.0f, 1.0f), s1 = std::clamp((b - x0) / d, 0.0f, 1.0f);
+                if (d < 0) std::swap(s0, s1);
+            }
+            any |= s1 != s0;
+            p[q * 4] = x0 + d * s0, p[q * 4 + 2] = x0 + d * s1;
+            if (t) t[q * 4] = ts[q * 4] + (ts[q * 4 + 2] - ts[q * 4]) * s0, t[q * 4 + 2] = ts[q * 4] + (ts[q * 4 + 2] - ts[q * 4]) * s1;
+        }
+        if (!any && k + 1 < n) continue;
+        ctx = from;
+        for (uint32_t i = 0; i < 8; i++) W32(ctx.esp + i * 4, args[i]);
+        Emit(ctx, base, quads * 2, emit);
+    }
+    std::copy(ps.begin(), ps.end(), p);
+    if (t) std::copy(ts.begin(), ts.end(), t);
 }
 
 // Upscaled, a sprite's outer pixels sample up to half a texel past its edge texels and the filter blends in what lies
@@ -211,8 +286,10 @@ X86_FUNC(sub_000D6C00) {
     if (g_film == Film::None && g_inset > 0) {
         SavedUv uv(ctx, quads * 2);
         InsetQuads(&G<float>(ctx.eax), uv.uv, quads);
+        if (g_place == 1) return EmitBent(ctx, base, quads, true, __imp__sub_000D6C00);
         return Emit(ctx, base, quads * 2, __imp__sub_000D6C00);
     }
+    if (g_film == Film::None && g_place == 1) return EmitBent(ctx, base, quads, true, __imp__sub_000D6C00);
     if (g_film == Film::None || !game::Wide()) return Emit(ctx, base, quads * 2, __imp__sub_000D6C00);
     float* q = &G<float>(ctx.eax);
     float saved[4] = {q[0], q[1], q[2], q[3]};
@@ -229,7 +306,9 @@ X86_FUNC(sub_001217C0) {
     g_film = Film::None;
 }
 X86_EXTERN_FUNC(__imp__sub_000D6AA0);
-X86_FUNC(sub_000D6AA0) { Emit(ctx, base, R32(ctx.esp + 8) * 2, __imp__sub_000D6AA0); }
+X86_FUNC(sub_000D6AA0) {
+    if (g_place == 1) return EmitBent(ctx, base, R32(ctx.esp + 8), false, __imp__sub_000D6AA0);
+    Emit(ctx, base, R32(ctx.esp + 8) * 2, __imp__sub_000D6AA0); }
 // textured strip
 X86_EXTERN_FUNC(__imp__sub_000D6850);
 X86_FUNC(sub_000D6850) {
@@ -281,12 +360,56 @@ constexpr uint32_t kItemFrame = 0x40;
 constexpr uint32_t kItemCallback = 0x44;
 constexpr uint32_t kFrameHeight = 0xC;
 
+namespace game {
+bool VrHudWorn() { return xr::Active() && Opt().vr_wrist_hud; }
+}
+namespace {
+// the game's batch of quads (its count, the call that draws and empties it: blackVR's find): drawn before the place
+// changes, as it joins items
+constexpr uint32_t kQuads = 0x2F3710, kFlush = 0xD4C50;
+void SetPlace(X86Context& ctx, int place) {
+    if (place == g_place) return;
+    if (R32(kQuads)) {
+        X86Context was = ctx;
+        CallGuest(ctx, kFlush, {});
+        ctx = was;
+    }
+    g_place = place;
+    d3d::OverlayPlace(place);
+}
+}  // namespace
+namespace game {
+// ons_hud.cpp: its own words beside the game's counts stay before the head; returns the place to go back to
+int HudPlace(X86Context& ctx, int place) {
+    const int was = g_place;
+    SetPlace(ctx, place);
+    return was;
+}
+}  // namespace game
+
 // List draw, ecx the list
 X86_EXTERN_FUNC(__imp__sub_000DA4B0);
 X86_FUNC(sub_000DA4B0) {
     bool hud = R32(ctx.esp) == kFromHud;
     g_hud = hud ? ctx.ecx - kHudList : 0;
+    // the clip's row of fifteen little rounds (items 0x2E2548, 0x50 each, their colour's alpha +0x24: 1 lit, 0.2 not)
+    // drawn as the held magazine's, the game's own put back after
+    constexpr uint32_t kRow = 0x2E2548 + 0x24, kRowStep = 0x50;
+    float row[15];
+    int rounds = 0, rest = 0, size = 0;
+    const bool held = hud && game::VrHudWorn() && game::VrHudMagCount(rounds, rest, &size) && size > 0;
+    for (int k = 0; held && k < 15; k++) {
+        float& a = G<float>(kRow + uint32_t(k) * kRowStep);
+        row[k] = a, a = k < (size <= 15 ? rounds : (rounds * 15 + size - 1) / size) ? 1.0f : 0.2f;
+    }
     __imp__sub_000DA4B0(ctx, base);
+    for (int k = 0; held && k < 15; k++) G<float>(kRow + uint32_t(k) * kRowStep) = row[k];
+    SetPlace(ctx, 0);
+    if (hud)
+        for (int i = 1; i < 3; i++) {
+            if (g_boxing[i].x1 >= g_boxing[i].x0) g_box[i] = g_boxing[i];
+            g_boxing[i] = {};
+        }
     g_hud = 0;
 }
 
@@ -343,8 +466,14 @@ bool HudItem(X86Context& ctx, uint8_t*) {
     }
     uint32_t frame = R32(ctx.ebx + kItemFrame);
     float anchor = kCentre, anchor_y = kCentre;
+    int place = 0;
+    uint32_t part = 0;
     for (uint32_t c = g_hud ? R32(g_hud + kHudComponents) : 0; c; c = R32(c + kComponentNext)) {
         if (R32(c + kComponentFrame) != frame) continue;
+        part = R32(c);
+        // (the health bar, its frame and the health packs; the rounds, the reserve and the grenades)
+        if (part == 0x290F90 || part == 0x290FC4 || part == 0x290FB8) place = 1;
+        else if (part == 0x290F28) place = 2;
         anchor = G<float>(kAnchors + R32(c + kComponentAnchor) * kAnchorSize);
         anchor_y = G<float>(kAnchors + R32(c + kComponentAnchor) * kAnchorSize + 4);
         if (float& height = G<float>(frame + kFrameHeight); height == G<float>(kTaller)) height = 1;
@@ -354,18 +483,35 @@ bool HudItem(X86Context& ctx, uint8_t*) {
     bool on_screen = R32(kDisplay) && g_width == float(R32(R32(kDisplay)));
     if (g_hud && xr::Active() && on_screen) g_vr_ax = std::clamp(anchor, 0.0f, 1.0f), g_vr_ay = std::clamp(anchor_y, 0.0f, 1.0f);
     else g_vr_ax = g_vr_ay = -1;
+    SetPlace(ctx, g_hud && on_screen && game::VrHudWorn() ? place : 0);
     // the middle's items (the objective, mission and fire mode texts) their own size, apart from the corners' (user
     // 2026-11-26: they followed the hud's growth; 40% smaller, then half that)
     const uint32_t cb = R32(ctx.ebx + kItemCallback);
     g_vr_cb = cb;
     const bool middle = g_vr_ax == kCentre && g_vr_ay > 0.2f && g_vr_ay < 0.8f;
     g_vr_grow = !middle ? kVrGrow : cb == kCrosshair || cb == kTitleFade ? kVrGrowMiddle : kVrGrowText;
+    g_vr_line = g_vr_ax == kCentre && !middle && (cb == 0x1355B0 || cb == 0x135370);
     {
         static std::set<std::pair<uint32_t, int>> told;
         if (g_vr_ax >= 0 && told.size() < 40 && told.insert({cb, int(g_vr_ay * 100)}).second)
             LOGR("hud: item 0x%X anchor %.2f %.2f, grown %.2f", cb, g_vr_ax, g_vr_ay, g_vr_grow);
     }
     return true;
+}
+
+// Every in-game hint is set by one function, its number in eax, its text HINT_INGAME_<number> (ret 8). The game stops
+// under a blur till A for the five in its table (0x28AA80: the health packs', the hit ring's, the heartbeat's): never
+// set in the headset (user 2026-12-23: "needs to go completely"; blackVR's way, MIT). The rest are lines and stay
+X86_EXTERN_FUNC(__imp__sub_0012B3C0);
+X86_FUNC(sub_0012B3C0) {
+    if (xr::Active())
+        for (uint32_t i = 0; i < 5; i++)
+            if (R32(0x28AA80 + i * 4) == ctx.eax) {
+                LOGR("hud: the stopping hint %u not shown", ctx.eax);
+                ctx.esp += 12;
+                return;
+            }
+    __imp__sub_0012B3C0(ctx, base);
 }
 
 namespace game {
@@ -375,7 +521,15 @@ namespace game {
 std::atomic<uint32_t> g_dot_colour{0};
 std::atomic<int64_t> g_dot_ms{0};
 float g_dot_lum = 0;
+std::atomic<uint32_t> g_barrel_colour{0};
+std::atomic<int64_t> g_barrel_ms{0};
+void VrBarrelColour(uint32_t rgb) { g_barrel_colour = rgb, g_barrel_ms = NowMs(); }  // vr_gun.cpp: what the barrel's on
 bool VrDotColour(float* rgb) {
+    if (NowMs() - g_barrel_ms.load(std::memory_order_relaxed) < 250) {
+        const uint32_t c = g_barrel_colour.load(std::memory_order_relaxed);
+        rgb[0] = ((c >> 16) & 0xFF) / 255.0f, rgb[1] = ((c >> 8) & 0xFF) / 255.0f, rgb[2] = (c & 0xFF) / 255.0f;
+        return true;
+    }
     if (NowMs() - g_dot_ms.load(std::memory_order_relaxed) > 250) return false;
     uint32_t c = g_dot_colour.load(std::memory_order_relaxed);
     rgb[0] = ((c >> 16) & 0xFF) / 255.0f, rgb[1] = ((c >> 8) & 0xFF) / 255.0f, rgb[2] = (c & 0xFF) / 255.0f;
