@@ -12,7 +12,7 @@ fixed, its line here gets `retest N` in its parenthesis (e.g. `(confirm; retest 
 Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay one item each.
 
 ## Newest first (user 2026-12-01: reordered, most recent to oldest)
-- [ ] VR SETTINGS > HEALTH AND AMMO: ON YOUR WRIST; turn the inside of your left wrist to your eyes: the health bar round it, the health packs under it (auto: wrist_health) (confirm)
+- [ ] CONTROLS > HEALTH AND AMMO: ON YOUR WRIST; turn the inside of your left wrist to your eyes: the health bar round it, the health packs under it (auto: wrist_health) (confirm)
 - [ ] Wrist hud: pull a magazine out, or take one from your chest: its rounds and the rest over it (auto: mag_checked) (confirm)
 - [ ] Wrist hud: a shotgun, launcher or the magnum turned side on to your eyes: its rounds on its side (auto: side_ammo) (confirm)
 - [ ] The reticle: a small dot, red on an enemy, green on a friend, black on what burns or breaks, grey on the rest; RETICLE has three sizes (confirm)

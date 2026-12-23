@@ -1,4 +1,4 @@
-- All: **health and ammo off the screen and onto you** (VR SETTINGS > HEALTH AND AMMO): health is a bracelet inside your left wrist, a magazine in your hand shows its rounds and what's left, and shotguns, launchers and the magnum show theirs on their side
+- All: **health and ammo off the screen and onto you** (CONTROLS > HEALTH AND AMMO): health is a bracelet inside your left wrist, a magazine in your hand shows its rounds and what's left, and shotguns, launchers and the magnum show theirs on their side
 - All: a much smaller reticle in three sizes, its colour now from what your gun points at: red on enemies, green on friends, as in the original
 - All: the game no longer stops to show a tip
 - All: objectives and tips are smaller and lower, out of your way
