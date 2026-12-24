@@ -12,9 +12,11 @@
 #include <filesystem>
 
 #include "app/app.h"
+#include "game/vr_chest.h"
 #include "xr.h"
 
 namespace game {
+bool VrPickupMark(float* local);  // vr_pickup.cpp
 bool VrAmmoZone(const xr::Hand& h, const float* head);     // vr_reload.cpp: the chest's
 bool VrGrenadeZone(const xr::Hand& h, const float* head);  // vr_grenade.cpp: the hip's
 bool VrCrouchedLast();                                     // vr_grenade.cpp
@@ -28,10 +30,11 @@ constexpr float kNadeRight = 0.22f, kNadeFwd = 0.0f, kNadeDown = 0.70f, kNadeDow
 constexpr float kIconMetres = 0.06f;  // across (2.4 in)
 constexpr float kHoverGrow = 1.3f;    // the hand on it
 constexpr float kEase = 0.25f;        // of the way a frame toward the size wanted
-constexpr uint32_t kAmmo = 0, kNade = 1;
+constexpr uint32_t kAmmo = 0, kNade = 1, kGun = 2;  // (kGun: a ring round a weapon in reach, vr_pickup.cpp)
+constexpr float kRingMetres = 0.22f;
 
 uint64_t g_tex[xr::kIcons] = {};
-float g_scale[xr::kIcons] = {1, 1};
+float g_scale[xr::kIcons] = {1, 1, 1};
 bool g_shown = false;
 }  // namespace
 
@@ -46,7 +49,7 @@ bool VrIconsWanted() {
     static const bool dev_hands = std::filesystem::exists(app::ExeDir() / "dev_fakehands");
     xr::Hand left{}, right{};
     float head[3], yaw, pitch;
-    if (!xr::Stereo() || dev_hands || !g_tex[kAmmo] || !g_tex[kNade] || !xr::Hands(left, right, head) ||
+    if (!xr::Stereo() || !g_tex[kAmmo] || !g_tex[kNade] || !xr::Hands(left, right, head) ||
         !xr::HeadAngles(yaw, pitch)) {
         xr::SetIcons(nullptr, nullptr);
         return false;
@@ -61,11 +64,14 @@ bool VrIconsWanted() {
     float pos[xr::kIcons][3], size[xr::kIcons];
     at(kAmmoRight, kAmmoFwd, kAmmoDown, pos[kAmmo]);
     at(kNadeRight, kNadeFwd, VrCrouchedLast() ? kNadeDownCrouch : kNadeDown, pos[kNade]);
-    const bool over[xr::kIcons] = {left.ok && VrAmmoZone(left, head), right.ok && VrGrenadeZone(right, head)};
+    const bool over[xr::kIcons] = {left.ok && VrAmmoZone(left, head), right.ok && VrGrenadeZone(right, head), false};
     for (uint32_t i = 0; i < xr::kIcons; i++) {
         g_scale[i] += ((over[i] ? kHoverGrow : 1.0f) - g_scale[i]) * kEase;
         size[i] = kIconMetres * g_scale[i];
     }
+    size[kGun] = VrPickupMark(pos[kGun]) ? kRingMetres : 0.0f;
+    if (dev_hands) size[kAmmo] = size[kNade] = 0;
+    if (VrChestShown()) size[kAmmo] = 0;  // the magazines themselves are there (vr_chest.cpp)
     xr::SetIcons(pos, size);
     g_shown = true;
     return true;
@@ -88,6 +94,13 @@ void VrIconsUi() {
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 o = ImGui::GetWindowPos();
+        if (i == kGun) {
+            dl->AddCircle(ImVec2(o.x + S / 2, o.y + S / 2), S * 0.44f, IM_COL32(255, 255, 255, 150), 64, S * 0.035f);
+            ImGui::End();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar(2);
+            continue;
+        }
         // a faint light disc behind the black picture, so it reads against the dark body and floor
         dl->AddCircleFilled(ImVec2(o.x + S / 2, o.y + S / 2), S * 0.48f, IM_COL32(235, 235, 235, 40), 48);  // (70 was, user: lighter)
         const float m = S * 0.12f;

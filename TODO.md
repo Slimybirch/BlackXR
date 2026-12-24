@@ -49,7 +49,7 @@
 - [x] user: tests 1-3, closed 2026-11-20
 - [ ] locomotion relative to the off hand (option), real crouch done in Phase 2
 - [ ] sim step 1/72 or pose-only re-render when the sim drops a frame
-- [ ] comfort: vignette when moving, turn speed, seated mode
+- [x] (built, VR SETTINGS: vignette, turn speed, seated mode) comfort: vignette when moving, turn speed, seated mode
 - [x] camera shake (2026-11-27, headset): firing and hits don't move the view (the game's own kick never did: a
       fix of ours had put one in); no explosion shake in the view's build; the CAMERA SHAKE setting removed
 - [x] the walk's bob: none (user 2026-11-27)
@@ -74,7 +74,7 @@
       grip, two-handed aim; not yet seen in the headset
 - [x] Phase 4 committed (cbccf25); user: hands, melee, pistols, two-handed aim good
 - [x] free off hand rolled 45°, forearm twist, OFF-HAND GRIP hold/toggle row (built, not yet seen)
-- [ ] own hands: an open pose for the free off hand (the game's is closed on a fore-grip): needs a finger pose
+- [x] (built 2026-12-22) own hands: an open pose for the free off hand (the game's is closed on a fore-grip): needs a finger pose
       from somewhere (another animation's bones, or curl the finger bones ourselves)
 - [x] own hands (user, 2026-11-21): the game's arms mesh posed by our bones (it is GPU-skinned, bones from c-36):
       each hand on its controller, two-bone IK for the elbows, the game's finger poses kept. Grabbing a gun snaps
@@ -96,7 +96,7 @@
       close for a line to aim by, so the hold steadies the gun instead (less jitter, smoothed aim) and the off
       hand is drawn on the grip. Off the grip: one-handed, as now. Hold/toggle/proximity option; optional
       virtual stock for long guns
-- [ ] picking weapons up by hand (key, user 2026-11-20): reach to a weapon on the ground or in the world and grip
+- [x] (built 2026-12-22, vr_pickup.cpp) picking weapons up by hand (key, user 2026-11-20): reach to a weapon on the ground or in the world and grip
       it to take it, instead of standing on it and pressing X. Needs the pickups' positions (world weapon list
       / the pickup test behind X) and a grab radius (~20 cm) around the hand; the grab then fires the game's own
       pickup for that item. Highlight in reach. X stays as a fallback
@@ -259,8 +259,8 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] launchers (2026-11-23): the RPG and grenade launcher by hand (built, run with dev hands)
 - [x] the M16's M203 (BNS) grenades by hand (2026-11-23, B203, NOTES): run with dev hands; its look is the user's
 - [ ] the M433 grenade: the user inspects it in hand from the waist (not seen drawn in dev screenshots: NOTES "Open")
-- [ ] magazines at the chest drawn on the body
-- [ ] hovering icons where things are taken (user, 2026-11-23): a bullet icon at the chest for ammo, a grenade icon
+- [x] (built 2026-12-22, vr_chest.cpp) magazines at the chest drawn on the body, the held gun's own
+- [x] (built 2026-12-07, vr_icons.cpp; user confirmed done 2026-12-22) hovering icons where things are taken (user, 2026-11-23): a bullet icon at the chest for ammo, a grenade icon
   low near the waist for grenades (launcher grenades and thrown ones both taken there, below the chest); the icon
   moves (lifts, grows) when the hand hovers over it, with the buzz
 - [x] multi-gun pass on the headset with dev hands (2026-11-22): sounds from the disc when unplayed, the P90's well
@@ -272,12 +272,13 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
   d-pad up), and no blur with it (user)
 
 ## Polish (user, 2026-11-23: moved here from Phase 5)
-- [ ] the P90's magazine is held upright in the fist like the others (it lies flat on the gun: held along the
-      forearm would suit it); the M249's belt stays in the gun with the box out
+- [x] (built 2026-12-18) the P90's magazine is held upright in the fist like the others (it lies flat on the gun: held along the
+      forearm would suit it)
+- [ ] the M249's belt stays in the gun with the box out
 - [ ] a round flying out of the port when racked loaded (a shell/round model to throw: find the game's casing)
 - [x] (built 2026-12-02) dropped magazines copied from their gun's draw, drawn whatever gun's in hand, up to 12, gone when
       every player is 15 m off or the level's play starts again (user): the user's test
-- [ ] the thumb: rests too flat/broken-looking on the thumb rest, and its twist (curl, kThumbRest,
+- [x] (built 2026-12-22) the thumb: rests too flat/broken-looking on the thumb rest, and its twist (curl, kThumbRest,
       kThumbTwist in vr_gun.cpp); every finger wrapping on whatever the hand grips
 - [x] (2026-11-27, dev hands) the elbow rolls over counter-clockwise when the hand reaches to the chest (the IK's pole:
       now from the hand's own forearm line); the wrist's twist wrung the forearm (now one piece, user)
@@ -307,7 +308,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] (dropped, user 2026-12-14: ammo is easy to find) co-op (user, 2026-11-23): giving ammo to another player: the magazine taken at the chest can be dropped on the
       ground for them (any time, whatever gun is out); better, handed over: it stays in the hand till their hand
       meets it
-- [ ] sounds (user, 2026-11-23): a magazine landing on the ground, and one taken from the chest (from the game's files
+- [x] (built 2026-12-22) sounds (user, 2026-11-23): a magazine landing on the ground, and one taken from the chest (from the game's files
       if they have them, else open-source files the user finds)
 
 ## From the user's checklist and notes (2026-11-24)
@@ -373,9 +374,9 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
         head shot and melee kill scored as such, the shop card's buttons by hand, the strip's place); the joining
         co-op player has no shop (its cash isn't counted: the host's kills only)
   - [ ] co-op Onslaught's end page: Quit (and the host's restart for a player who quit) the same on every copy
-  - [ ] (user 2026-12-10) the museum door blown open just before wave 4 (the campaign's trigger), opening the rest of the
+  - [x] (built 2026-12-22) (user 2026-12-10) the museum door blown open just before wave 4 (the campaign's trigger), opening the rest of the
         map: the door not found yet (NOTES); needs the user's place in front of it (the 5 s position log + a screenshot)
-  - [ ] (user 2026-12-10) a moon in Onslaught's sky lighting the map (mission 2's look): the blue done, the moon not
+  - [x] (built 2026-12-22) (user 2026-12-10) a moon in Onslaught's sky lighting the map (mission 2's look): the blue done, the moon not
   - [ ] (user 2026-12-10) watch the user's video (Oculus/VideoShots, com.slimybirch.blackquest-20261210-223457-0.mp4)
         and find why enemies don't always fight the player
   - [ ] after choosing a map (single or co-op): STANDARD MISSION or ONSLAUGHT; co-op shows "Veblensk City Street
@@ -489,9 +490,9 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
       "Veblensk City Street (Onslaught)", and the joining copy told (it needs the flag too: night, captions, lives)
 - [ ] first headset run: the enemies' way to the player (alert 4 is all that sends them), the spawners' places, night's
       look (dev_onslaught_night_<pct>), the prize card, a death's respawn at the start
-- [ ] other missions' enemy classes (SHK, SHD, COM, ELT) loaded into level 0: their type definitions, models and
+- [x] (built 2026-12-21, run on the PC, not in a headset) other missions' enemy classes (SHK, SHD, COM, ELT) loaded into level 0: their type definitions, models and
       animations from another level's StLevel.bin (a loader like weapons.cpp's other-level Guns.bin): research
-- [ ] co-op: the waves' count and game over shared with the joining copy (now each copy keeps its own lives)
+- [x] (built 2026-12-21) co-op: the waves' count and game over shared with the joining copy (now each copy keeps its own lives)
 - [x] (dropped, user 2026-12-14) more maps (Available()), the wave's pickups (random guns, health packs at markers)
 
 ## Barrel reticle (user, 2026-11-24)
@@ -503,7 +504,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] the reticle at what the barrel hits: the game's own line test (0x1DAFF0) down the barrel each tick (headset: 4.0 m on a wall, misses through the roof at 60 m)
 
 ## Weapons by hand (user, 2026-11-27)
-- [ ] picking up weapons with the hands: reach to a weapon lying in the world and grip it to take it (instead of
+- [x] (built 2026-12-22) picking up weapons with the hands: reach to a weapon lying in the world and grip it to take it (instead of
       standing on it and pressing the right grip); the pickups' positions, a grab radius round the hand, a highlight
       in reach, the game's own pickup run for that item; the right grip kept as a fallback (Phase 4's "picking
       weapons up by hand" item)
@@ -582,13 +583,13 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [ ] ejection ports on the wrong side for guns modelled with the port on the left (dropped 2026-12-09, back on the user's list); shells out of the gun's own port
 - [ ] on the headset: test the first-launch build, the rebuild after an update, the HD conversion
 - [x] (built: coop_world.cpp sends every kind, hand grenades too; untested, TOTEST) co-op: grenades and rockets synced between players
-- [ ] Onslaught in co-op: player two gets mission 1's tags and friendly AI, and no wrist store
+- [x] (built 2026-12-21, run on two PC copies, not in a headset) Onslaught in co-op: player two gets mission 1's tags and friendly AI, and no wrist store; waves, game over and win shared
 - [~] (2026-12-16 built twice; second: forced over any target, no rushes over the game's fight; not run) Onslaught AI: some enemies shoot, some don't; hearing and vision more aggressive, converging inside the perimeter, searching, shooting when they find the player(s)
-- [ ] Onslaught: mission 2's radio talk still plays (user 2026-12-16): not the triggers or streams; next, dump the start's clips (dev_dumpsound) for the user to pick the radio one (NOTES 2026-12-16)
-- [ ] (user 2026-12-17, big) updated lighting (explosions lit 2026-12-17, user: looks good; screen-space sun and moon light, shadows and AO done 2026-12-17 (PCVR); next: the light's direction per level to match its shafts, explosion and muzzle-flash light into the pass, a half-res governor, a setting; bulbs are props but not marked as lights): light sources (lamps, fires, muzzle flashes) and explosions give off real light and cast shadows; ideas from the TimeSplitters 2 VR repo; frame rate first on Quest
-- [ ] co-op: teammate names in 3D
+- [x] (built 2026-12-22: streamed speech muted until wave 1; the line itself never started here, to confirm) Onslaught: mission 2's radio talk still plays (user 2026-12-16): not the triggers or streams; next, dump the start's clips (dev_dumpsound) for the user to pick the radio one (NOTES 2026-12-16)
+- [ ] (user 2026-12-17, big) updated lighting (explosions lit 2026-12-17, user: looks good; screen-space sun and moon light, shadows and AO done 2026-12-17 (PCVR); built 2026-12-23, PC simulator only: the sky's light per level, explosions and muzzle flashes in the pass, half to third size by the gpu's own time; next, not started: lamps and fires as real lights (the on/off setting done 2026-12-20: VR GRAPHICS, LIGHTING); bulbs are props but not marked as lights): light sources (lamps, fires, muzzle flashes) and explosions give off real light and cast shadows; ideas from the TimeSplitters 2 VR repo; frame rate first on Quest
+- [x] (built 2026-12-04, vr_tags.cpp; its headset check is in TOTEST) co-op: teammate names in 3D
 - [x] (done, user 2026-12-14) M249: lift the top cover by hand to reload; its right side
-- [ ] magnum: the speed loader at the chest; a game animation still takes over the hands
+- [x] (built 2026-12-22: its rest held from the second draw on) magnum: the speed loader at the chest; a game animation still takes over the hands
 - [x] (built 2026-12-16, not run: onslaught.cpp "anywhere") Onslaught at a random place on any level: a 100 m invisible wall (smaller on small levels), enemies spawn outside and hunt inward
 - [x] (v0.7.0, confirmed by the user 2026-12-16) binaural 3D audio (the TimeSplitters 2 repo; scope it first)
 - [ ] a VR-only multiplayer mode
@@ -596,15 +597,29 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] (v0.7.0, Naszran Town's squad mate) co-op: the same partner body on every level: level 3's co-op body everywhere
 - [x] (v0.7.0, PCVR) PCVR / Steam Frame: update from inside VR: the game checks GitHub at launch, and on yes runs the Builder headless (a --build CLI with a desktop target, the tools kept from the first run), shows its progress on the VR panel, then restarts into the new exe; the Builder only run by hand once per device (the Quest already works this way)
 - [ ] the update room (design: UPDATE_ROOM.md, the interrogation room, also the cutscene theater and the game's menus on its CRT, zoomed in): while an update builds (PCVR, Steam Frame, Quest), the player sits in a 3D room styled after the game's look but made of our own models and textures, no game assets (the game isn't built yet), with the panel showing the progress bar, the current step and the release's What's Changed list
-- [ ] (user 2026-12-16, big) co-op: shared enemy ownership: each enemy run by the copy of the player nearest it (its AI,
+- [x] (built 2026-12-22, protocol 20; not in headsets) (user 2026-12-16, big) co-op: shared enemy ownership: each enemy run by the copy of the player nearest it (its AI,
       move, shots sent to all; a puppet elsewhere, as the joining copy's are now), handed over by the host when another
       player is clearly closer (a margin against flipping), its AI state carried over (alert, target, cover, reload);
       every copy puts the partners' bodies in its enemies' squad slots (only the host's does now); hits go to the
       owner, the host settles kills, spawns, waves and level scripts. A new co-op protocol. Smaller step first: the
       partners' positions sent more often with prediction, the host still the only one simulating
 
+## Onslaught's own enemy AI (user 2026-12-22; ons_ai.cpp)
+
+- [~] Stages 1 to 4 (rifleman, squads, the special enemies, difficulty and grenades) and learning over the waves: built, tested
+  on the PC on missions 0, 3 and 5 and in co-op; wait for the user's fight in the headset
+- [~] The player's patterns learned and countered, decisions by worth, guns by the wave (user 2026-12-22): built, tested on the PC
+- [~] Quicker sight, reflexes (ducks, moves when unwatched, runs from grenades), the player's shadow each 5th wave (user 2026-12-22): built, tested on the PC
+- [ ] The Quest's speed with it on: not measured (the PC: 3-10 us an enemy a frame)
+
 ## From the user's list (2026-12-23)
 - [x] wrist hud, reticle, stopping hints, objective text, the magazine well, the HD pack's picker (built; TOTEST)
-- [ ] Quest resolution, small: the glow and blur targets kept at the game's size (NOTES 2026-12-23)
-- [ ] Quest resolution, medium: clears as LOAD_OP_CLEAR, DONT_CARE where nothing's read
-- [ ] Quest resolution, big: multiview, both eyes in one pass
+- [x] Quest speed (user 2026-12-23 "smooth as butter and pretty"): eye-shaped targets, small glow targets, clears as load ops, fewer passes, the right eye's draws
+      from the left's, a governor by measured times (built, seen in the simulator; NOTES "The Quest's leaner frame"); measured 2026-12-23: 50 -> 72 fps
+- [ ] Quest speed, medium: DONT_CARE stores where nothing's read; the headset's own sharpening (XR_FB_composition_layer_settings) if the measures leave room
+- [ ] Quest speed, big: multiview, both eyes in one pass (the right eye's cpu is mostly saved already; the gpu's vertex work would halve)
+
+## Seen during the lighting work (2026-12-23)
+- [x] the gun arm turned black on the game's muzzle flash frames: fixed 2026-12-23 (NOTES)
+- [x] weapons::SuppressorHeld read 4 bytes of a one-byte flag: fixed 2026-12-23 (NOTES)
+- [ ] Quest: the G3-like gun's folding stock ends look ragged in a headset picture (mission 8, 2026-12-23): too near the eye, or a real gap?

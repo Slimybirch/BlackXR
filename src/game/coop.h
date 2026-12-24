@@ -62,6 +62,9 @@ bool Active();         // anything to run or draw: a partner, the echo or the pr
 bool Networked();      // a role and an open socket: the partner waits on this copy's packets
 bool OnslaughtHost(int& wave, int& left, bool& over);  // a joining copy: the host's onslaught waves (false: none)
 bool OnslaughtHostScore(int& score, int& kills);       // and its team score and kills
+bool OnslaughtHostWon();        // and it was won
+bool OnslaughtPartnersShopping();  // a joining player's shop is still open
+int OnslaughtHostAi();    // the host's enemies have the new brain (ons_ai.cpp): 1, 0, -1 no host
 int OnslaughtHostLook();  // and its time of day (onslaught::Look), -1 none
 bool OnslaughtPartnersOut();  // every partner in onslaught is out of lives (true alone)
 bool JoiningMission(); // joining/loading/catching up: wait for the host's world baseline

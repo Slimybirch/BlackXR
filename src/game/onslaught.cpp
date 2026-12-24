@@ -39,10 +39,12 @@
 #include "core/log.h"
 #include "game/audible.h"
 #include "game/coop.h"
+#include "game/coop_control.h"
 #include "game/coop_life.h"
 #include "game/coop_npcs.h"
 #include "game/coop_world.h"
 #include "game/layout.h"
+#include "game/ons_ai.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
 #include "xr.h"
@@ -54,6 +56,8 @@ using layout::kWorldPlayer;
 namespace weapons {
 bool GiveCode(X86Context& ctx, const std::string& code);  // weapons.cpp
 bool EnsureGunModel(X86Context& ctx, const std::string& code);
+bool HasGunModel(X86Context& ctx, const std::string& code);
+void KeepSlots(int n);  // (0: as ever)
 std::string HeldCode();
 }  // namespace weapons
 namespace game {
@@ -106,9 +110,11 @@ constexpr uint64_t kLostMs = 50000;  // an enemy never within kNear of the playe
 // (they hold where they come out: one this far off is in no fight)
 constexpr float kNear = 45.0f;
 
-// the stand-ins for other missions' enemies (they can't be loaded here: ENDLESS.md, Needs)
+// the waves' enemies: the level's own, stand-ins of them, and other missions' classes
 struct Kind {
     const char* label;
+    uint32_t cls;     // its class (a spawner descriptor's kind: 5 SHK, 7 SHD, 8 COM, 9 ELT), 0: the spawner's own
+    bool only;        // not made at all without its class (else a stand-in of the spawner's)
     const char* gun;  // its code, nullptr: the spawner's own
     float health;     // times the spawner's
     int from_wave, max_alive;
@@ -117,11 +123,17 @@ struct Kind {
     int points;              // its kill's score (user 2026-12-10: the tougher, the more)
 };
 constexpr Kind kKinds[] = {
-    {"rifleman", nullptr, 1.0f, 1, 99, 10.0f, 0.0f, false, 100},
-    {"shotgunner", "SHG", 1.6f, 3, 4, 2.0f, 0.6f, false, 150},
-    {"sniper", "SNR", 1.0f, 4, 2, 1.5f, 0.2f, true, 200},
-    {"machine gunner", "HVY", 2.5f, 5, 2, 1.0f, 0.35f, false, 250},
-    {"rocketeer", "RPG", 1.3f, 7, 1, 0.8f, 0.15f, true, 300},
+    {"rifleman", 0, false, nullptr, 1.0f, 1, 99, 10.0f, 0.0f, false, 100},
+    {"shotgunner", 5, false, "SHG", 1.6f, 3, 4, 2.0f, 0.6f, false, 150},
+    {"sniper", 0, false, "SNR", 1.0f, 4, 2, 1.5f, 0.2f, true, 200},
+    {"machine gunner", 0, false, "HVY", 2.5f, 5, 2, 1.0f, 0.35f, false, 250},
+    {"rocketeer", 0, false, "RPG", 1.3f, 7, 1, 0.8f, 0.15f, true, 300},
+    // (user 2026-12-21) the later missions' own: the last level's package loaded beside this one's (EnsureEnemies)
+    {"commando", 8, true, nullptr, 1.3f, 4, 3, 1.5f, 0.4f, false, 200},
+    {"riot shield", 7, true, nullptr, 1.0f, 5, 2, 1.2f, 0.25f, false, 250},
+    {"elite", 9, true, nullptr, 1.6f, 7, 3, 1.0f, 0.4f, false, 300},
+    // the player's shadow (user 2026-12-22, a surprise): one each 5th wave (SpawnOne), never picked
+    {"shadow", 9, false, "ASR", 3.0f, 9999, 1, 0, 0, false, 1000},
 };
 constexpr int kKindCount = int(sizeof(kKinds) / sizeof(kKinds[0]));
 
@@ -165,7 +177,7 @@ enum class Order { None, Search, Cover, Flank, Rush };
 struct Foe {
     uint32_t ch = 0, spawner = 0;
     uint64_t name = 0, born = 0, near_at = 0, alerted = 0;
-    int kind = 0;
+    int kind = 0, gun = 0;  // (gun: kGuns' step, 0 its kind's own)
     Role role = Role::Cover;
     Order order = Order::None;
     float goal[3] = {}, last_at[3] = {}, hp_was = 0;
@@ -190,6 +202,7 @@ std::atomic<bool> g_over{false};
 std::atomic<int> g_score{0}, g_cash{0}, g_kills{0}, g_headshots{0}, g_melees{0};
 std::atomic<bool> g_won{false};
 bool g_finishing = false;  // the end page asked for (Finish)
+int g_shop_wave = 0;       // a joining copy: the wave its shop last opened after
 uint64_t g_over_at = 0;
 // the last award, for the hud's strip (render thread reads under g_prize_lock)
 std::string g_award;
@@ -216,6 +229,7 @@ uint64_t g_down_at = 0;
 std::deque<std::string> g_hints;
 std::mt19937 g_rng{std::random_device{}()};
 uint32_t g_disarmed = 0;
+bool g_museum_open = false;  // level 0: its door blown (before wave 4)
 // onslaught anywhere (user 2026-12-16): on any level but Veblensk City Street (level 0, left as it is), the fight at a
 // random place among the level's enemy spawners, inside an invisible wall (100 m, smaller on small levels); the
 // enemies come from spawners outside it and hunt inward (Think). A joining copy takes the host's place
@@ -458,6 +472,34 @@ uint32_t PickSpawner(X86Context& ctx, const float* feet, bool far, bool inside_o
     return w.back().first;
 }
 
+int g_dev_kind = -1, g_dev_gun = 0;
+// the riflemen's guns as the waves go (user 2026-12-22: AKs first, then stronger): each one's first wave, its chance's
+// weight there and how that moves a wave. The index goes to the other copies with the kind (coop_npcs.cpp), 0 the kind's own
+// (power: what its rounds take, times: the game's take the same 26 from any but the M249, 70)
+struct GunStep { const char* code; int from_wave; float weight, per_wave, power; };
+constexpr GunStep kGuns[] = {
+    {"", 9999, 0, 0, 1},
+    {"AK1", 1, 10, -0.9f, 1.0f},    // (some to the end: AtLeast)
+    {"SMG", 1, 4, -0.8f, 0.8f},
+    {"MP1", 3, 4, -0.2f, 1.0f},
+    {"ASR", 4, 3, 0.4f, 1.15f},
+    {"P90", 6, 3, 0.5f, 1.2f},
+    {"BNS", 8, 3, 0.7f, 1.4f},      // (the M16 with the M203: every mission has it; the plain one only two)
+    {"HVY", 11, 1.0f, 0.3f, 1.0f},
+    {"SHG", 9999, 0, 0, 1.0f},      // (the shadow's only, these two)
+    {"SNR", 9999, 0, 0, 1.0f},
+};
+constexpr float kAkAtLeast = 1.5f;
+constexpr int kGunCount = int(sizeof(kGuns) / sizeof(kGuns[0]));
+static_assert(kGunCount <= 16);  // (4 bits)
+std::string Unpack(uint64_t n) {  // a packed name's letters
+    std::string t;
+    for (; n; n /= 40) {
+        const int d = int(n % 40);
+        if (d || !t.empty()) t += d >= 3 && d <= 12 ? char('0' + d - 3) : d >= 13 && d <= 38 ? char('a' + d - 13) : '_';
+    }
+    return std::string(t.rbegin(), t.rend());
+}
 int PickKind(int wave) {
     int alive[kKindCount] = {};
     for (const Foe& f : g_foes)
@@ -466,7 +508,8 @@ int PickKind(int wave) {
     for (int k = 0; k < kKindCount; k++) {
         const Kind& kd = kKinds[k];
         if (wave < kd.from_wave || alive[k] >= kd.max_alive) continue;
-        weights[k] = kd.weight + kd.per_wave * float(wave - kd.from_wave);
+        if (kd.only && !coop::npcs::ClassReady(kd.cls)) continue;
+        weights[k] = (kd.weight + kd.per_wave * float(wave - kd.from_wave)) * ai::Want(k);
         sum += weights[k];
     }
     float r = std::uniform_real_distribution<float>(0, std::max(sum, 1e-3f))(g_rng);
@@ -475,6 +518,29 @@ int PickKind(int wave) {
         r -= weights[k];
     }
     return 0;
+}
+
+// a rifleman's gun for this wave
+int PickGun(X86Context& ctx, int wave) {
+    float w[kGunCount] = {}, sum = 0;
+    for (int k = 1; k < kGunCount; k++)
+        if (wave >= kGuns[k].from_wave && weapons::HasGunModel(ctx, kGuns[k].code)) sum += w[k] = std::max(k == 1 ? kAkAtLeast : 0.0f, kGuns[k].weight + kGuns[k].per_wave * float(wave - kGuns[k].from_wave));
+    float r = std::uniform_real_distribution<float>(0, std::max(sum, 1e-3f))(g_rng);
+    for (int k = 1; k < kGunCount; k++) {
+        if (r < w[k]) return k;
+        r -= w[k];
+    }
+    return 0;
+}
+
+// the shadow's gun: the player's own favourite, or the nearest to it that's loaded here
+int ShadowGun(X86Context& ctx) {
+    static const std::unordered_map<std::string, int> as = {{"ak1", 1}, {"smg", 2}, {"sm3", 2}, {"pst", 2}, {"gk1", 2}, {"mp1", 3}, {"asr", 4}, {"mgn", 4}, {"p90", 5},
+                                                            {"m16", 6}, {"bns", 6}, {"grl", 6}, {"rpg", 6}, {"hvy", 7}, {"shg", 8}, {"rm1", 8}, {"snr", 9}};
+    const std::string name = Unpack(ai::FavouriteGun());
+    const auto it = name.size() >= 7 ? as.find(name.substr(4, 3)) : as.end();
+    const int k = it == as.end() ? 4 : it->second;
+    return weapons::HasGunModel(ctx, kGuns[k].code) ? k : 4;
 }
 
 // a gun's name as the game packs it (coop_npcs.cpp PackName): BG1_<code>
@@ -569,6 +635,38 @@ void FacePlayer(X86Context& ctx, uint32_t ch) {
 // the headset run put them 6 m ahead and the player went from 1200 to 8 in 10 s; at their spawners they never saw
 // the player): along the line from the player to it, the first of 18, 14, 10 m with ground under it (a line down) and
 // a clear line to the player's eyes, facing the player. None: left where it came out
+// a place to put one, clear of the others: two bodies on the very same spot are 0 apart, and the game's contact code
+// (0x71CC0, its clipped points from 0x71770) ran off the end of its stack on them (2026-12-21, 8 dumps: the last two made
+// stood on one spot each time). `at` moved to the nearest of a few rings with ground and a clear way to it, else aside
+bool FloorAt(X86Context& ctx, float x, float y, float z, float& out);
+void ClearOfOthers(X86Context& ctx, uint32_t ch, float* at) {
+    auto taken = [&](const float* c) {
+        for (const Foe& f : g_foes)
+            if (f.ch != ch && Alive(f)) {
+                const float* o = &G<float>(f.ch + kCharPos);
+                if (Flat(c, o) < 1.2f && std::fabs(c[1] - o[1]) < 2.0f) return true;
+            }
+        return false;
+    };
+    // dev_onslaught_stack: left on one spot (the collision fix's test, cheats.cpp 0x71770)
+    static const bool stack = std::filesystem::exists(app::ExeDir() / "dev_onslaught_stack");
+    if (stack || !taken(at)) return;
+    static uint32_t turn = 0;
+    const float a0 = float(turn++ % 8) * 0.7854f;
+    for (float ring : {1.5f, 3.0f, 4.5f})
+        for (int i = 0; i < 8; i++) {
+            const float a = a0 + float(i) * 0.7854f;
+            float c[3] = {at[0] + std::sin(a) * ring, at[1], at[2] + std::cos(a) * ring};
+            if (taken(c) || !FloorAt(ctx, c[0], at[1] + 1.0f, c[2], c[1]) || std::fabs(c[1] - at[1]) > 1.0f) continue;
+            const float k0[3] = {at[0], at[1] + 0.6f, at[2]}, k1[3] = {c[0], c[1] + 0.6f, c[2]};
+            if (!ClearLine(ctx, k0, k1) || SeenByAny(ctx, c)) continue;
+            std::memcpy(at, c, 12);
+            return;
+        }
+    // (no room: a hand's breadth aside, a new way each time, never dead on another)
+    at[0] += std::sin(a0 + 0.3f) * 0.25f, at[2] += std::cos(a0 + 0.3f) * 0.25f;
+}
+
 bool BringIn(X86Context& ctx, uint32_t ch) {
     const uint32_t p = Player();
     if (!p) return false;
@@ -592,6 +690,7 @@ bool BringIn(X86Context& ctx, uint32_t ch) {
         if (score < best_score) best_score = score, std::memcpy(best, c, 12);
     }
     if (best_score < 1e8f) {
+        ClearOfOthers(ctx, ch, best);
         static uint32_t buf = 0;
         if (!buf) buf = mem::AllocSystem(16, 16);
         const float to[4] = {best[0], best[1], best[2], std::atan2(pl[0] - best[0], pl[2] - best[2]) * 57.2957795f};
@@ -607,10 +706,11 @@ bool BringIn(X86Context& ctx, uint32_t ch) {
     return false;
 }
 
-void Alert(X86Context& ctx, uint32_t ch) {
+void Alert(X86Context& ctx, uint32_t ch, bool placed = false) {
     static constexpr hle::Map kMap = hle::Make({hle::eax, hle::stack});
+    if (ai::Runs(ch)) return;  // (its own senses: ons_ai.cpp)
     // (idle, no action: brought in where it sees the player, else turned to it)
-    if (const uint32_t ctl = R32(ch + kCharControl); ctl && !R32(ctl + 0x648) && !BringIn(ctx, ch)) FacePlayer(ctx, ch);
+    if (const uint32_t ctl = R32(ch + kCharControl); ctl && !R32(ctl + 0x648) && (placed || !BringIn(ctx, ch))) FacePlayer(ctx, ch);
     if (R32(ch + kCharControl)) hle::Call(ctx, kAlert, kMap, {ch, 4});
 }
 
@@ -894,7 +994,7 @@ void Think(X86Context& ctx, Foe& f, uint64_t now) {
     // dev_onslaught_noai leaves the game's own AI alone)
     static const bool off = Dev2("dev_onslaught_noai");
     const uint32_t p = Player();
-    if (off || !p || !R32(f.ch + kCharControl)) return;
+    if (off || !p || !R32(f.ch + kCharControl) || ai::Runs(f.ch)) return;
     const float* at = &G<float>(f.ch + kCharPos);
     const float* pl = &G<float>(p + kCharPos);
     const float eye[3] = {pl[0], pl[1] + 1.6f, pl[2]}, head[3] = {at[0], at[1] + 1.6f, at[2]};
@@ -1175,6 +1275,11 @@ bool RandomSpot(X86Context& ctx, const float* pl, float* out) {
         const auto& g = g_groups[(g_group_next + g_groups.size() - 1) % g_groups.size()];
         aim = std::atan2(g[0] - pl[0], g[2] - pl[2]);
     }
+    // (user 2026-12-22) on the level's own walking graph, joined to where the player is: one put where the graph has no
+    // point in sight had no way out, and stood there for good
+    if (ai::SpotOnGraph(pl, 30, 70, aim, [](X86Context& c, const float* p) {
+            return !(g_anywhere && g_center_set && Flat(p, g_center) > g_radius - 5.0f) && Outdoors(c, p) && !SeenByAny(c, p);
+        }, ctx, out)) return true;
     std::uniform_real_distribution<float> u(0, 1);
     for (int t = 0; t < 40; t++) {
         const float a = aim > -9 && t < 28 ? aim + (u(g_rng) - 0.5f) * 1.4f : u(g_rng) * 6.2832f;  // (+-40 degrees)
@@ -1201,10 +1306,54 @@ bool RandomSpot(X86Context& ctx, const float* pl, float* out) {
 void PlaceAt(X86Context& ctx, uint32_t ch, const float* at, const float* pl) {
     static uint32_t buf = 0;
     if (!buf) buf = mem::AllocSystem(16, 16);
-    const float to[4] = {at[0], at[1], at[2], std::atan2(pl[0] - at[0], pl[2] - at[2]) * 57.2957795f};
+    float to[4] = {at[0], at[1], at[2], std::atan2(pl[0] - at[0], pl[2] - at[2]) * 57.2957795f};
+    ClearOfOthers(ctx, ch, to);
     std::memcpy(HostPtr(buf), to, 16);
     static constexpr hle::Map kTp = hle::Make({hle::esi, hle::ebx});
     hle::Call(ctx, 0x1CCCA0, kTp, {ch, buf});
+}
+
+// the spawner's one call with the kind's class and gun in place of its own (put back after): 0x1B2BC0 goes by the
+// descriptor's kind, all else in it is every class's (0x1B2640)
+int g_shadow_wave = 0;  // the wave the last shadow came in
+void ShadowHere() {
+    Hint("YOUR SHADOW IS HERE: IT FIGHTS LIKE YOU");
+    Hint(ai::Style());
+    game::TestEvent("onslaught_shadow");
+}
+// its tag: as it comes, then while it and the player see each other (g_last_lock)
+float g_shadow_at[3] = {}, g_shadow_dist = 0;
+uint64_t g_shadow_set = 0;
+void MarkShadow(uint64_t now, const float* feet) {
+    if (ai::ShadowTook()) Hint("YOUR SHADOW TOOK THAT ONE. IT COMES BACK STRONGER");
+    for (const Foe& f : g_foes) {
+        if (f.kind != ai::kShadowKind || !Alive(f) || (now - f.born > 7000 && !ai::Target(f.ch))) continue;
+        const float* e = &G<float>(f.ch + kCharPos);
+        std::lock_guard lock(g_last_lock);
+        g_shadow_at[0] = e[0], g_shadow_at[1] = e[1] + 2.1f, g_shadow_at[2] = e[2], g_shadow_dist = Dist(e, feet), g_shadow_set = now;
+    }
+}
+uint64_t g_spawn_gun = 0;  // the one being made's, for 0x1DA4F0 (vr_attachprobe.cpp)
+bool MakeAs(X86Context& ctx, uint32_t s, int kind, bool& armed, int step = 0) {
+    armed = false;
+    const Kind* kd = kind >= 0 && kind < kKindCount ? &kKinds[kind] : nullptr;
+    const uint32_t old_lo = R32(s + kSpawnerGun), old_hi = R32(s + kSpawnerGun + 4), desc = R32(s + kSpawnerDesc);
+    const uint32_t old_cls = desc ? R32(desc) : 0;
+    const char* gun = step > 0 && step < kGunCount ? kGuns[step].code : kd ? kd->gun : nullptr;
+    if (gun && weapons::EnsureGunModel(ctx, gun)) {
+        uint64_t key = GunKey(gun);
+        W32(s + kSpawnerGun, uint32_t(key)), W32(s + kSpawnerGun + 4, uint32_t(key >> 32));
+        armed = true;
+    }
+    const bool cls = kd && kd->cls && desc && old_cls >= 3 && old_cls <= 9 && coop::npcs::ClassReady(kd->cls);
+    if (cls) W32(desc, kd->cls);
+    static constexpr hle::Map kSpawnMap = hle::Make({hle::esi});
+    g_spawn_gun = armed ? GunKey(gun) : 0;
+    const bool made = (hle::Call(ctx, kSpawn, kSpawnMap, {s}) & 0xFF) != 0;
+    g_spawn_gun = 0;
+    if (cls) W32(desc, old_cls);
+    W32(s + kSpawnerGun, old_lo), W32(s + kSpawnerGun + 4, old_hi);
+    return made;
 }
 
 // one enemy made: a random spawner's, of a kind for this wave
@@ -1212,7 +1361,8 @@ bool SpawnOne(X86Context& ctx, int wave) {
     uint32_t p = Player();
     if (!p) return false;
     const float* feet = &G<float>(p + kCharPos);
-    int kind = PickKind(wave);
+    const bool shadow = g_dev_kind < 0 && wave % 5 == 0 && g_shadow_wave != wave && g_made >= g_total / 3 && ai::On();
+    int kind = g_dev_kind >= 0 && g_dev_kind < kKindCount ? g_dev_kind : shadow ? ai::kShadowKind : PickKind(wave);
     const Kind& kd = kKinds[kind];
     uint32_t s = PickSpawner(ctx, feet, kd.far);
     if (!s && g_anywhere) s = PickSpawner(ctx, feet, kd.far, true);
@@ -1222,16 +1372,9 @@ bool SpawnOne(X86Context& ctx, int wave) {
         return false;
     }
     uint64_t name = Name(s + kSpawnerName);
-    uint32_t old_lo = R32(s + kSpawnerGun), old_hi = R32(s + kSpawnerGun + 4);
     bool armed = false;
-    if (kd.gun && weapons::EnsureGunModel(ctx, kd.gun)) {
-        uint64_t key = GunKey(kd.gun);
-        W32(s + kSpawnerGun, uint32_t(key)), W32(s + kSpawnerGun + 4, uint32_t(key >> 32));
-        armed = true;
-    }
-    static constexpr hle::Map kSpawnMap = hle::Make({hle::esi});
-    bool made = (hle::Call(ctx, kSpawn, kSpawnMap, {s}) & 0xFF) != 0;
-    W32(s + kSpawnerGun, old_lo), W32(s + kSpawnerGun + 4, old_hi);
+    const int step = g_dev_gun ? g_dev_gun : kind == ai::kShadowKind ? ShadowGun(ctx) : kind == 0 || ((kind == 5 || kind == 7) && wave >= 10) ? PickGun(ctx, wave) : 0;  // (the commandos and elites their own till then)
+    bool made = MakeAs(ctx, s, kind, armed, step);
     uint32_t ch = R32(s + kSpawnerChar);
     if (!made || !ch || R32(ch + kCharState) != 0 || Name(ch + kCharName) != name) {
         g_refused.insert(name);
@@ -1253,12 +1396,12 @@ bool SpawnOne(X86Context& ctx, int wave) {
         LOGR("onslaught: spawner %016llX made an ally, left out", (unsigned long long)name);
         return false;
     }
-    float tough = kd.health * std::min(2.0f, 1.0f + 0.05f * float(wave - 1));
+    float tough = kd.health * (kind == ai::kShadowKind ? 1 + 0.25f * float(std::min(4, ai::ShadowLives())) : 1.0f) * std::min(2.0f, 1.0f + 0.05f * float(wave - 1));
     G<float>(ch + kCharHealth) *= tough;
     const float* at = &G<float>(ch + kCharPos);
     g_spawner_at[name] = {at[0], at[1], at[2]};
     Foe f;
-    f.ch = ch, f.spawner = s, f.name = name, f.kind = kind;
+    f.ch = ch, f.spawner = s, f.name = name, f.kind = kind, f.gun = step;
     f.born = f.near_at = f.alerted = f.moved_at = NowMs();
     {
         // (roles in turn: rush, flank, cover, rush; user 2026-12-10: more aggressive, was cover, flank, cover, rush)
@@ -1272,7 +1415,9 @@ bool SpawnOne(X86Context& ctx, int wave) {
     // (Fight left out: 0x29 is the dead's class: TakeDamage sets it at a death; a level's REG is 36, 37)
     if (std::filesystem::exists(app::ExeDir() / "dev_onslaught_fight")) Fight(ctx, ch);
     float spot[3];
+    bool placed = false;
     if (RandomSpot(ctx, feet, spot)) {
+        placed = true;
         PlaceAt(ctx, ch, spot, feet);
         static int told = 0;
         if (told++ < 20) LOGR("onslaught: placed at random %.0f m from the player (%zu trail places)", double(Dist(spot, feet)), g_trail.size());
@@ -1281,10 +1426,13 @@ bool SpawnOne(X86Context& ctx, int wave) {
         if (told++ < 10) LOGR("onslaught: no random spot, from its spawner (%zu trail places)", g_trail.size());
         BringIn(ctx, ch);
     }
-    Alert(ctx, ch);
-    LOGR("onslaught: wave %d #%d a %s%s (class %u, health %.0f) from %016llX at %.1f %.1f %.1f, %.0f m away", wave,
-         g_made + 1, kd.label, kd.gun && !armed ? " (its gun unloaded: the spawner's own)" : "",
-         R32(R32(s + kSpawnerDesc)), double(G<float>(ch + kCharHealth)), (unsigned long long)name, double(at[0]),
+    // (user 2026-12-22: the alert brought the one just placed in to the nearest spawner in sight: five at one spot)
+    if (ai::Takes(kind)) ai::Add(ch, name, kind, kGuns[step].power, step);
+    if (kind == ai::kShadowKind) g_shadow_wave = wave, ShadowHere();
+    Alert(ctx, ch, placed);
+    LOGR("onslaught: wave %d #%d a %s%s, %s (class %u, health %.0f) from %016llX at %.1f %.1f %.1f, %.0f m away", wave,
+         g_made + 1, kd.label, (kd.gun || step) && !armed ? " (its gun unloaded: the spawner's own)" : "", step ? kGuns[step].code : kd.gun ? kd.gun : "its own",
+         R32(ch + 0x394) - 0x21, double(G<float>(ch + kCharHealth)), (unsigned long long)name, double(at[0]),
          double(at[1]), double(at[2]), double(Dist(at, feet)));
     return true;
 }
@@ -1640,6 +1788,14 @@ void Start(X86Context& ctx) {
     game::TestEvent("onslaught_start");
     // (user 2026-12-16: the border crossing's "day" was a lighter night: its sky stays night) night levels: night
     if (NightLevel(Level()) && RunsWaves()) g_look = 0, g_look_now = 0;
+    coop::npcs::EnsureEnemies(ctx);  // (now, not in the middle of a wave: a few MB read)
+    // (the riflemen's: missions 3, 4, 7 and 8 have no AK of their own. One place is kept for what the level loads later:
+    // 4 and 7 do, and with none kept all 11 were taken)
+    weapons::KeepSlots(1);
+    if (!weapons::EnsureGunModel(ctx, "AK1")) LOGR("onslaught: no room for the AK's model");
+    weapons::KeepSlots(3);
+    if (!weapons::EnsureGunModel(ctx, "P90")) LOGR("onslaught: no room for the P90's model");
+    weapons::KeepSlots(2);
     LOGR("onslaught: the time of day %s (%s)", kLookName[g_look_now.load()], kLookTime[g_look_now.load()]);
     g_anywhere = Level() != 0, g_center_set = false, g_unit_list = -1;
     g_unit_target = 0;
@@ -1667,15 +1823,64 @@ int DevPrize() {
     return pick;
 }
 
+// the shop's tick while it's up, every copy's: the choice made on the wrist, its end
+void ShopTick(X86Context& ctx, uint64_t now) {
+    if (!g_prize_up) return;
+    int pick = g_picked.exchange(-1);
+    // dev_onslaught_prize_<n>: choice n bought 3 s in, the shop closed 3 s after
+    static int dev_step = 0;
+    static uint64_t dev_phase = 0;
+    if (dev_phase != g_phase_at) dev_phase = g_phase_at, dev_step = 0;
+    if (pick < 0 && DevPrize() >= 0 && dev_step == 0 && now - g_phase_at > 3000) pick = DevPrize(), dev_step = 1;
+    else if (pick < 0 && DevPrize() >= 0 && dev_step == 1 && now - g_phase_at > 6000) pick = 7, dev_step = 2;
+    if (pick < 0 && (now - g_phase_at > kPrizeTimeoutMs || !xr::Stereo() && now - g_phase_at > 20000)) pick = 7;
+    if (pick >= 0) TakePrize(ctx, pick);
+}
+
+// our orders to one taken back: run by another copy now, or its last
+void Forget(Foe& f) {
+    ai::Drop(f.ch);
+    if (const uint32_t ctl = R32(f.ch + kCharControl); ctl && g_hold.erase(ctl + kBrain)) DropRun(ctl + kBrain);
+    f.order = Order::None, f.fire = f.los = f.sees = f.arrived = false;
+    f.burst_at = f.cover_until = f.rest_until = f.around_until = 0, f.target = 0;
+}
+
+// a joining copy: the host's enemies this copy runs, given onslaught's orders here as the host's tick gives its own
+void OwnTick(X86Context& ctx, uint64_t now) {
+    uint32_t chars[32];
+    int kinds[32];
+    const int n = coop::npcs::MineNow(chars, kinds, 32);
+    ai::Tick(ctx);
+    g_cover_this_tick = 0;
+    for (auto it = g_foes.begin(); it != g_foes.end();) {
+        const bool kept = Alive(*it) && std::find(chars, chars + n, it->ch) != chars + n;
+        if (kept) { ++it; continue; }
+        Forget(*it);
+        it = g_foes.erase(it);
+    }
+    for (int i = 0; i < n; i++) {
+        if (std::any_of(g_foes.begin(), g_foes.end(), [&](const Foe& f) { return f.ch == chars[i]; })) continue;
+        Foe f;
+        f.ch = chars[i], f.name = Name(chars[i] + kCharName), f.kind = kinds[i] < 0 ? 0 : kinds[i] & 15, f.gun = kinds[i] < 0 ? 0 : kinds[i] >> 4;
+        f.born = f.near_at = f.moved_at = f.alerted = now;
+        static constexpr Role kRoles[] = {Role::Rush, Role::Flank, Role::Cover, Role::Rush};
+        static int turn = 0;
+        f.role = kRoles[turn++ % 4];
+        g_foes.push_back(f);
+        if (ai::Takes(f.kind)) ai::Add(f.ch, f.name, f.kind, kGuns[f.gun < kGunCount ? f.gun : 0].power, f.gun);
+    }
+    if (const uint32_t p = Player()) MarkShadow(now, &G<float>(p + kCharPos));
+    for (Foe& f : g_foes) {
+        if (now - f.alerted > 5000) f.alerted = now, Alert(ctx, f.ch);
+        if (now - f.think_at > 800) f.think_at = now + uint64_t(std::uniform_int_distribution<int>(0, 200)(g_rng)), Think(ctx, f, now);
+    }
+}
+
 void WaveTick(X86Context& ctx, uint64_t now) {
     uint32_t p = Player();
     if (!p) return;
     g_cover_this_tick = 0;
-    if (now - g_play_at < 20000) {
-        // (the level's allies may come in with its first units: taken out over the first 20 s)
-        static uint64_t dropped = 0;
-        if (now - dropped > 2000) dropped = now, DropAllies(ctx);
-    }
+    ai::Tick(ctx);
     const float* feet = &G<float>(p + kCharPos);
     Trail(feet);
     // our enemies: deaths counted, the far ones kept hunting, the lost ones let go for another
@@ -1683,12 +1888,23 @@ void WaveTick(X86Context& ctx, uint64_t now) {
         Foe& f = *it;
         if (!Alive(f) || G<float>(f.ch + kCharHealth) <= 0) {
             if (const uint32_t ctl = R32(f.ch + kCharControl); ctl && g_hold.erase(ctl + kBrain)) DropRun(ctl + kBrain);
+            ai::Drop(f.ch);
             g_killed++;
             LOGR("onslaught: wave %d: a %s down (%d of %d)", g_wave.load(), kKinds[f.kind].label, g_killed, g_total);
             Award(f);
+            if (f.kind == ai::kShadowKind) Hint("YOUR SHADOW IS DOWN"), game::TestEvent("onslaught_shadow_down");
             it = g_foes.erase(it);
             continue;
         }
+        // a joining player's copy runs it (coop_npcs.cpp's Elect): no orders from here, nor let go for being far from
+        // this player
+        if (coop::npcs::Elsewhere(f.ch)) {
+            Forget(f);
+            f.near_at = now;
+            ++it;
+            continue;
+        }
+        if (ai::Takes(f.kind) && !ai::Runs(f.ch)) ai::Add(f.ch, f.name, f.kind, kGuns[f.gun < kGunCount ? f.gun : 0].power, f.gun);  // (back from another copy)
         float d = Dist(&G<float>(f.ch + kCharPos), feet);
         // dev_onslaught_kill: each one killed 8 s after it came (the waves run on without hands)
         static const bool dev_kill = Dev("dev_onslaught_kill");
@@ -1700,18 +1916,21 @@ void WaveTick(X86Context& ctx, uint64_t now) {
         if (d < kNear) f.near_at = now;
         if (now - f.alerted > 5000) f.alerted = now, Alert(ctx, f.ch);
         if (now - f.think_at > 800) f.think_at = now + uint64_t(std::uniform_int_distribution<int>(0, 200)(g_rng)), Think(ctx, f, now);
-        if (now - f.near_at > kLostMs && !kKinds[f.kind].far && !SeenByAny(ctx, &G<float>(f.ch + kCharPos))) {
+        if ((now - f.near_at > kLostMs || ai::Lost(f.ch)) && !kKinds[f.kind].far && !SeenByAny(ctx, &G<float>(f.ch + kCharPos))) {
             LOGR("onslaught: a %s %.0f m off for %llu s: let go, another made", kKinds[f.kind].label, double(d),
                  (unsigned long long)(kLostMs / 1000));
             if (const uint32_t ctl = R32(f.ch + kCharControl); ctl && g_hold.erase(ctl + kBrain)) DropRun(ctl + kBrain);
             static constexpr hle::Map kReleaseMap = hle::Make({hle::stack, hle::stack});
             hle::Call(ctx, kRelease, kReleaseMap, {R32(kPool), f.ch});
+            ai::Drop(f.ch);
+            if (f.kind == ai::kShadowKind) g_shadow_wave = 0;  // (it comes again)
             g_made--;
             it = g_foes.erase(it);
             continue;
         }
         ++it;
     }
+    MarkShadow(now, feet);
     g_left = g_total - g_killed;
     if (g_left == 1 && g_made >= g_total && g_foes.size() == 1 && Alive(g_foes[0])) {
         const float* e = &G<float>(g_foes[0].ch + kCharPos);
@@ -1776,15 +1995,17 @@ void WaveTick(X86Context& ctx, uint64_t now) {
         break;
     }
     case Phase::Prize: {
-        int pick = g_picked.exchange(-1);
-        // dev_onslaught_prize_<n>: choice n bought 3 s in, the shop closed 3 s after
-        static int dev_step = 0;
-        static uint64_t dev_phase = 0;
-        if (dev_phase != g_phase_at) dev_phase = g_phase_at, dev_step = 0;
-        if (pick < 0 && DevPrize() >= 0 && dev_step == 0 && now - g_phase_at > 3000) pick = DevPrize(), dev_step = 1;
-        else if (pick < 0 && DevPrize() >= 0 && dev_step == 1 && now - g_phase_at > 6000) pick = 7, dev_step = 2;
-        if (pick < 0 && (now - g_phase_at > kPrizeTimeoutMs || !xr::Stereo() && now - g_phase_at > 20000)) pick = 7;
-        if (pick >= 0 && TakePrize(ctx, pick)) SetPhase(Phase::Break);
+        const bool was = g_prize_up;
+        ShopTick(ctx, now);
+        if (g_prize_up) break;
+        // (user 2026-12-21: every player has a shop) the next wave waits for the partners' too, to the shop's own end;
+        // 2 s at least, for theirs to open and say so
+        if (coop::Networked() && now - g_phase_at < kPrizeTimeoutMs &&
+            (now - g_phase_at < 2000 || coop::OnslaughtPartnersShopping())) {
+            if (was) Hint("YOUR PARTNER IS STILL SHOPPING");
+            break;
+        }
+        SetPhase(Phase::Break);
         break;
     }
     case Phase::Break:
@@ -1796,6 +2017,24 @@ void WaveTick(X86Context& ctx, uint64_t now) {
 }
 
 }  // namespace
+
+// for the riflemen's own brain (ons_ai.cpp)
+namespace ai {
+bool Line(X86Context& ctx, const float* from, const float* to) { return ClearLine(ctx, from, to); }
+bool Floor(X86Context& ctx, float x, float y, float z, float& out) { return FloorAt(ctx, x, y, z, out); }
+int Players(uint32_t* chars, float (*eyes)[3]) { return Targets(chars, eyes); }
+int Difficulty() { return g_difficulty; }
+int Wave() { return g_wave.load(); }
+int Level() { return onslaught::Level(); }
+bool Weak(uint32_t player) { return PlayerWeak(player); }
+bool Throw(X86Context& ctx, uint32_t ch, const float* feet) {
+    for (Foe& f : g_foes)
+        if (f.ch == ch) return ThrowAt(ctx, f, feet);
+    return false;
+}
+}  // namespace ai
+
+uint64_t SpawnGun() { return g_spawn_gun; }
 
 int Look() { return g_look.load(); }
 std::atomic<int> g_section{1};
@@ -1902,6 +2141,27 @@ void Status(int& wave, int& left, int& lives, bool& over) {
     wave = g_wave, left = g_left, lives = g_lives, over = g_over;
 }
 
+uint8_t OverBits() {
+    return uint8_t((g_over ? 1 : 0) | (g_over && g_won ? 2 : 0) | (g_active && g_prize_up && !RunsWaves() ? 4 : 0));
+}
+
+// (kind: its own and, from bit 4 up, its gun's step: KindOf)
+bool SpawnAs(X86Context& ctx, uint32_t s, int kind) {
+    bool armed = false;
+    if (!g_active || kind < 0) return MakeAs(ctx, s, -1, armed);
+    const bool made = MakeAs(ctx, s, kind & 15, armed, kind >> 4);
+    // (a joining copy: told of the host's shadow, once a wave)
+    if (made && (kind & 15) == ai::kShadowKind && g_shadow_wave != g_wave) g_shadow_wave = g_wave, Hint("A SHADOW IS HERE: IT FIGHTS LIKE ONE OF YOU");
+    return made;
+}
+
+int KindOf(uint32_t ch) {
+    if (g_active)
+        for (const Foe& f : g_foes)
+            if (f.ch == ch) return f.kind | f.gun << 4;
+    return -1;
+}
+
 bool BlockSpawners() { return g_active; }
 
 bool BlockScript() { return g_active; }
@@ -1910,6 +2170,7 @@ bool Finishing() { return g_active && g_finishing; }
 
 uint32_t SeenTarget(uint32_t ch) {
     if (!g_active || !ch) return 0;
+    if (ai::Runs(ch)) return ai::Target(ch);
     for (const Foe& f : g_foes)
         if (f.ch == ch && f.fire && Alive(f)) return f.target;
     return 0;
@@ -1930,10 +2191,89 @@ void KillScored(uint32_t flags) { g_head_pending = (flags & 0x20) != 0; }
 
 // the control's dev commands (coop_control.cpp), game thread
 std::string DevCommand(X86Context& ctx, const std::string& what, const std::string& arg) {
+    if (what == "classes") {
+        // (on any level, onslaught or not) its enemy spawners: class, gun, and the class's own gear name (world+0x5B2C)
+        std::map<std::string, int> seen;
+        for (uint32_t s : EnemySpawners()) {
+            const uint32_t d = R32(s + kSpawnerDesc), data = R32(d + 4), own = R32(s + kSpawnerGun) | R32(s + kSpawnerGun + 4);
+            char b[96];
+            std::snprintf(b, sizeof b, "class %u gun %s", R32(d),
+                          Unpack(own ? Name(s + kSpawnerGun) : Name(data + 0x20)).c_str());
+            seen[b]++;
+        }
+        std::string out;
+        for (auto& [k, n] : seen) out += k + " x" + std::to_string(n) + "\n";
+        if (const uint32_t t = R32(R32(kWorld) + 0x5B2C))
+            for (uint32_t c = 3; c <= 9; c++)
+                if (c != 6) out += "class " + std::to_string(c) + " gear " + Unpack(Name(t + 0x2C8 + (c - (c > 6 ? 4 : 3)) * 8)) + "\n";
+        for (uint32_t c = 3; c <= 9; c++) out += "class " + std::to_string(c) + (coop::npcs::ClassReady(c) ? " ready\n" : " not here\n");
+        return out;
+    }
     if (!g_active) return "onslaught not active";
+    if (what == "look") return g_look = g_look_now = std::clamp(std::atoi(arg.c_str()), 0, 2), kLookName[g_look_now.load()];  // (tests)
+    if (what == "shadow") return Unpack(ai::FavouriteGun()) + " step " + std::to_string(ShadowGun(ctx)) + ", " + ai::Style();
+    if (what == "ai") return ai::Lines();
+    if (what == "hurts") return ai::Hurts();
+    if (what == "links") {
+        float c[3] = {};
+        std::sscanf(arg.c_str(), "%f,%f,%f", c, c + 1, c + 2);
+        return ai::Links(c);
+    }
+    if (what == "learn") return ai::Learnt();
+    if (what == "list") {  // (tests: each one, whether the player sees it, how far)
+        std::string s;
+        const uint32_t p = Player();
+        const float* pl = p ? &G<float>(p + kCharPos) : nullptr;
+        for (const Foe& f : g_foes) {
+            if (!pl || !Alive(f)) continue;
+            const float* at = &G<float>(f.ch + kCharPos);
+            const float eye[3] = {pl[0], pl[1] + 1.6f, pl[2]}, head[3] = {at[0], at[1] + (G<uint8_t>(f.ch + 0x3A1) ? 1.0f : 1.5f), at[2]};
+            char b[160];
+            std::snprintf(b, sizeof b, "%08X kind=%d los=%d d=%.1f at=%.1f,%.1f,%.1f name=%016llX\n", f.ch, f.kind, int(ClearLine(ctx, head, eye)),
+                          double(Dist(at, pl)), double(at[0]), double(at[1]), double(at[2]), (unsigned long long)f.name);
+            s += b;
+        }
+        return s.empty() ? "none" : s;
+    }
+    if (what == "difficulty") return g_difficulty = std::clamp(std::atoi(arg.c_str()), 0, 3), "set";  // (tests)
+    if (what == "killat") {  // (tests: that one, by its address)
+        const uint32_t ch = uint32_t(std::strtoul(arg.c_str(), nullptr, 16));
+        const float dir[4] = {0, 0, 1, 0};
+        for (const Foe& f : g_foes)
+            if (f.ch == ch) return coop::world::DevKill(ctx, ch, dir) ? "killed" : "not killed";
+        return "not one";
+    }
+    if (what == "bomb") {  // (tests: a grenade of the player's let fall 3 m to the side of that one)
+        const uint32_t ch = uint32_t(std::strtoul(arg.c_str(), nullptr, 16)), pool = R32(0x2D1998);
+        for (const Foe& f : g_foes) {
+            if (f.ch != ch || !pool) continue;
+            static uint32_t buf = 0;
+            if (!buf) buf = mem::AllocSystem(0x60, 16);
+            const float* at = &G<float>(ch + kCharPos);
+            const float m[20] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, at[0] + 2.5f, at[1] + 1.2f, at[2], 1, -2, 0, 0, 0};
+            std::memcpy(HostPtr(buf), m, sizeof m);
+            static constexpr hle::Map kMake = hle::Make({hle::edi, hle::stack, hle::stack, hle::stack, hle::stack});
+            hle::Call(ctx, 0x1DD000, kMake, {pool, buf, buf + 0x40, 3, 0});
+            return "dropped";
+        }
+        return "not one";
+    }
+    if (what == "wave") {  // (tests: those alive stay in the count)
+        const auto foes = g_foes;
+        StartWave(std::atoi(arg.c_str()));
+        g_foes = foes;
+        return "started";
+    }
+    if (what == "pick") return g_picked = std::atoi(arg.c_str()), g_prize_up ? "picked" : "no shop";  // (a shop choice, 0-7)
     if (what == "spawn") {
         if (g_wave == 0) StartWave(1);
-        if (!SpawnOne(ctx, std::max(1, g_wave.load()))) return "not made";
+        g_dev_kind = arg.empty() ? -1 : std::atoi(arg.c_str());  // (spawn <n>: that kind; <n>:<code> with that gun)
+        g_dev_gun = 0;
+        if (const auto at = arg.find(':'); at != std::string::npos)
+            for (int k = 1; k < kGunCount; k++) if (arg.substr(at + 1) == kGuns[k].code) g_dev_gun = k;
+        const bool one = SpawnOne(ctx, std::max(1, g_wave.load()));
+        g_dev_kind = -1, g_dev_gun = 0;
+        if (!one) return "not made";
         g_made++;
         return "made " + std::to_string(g_foes.size()) + " alive";
     }
@@ -1954,7 +2294,9 @@ std::string DevCommand(X86Context& ctx, const std::string& what, const std::stri
     }
     return "score " + std::to_string(g_score.load()) + " cash " + std::to_string(g_cash.load()) + " kills " +
            std::to_string(g_kills.load()) + " head " + std::to_string(g_headshots.load()) + " melee " +
-           std::to_string(g_melees.load()) + " wave " + std::to_string(g_wave.load());
+           std::to_string(g_melees.load()) + " wave " + std::to_string(g_wave.load()) + " left " + std::to_string(g_left.load()) + " shop " +
+           std::to_string(int(g_prize_up)) + " over " + std::to_string(int(g_over)) + " won " + std::to_string(int(g_won)) +
+           " lives " + std::to_string(g_lives.load());
 }
 
 bool NoAllies() {
@@ -2065,6 +2407,12 @@ void Tick(X86Context& ctx) {
     if (!InPlay()) return;  // paused, a menu, loading: all waits
     uint64_t now = NowMs();
     if (!g_started) Start(ctx);
+    // (the level's allies may come in with its first units, before onslaught is on: taken out over the first 30 s. On
+    // every copy: the waves' tick had it, the host's alone, and player two kept mission 1's squad, user 2026-12-14)
+    if (now - g_play_at < 30000) {
+        static uint64_t dropped = 0;
+        if (now - dropped > 2000) dropped = now, DropAllies(ctx);
+    }
     if (g_unit_target) {
         // (the waves wait: the first one's clock starts once the arena is picked)
         const bool there = coop::world::StepToUnit(ctx, g_unit_target);
@@ -2102,21 +2450,62 @@ void Tick(X86Context& ctx) {
         }
         g_left = host_left;
         int score = 0, kills = 0;
-        if (coop::OnslaughtHostScore(score, kills)) g_score = score, g_kills = kills;
+        if (coop::OnslaughtHostScore(score, kills)) {
+            // (user 2026-12-21: no store for player two) the team's points are this player's cash too, as the host's:
+            // each has all of them, to spend on their own
+            const int more = score - g_score;
+            if (more > 0) {
+                g_cash += more;
+                std::lock_guard lock(g_prize_lock);
+                g_award = "+" + std::to_string(more);
+                g_award_at = now;
+            }
+            g_score = score, g_kills = kills;
+        }
+    }
+    // (user 2026-12-10) Veblensk City Street: the museum's front door blown open just before wave 4, its hall then part of
+    // the map: its two leaves (nothing but the campaign's script broke them) and the game's own blast between them. Every
+    // copy does its own
+    if (Level() == 0 && !g_museum_open && (g_wave >= 4 || (g_wave == 3 && g_phase == Phase::Break))) {
+        g_museum_open = true;
+        const float at[3] = {-79.95f, -2.0f, 23.3f};
+        const bool a = coop::world::BreakProp(ctx, 0x90CD810C, 0x664E2800), b = coop::world::BreakProp(ctx, 0x90CD810C, 0x664D2E00);
+        // (the blast hurts: not with a player at the door)
+        if ((a || b) && Dist(at, &G<float>(Player() + kCharPos)) > 9) coop::control::Explode(ctx, at);
+        if (a || b) Hint("THE MUSEUM IS OPEN"), game::TestEvent("museum_open");
+        LOGR("onslaught: the museum's door: leaves %s, %s", a ? "blown" : "not broken", b ? "blown" : "not broken");
     }
     const bool all_out = g_down && g_lives == 0 && coop::OnslaughtPartnersOut();
     if (!g_over && (from_host ? host_over : all_out)) {
         g_over = true, g_over_at = now;
+        g_prize_up = false;
         SetPhase(Phase::Over);
-        Hint("GAME OVER AT WAVE " + std::to_string(g_wave.load()) + ": SCORE " + std::to_string(Score()));
+        // (the host's win is every player's: its words here, and the next difficulty unlocked)
+        g_won = from_host && coop::OnslaughtHostWon();
+        if (g_won) Unlock(g_difficulty);
+        Hint((g_won ? "ALL " + std::to_string(g_waves) + " WAVES SURVIVED" : "GAME OVER AT WAVE " + std::to_string(g_wave.load())) +
+             ": SCORE " + std::to_string(Score()));
         game::TestEvent("onslaught_game_over");
         LOGR("onslaught: game over at wave %d%s: score %d, kills %d", g_wave.load(), from_host ? " (the host's)" : "",
              Score(), Kills());
+    }
+    if (from_host && !g_over) {
+        // the shop here as the host's opens (every 3rd wave cleared), shut as the next wave starts
+        if (g_prize_up && host_wave != g_shop_wave) {
+            g_prize_up = false;
+            LOGR("onslaught: shop closed: the host's next wave");
+        }
+        if (host_wave > 0 && host_wave % 3 == 0 && host_left == 0 && g_shop_wave != host_wave) {
+            g_shop_wave = host_wave;
+            OfferPrize();
+        }
+        ShopTick(ctx, now);
     }
     if (!down && g_down && !g_over) g_down = false;  // up some other way (co-op's revive)
     if (g_down && !g_over && g_lives > 0 && now - g_down_at > kRespawnMs) Respawn(ctx);
     // (user 2026-12-10) over, won or lost: the end page, its title the kills and the score (Text)
     if (g_over && !g_finishing && now - g_over_at > kEndMs) Finish(ctx);
+    if (from_host) OwnTick(ctx, now);
     if (g_over || !RunsWaves()) return;
     WaveTick(ctx, now);
 }
@@ -2126,8 +2515,10 @@ void LevelReset() {
         static std::mt19937 rng{std::random_device{}()};
         g_look = int(rng() % 3), g_look_now = g_look.load();
     }
+    ai::Reset();
     if (g_active) LOGR("onslaught: the level loads again: reached wave %d", g_wave.load());
     g_active = false;
+    weapons::KeepSlots(0);
     g_started = false;
     g_foes.clear();
     g_spawner_at.clear();
@@ -2137,11 +2528,14 @@ void LevelReset() {
     g_down = false;
     g_over = false;
     g_prize_up = false;
-    g_wave = 0, g_left = 0, g_lives = kLives;
+    g_shop_wave = 0;
+    g_score = 0, g_cash = 0, g_kills = 0, g_won = false;  // (a joining copy hears these before the host's next start)
+    g_wave = 0, g_left = 0, g_lives = kLives, g_shadow_wave = 0, g_shadow_set = 0;
     g_deaths.clear();
     g_finishing = false;  // (the end page closed: restart or quit)
     g_unit_target = 0, g_unit_list = -1;
     g_disarmed = 0;
+    g_museum_open = false;
     g_known_at = 0;
     g_hold.clear();
     g_anywhere = false, g_center_set = false;
@@ -2240,6 +2634,16 @@ bool OnslaughtLastEnemy(float* at, float& distance) {
     return true;
 }
 
+// and the player's shadow
+bool OnslaughtShadow(float* at, float& distance) {
+    using namespace onslaught;
+    std::lock_guard lock(g_last_lock);
+    if (!Active() || !g_shadow_set || NowMs() - g_shadow_set > 500) return false;
+    std::memcpy(at, g_shadow_at, 12);
+    distance = g_shadow_dist;
+    return true;
+}
+
 using namespace onslaught;
 
 float OnslaughtNight() {
@@ -2260,6 +2664,23 @@ float OnslaughtNight() {
         return 0.5f;  // (user 2026-12-10: lit as mission 2's night, by the moon; was 0.34, too dark)
     }();
     return night;
+}
+
+// the mission's scripted speech unheard till the first wave (buffers.cpp: mission 2's radio talk, user 2026-12-16): no
+// enemy is there to speak before it
+bool OnslaughtHush() { return onslaught::Active() && InPlay() && g_wave == 0; }
+
+// a moon in onslaught's night sky (user 2026-12-10), not on the levels with a night of their own: its way in the world
+// (y up; the lighting's moonlight comes from it too)
+void SkyMoonSide(float* dir);  // vr_lights.cpp
+bool OnslaughtMoon(float* dir) {
+    if (!onslaught::Active() || !InPlay() || g_look_now.load() != 0 || NightLevel(Level())) return false;
+    dir[0] = 0.50f, dir[1] = 0.60f, dir[2] = 0.62f;
+#if !defined(__ANDROID__)
+    if (Level() == 6) return false;  // (Vratska Dockyard's sky has its own)
+    SkyMoonSide(dir);  // (vr_lights.cpp: on the side the level's baked shadows come from)
+#endif
+    return true;
 }
 
 // the sky's light for the screen-space lighting (vulkan.cpp): onslaught's look, or the mission's own: 3 a soft low
@@ -2299,18 +2720,18 @@ std::string OnslaughtTip() {
 bool HudShown();  // hud.cpp
 bool OnslaughtGameFont();  // ons_hud.cpp: the lines are in the game's own font now (the strips stand down)
 bool OnslaughtScoreWanted() { return onslaught::Active() && HudShown(); }
-bool OnslaughtCash() { return RunsWaves(); }  // (a joining co-op copy has none)
+bool OnslaughtCash() { return true; }  // (every copy: a joining one's from the team's score)
 
 // ons_hud.cpp's numbers (game thread, in the hud's draw): false when onslaught isn't on; cash -1 none
 bool OnslaughtHudLines(int& score, int& cash, int& lives, int& wave, int& waves, int& enemies) {
     if (!onslaught::Active()) return false;
-    score = Score(), cash = RunsWaves() ? g_cash.load() : -1, lives = g_lives, wave = g_wave, waves = g_waves;
+    score = Score(), cash = g_cash, lives = g_lives, wave = g_wave, waves = g_waves;
     enemies = std::max(0, g_left.load());
     return true;
 }
 void OnslaughtScoreLine(std::string& score, std::string& award) {
     score = "SCORE " + std::to_string(Score());
-    if (RunsWaves()) score += "   $" + std::to_string(g_cash.load());
+    score += "   $" + std::to_string(g_cash.load());
     std::lock_guard lock(g_prize_lock);
     award = NowMs() - g_award_at < 2500 ? g_award : std::string();
 }

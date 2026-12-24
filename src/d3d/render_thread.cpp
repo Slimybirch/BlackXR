@@ -216,6 +216,7 @@ public:
     }
 
     void Present(const Surface& front) override {
+        perf::TitleFrame();
         auto t = Clock::now();
         Cmd c{Op::Present};
         c.s1 = front;

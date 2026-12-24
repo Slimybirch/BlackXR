@@ -113,8 +113,18 @@ static void DumpSound(const Voice& v) {
     }
 }
 
+namespace game {
+bool OnslaughtHush();  // onslaught.cpp
+}
+
 BUFFER(Play, 4) {
     DumpSound(v);
+    // (user 2026-12-16: mission 2's radio talk at onslaught's start: a line streamed 6 s into play, before any enemy) a
+    // stream's buffer is 110336 bytes, one a channel; all the disc's speech (Speech.ssh, spch_EN.ssh) is 32000 Hz, no
+    // level's ambience quite is (32001 to 32059)
+    v.hushed = v.tag == kFormatPcm && v.channels == 1 && v.rate == 32000 && v.play_len == 110336 &&
+               ::game::OnslaughtHush();
+    if (v.hushed) LOGR("onslaught: a line of the mission's speech hushed (%u Hz)", v.rate);
     if (v.tag == kFormatXboxAdpcm && v.channels == 1) {
         Seen(v.data + v.play_start, v.play_len, v.rate);
         if (Muted(v.play_len, v.rate)) return 0;  // a gun sound the player's hands make now (left stopped: done)

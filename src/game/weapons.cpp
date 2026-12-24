@@ -5,6 +5,7 @@
 // (Guns.bin, the "<weapon>_LOD" models a dropped gun shows) of the guns it uses. So a weapon is given the game's way:
 // created from the table, put in the slot not in hand, and switched to as the d-pad does; a bank the level lacks is
 // read from another level's folder, and a world model it lacks from another level's Guns.bin.
+#include "game/coop_npcs.h"
 #include "game/weapons.h"
 
 #include <algorithm>
@@ -48,6 +49,7 @@ constexpr uint32_t kTextureDicts = 0xC64;
 constexpr uint32_t kModelDicts = 0xC90;
 constexpr int kDictSlots = 11;
 constexpr int kDictSlotsKept = 3;  // left free for the level's own later loads
+int g_slots_kept = kDictSlotsKept;  // (onslaught keeps 1 or 2; NOTES 2026-12-22)
 // guest functions
 constexpr uint32_t kCreateWeapon = 0x1CEE10;  // edi the manager; (owner, type, 0) -> the weapon
 constexpr uint32_t kFreeWeapon = 0x1C9B90;    // edi the manager, edx the weapon
@@ -85,7 +87,8 @@ constexpr uint32_t kAmmoMax = 999;
 // weapon and its data
 constexpr uint32_t kWeaponType = 0;  // byte: index in the table
 constexpr uint32_t kWeaponAnim = 0xD8;        // the first person animation id, 0 when idle (0x19 attach, 0x1A detach)
-constexpr uint32_t kWeaponSuppressed = 0x108;  // 1 while the suppressor is on (found by diffing snapshots)
+constexpr uint32_t kWeaponSuppressed = 0x108;  // 1 while the suppressor is on (found by diffing snapshots); a byte: the next, +0x109,
+                                               // is 1 through an automatic's burst (read as a word, any gun was "silenced" firing)
 constexpr uint32_t kWeaponData = 0xEC;
 constexpr uint32_t kWeaponMagazine = 0xF4;  // the main fire's magazine, +0xF8 the alternate fire's
 constexpr uint32_t kMagazineData = 8;
@@ -396,7 +399,7 @@ bool EnsureModel(X86Context& ctx, uint64_t key, bool silver) {
         if (!pick || (g.silver == silver && pick->silver != silver)) pick = &g;
     }
     if (!pick) return false;
-    if (FreeSlots(res + kTextureDicts) <= kDictSlotsKept || FreeSlots(res + kModelDicts) <= kDictSlotsKept) return false;
+    if (FreeSlots(res + kTextureDicts) <= g_slots_kept || FreeSlots(res + kModelDicts) <= g_slots_kept) return false;
     std::vector<uint8_t> d;
     if (!LoadGameFile(pick->path, d) || d.size() < 16) return false;
     if (!pick->buffer) pick->buffer = mem::AllocContiguous(uint32_t(d.size()), 0, 0xFFFFFFFF, 0x1000);
@@ -487,7 +490,7 @@ void Refresh() {
             bool plain = false, supp = false;
             for (int i = 0; i < slots; i++)
                 if (uint32_t w = Slot(l, i))
-                    if (G<uint8_t>(w + kWeaponType) == t) (R32(w + kWeaponSuppressed) ? supp : plain) = true;
+                    if (G<uint8_t>(w + kWeaponType) == t) (G<uint8_t>(w + kWeaponSuppressed) ? supp : plain) = true;
             bool can = SuppSupportedCode(CodeOf(name));
             v.choices.push_back({Label(name), t, can ? plain : plain || supp});
             if (can) v.choices.push_back({Label(name) + " + Suppressor", t | 0x100, supp});  // 0x100: with the suppressor
@@ -542,15 +545,15 @@ void DoGive(X86Context& ctx, int code) {
     // weapon switch), and one in the other slot with the same suppressor state is left alone
     std::string shown = Label(name) + (suppressed ? " + Suppressor" : "");
     if (uint32_t in_hand = R32(l.inventory + kInvHeld); in_hand && G<uint8_t>(in_hand + kWeaponType) == type) {
-        if ((R32(in_hand + kWeaponSuppressed) != 0) == suppressed) return SetStatus(shown + " is already in hand");
-        W32(in_hand + kWeaponSuppressed, suppressed ? 1 : 0);
+        if ((G<uint8_t>(in_hand + kWeaponSuppressed) != 0) == suppressed) return SetStatus(shown + " is already in hand");
+        G<uint8_t>(in_hand + kWeaponSuppressed) = suppressed ? 1 : 0;
         g_applied[in_hand] = type;
         if (!old) return SetStatus(shown + " set in hand (sound changes after a weapon switch)");
         W32(l.inventory + kInvRequest, 2);  // out and back in: the sound is chosen when a weapon comes out
         g_swap_back = in_hand;
         return SetStatus(shown + " set");
     }
-    if (old && G<uint8_t>(old + kWeaponType) == type && (R32(old + kWeaponSuppressed) != 0) == suppressed)
+    if (old && G<uint8_t>(old + kWeaponType) == type && (G<uint8_t>(old + kWeaponSuppressed) != 0) == suppressed)
         return SetStatus(shown + " is already in the other slot");
     // the gun made first: a full pool keeps the old one
     uint32_t edi = ctx.edi;
@@ -567,7 +570,7 @@ void DoGive(X86Context& ctx, int code) {
         ctx.edx = edx;
     }
     W32(slots + uint32_t(other) * 4, weapon);
-    W32(weapon + kWeaponSuppressed, suppressed ? 1 : 0);  // before it comes out: the sound is chosen then
+    G<uint8_t>(weapon + kWeaponSuppressed) = suppressed ? 1 : 0;  // before it comes out: the sound is chosen then
     g_applied[weapon] = type;
     FillWeapon(l, weapon, false);
     W32(l.inventory + kInvRequest, 2);  // out it comes, as the d-pad brings it
@@ -822,7 +825,7 @@ void WeaponDump(const Level& l) {
         dumped = false;
         last_flag = 0xFFFFFFFF;
     }
-    uint32_t flag = R32(w + kWeaponSuppressed);
+    uint32_t flag = G<uint8_t>(w + kWeaponSuppressed);
     bool idle = !R32(w + kWeaponAnim) && R32(l.inventory + kInvBusy) != 0x13;  // +0xB4 is 6 for a rifle at rest
     if (!idle || t - since < 2.5) return;
     if (dumped && flag == last_flag) return;
@@ -937,8 +940,8 @@ void AutoSuppressor(const Level& l) {
     g_applied[w] = type;
     if (type >= l.count) return;
     std::string code = CodeOf(Decode(EntryKey(l, type)));
-    if (!g_supp_codes.count(code) || R32(w + kWeaponSuppressed)) return;
-    W32(w + kWeaponSuppressed, 1);
+    if (!g_supp_codes.count(code) || G<uint8_t>(w + kWeaponSuppressed)) return;
+    G<uint8_t>(w + kWeaponSuppressed) = 1;
     DiagLog("weapons: suppressor on for %s (weapon %08X)", code.c_str(), unsigned(w));
 }
 
@@ -1035,7 +1038,7 @@ int SuppressorHeld(uint32_t& weapon) {
     if (!weapon || R32(l.inventory + kInvRequest) || weapon != R32(l.inventory + kInvSwitchTo)) return -1;  // switching
     LoadSuppressorCodes();
     if (!SuppSupportedType(l.manager, G<uint8_t>(weapon + kWeaponType))) return -1;
-    return R32(weapon + kWeaponSuppressed) ? 1 : 0;
+    return G<uint8_t>(weapon + kWeaponSuppressed) ? 1 : 0;
 }
 
 // the game's pickup message (0x12B510: ecx the kind, al the type, dl 0, the hud's message list pushed, as 0x1BEDE5
@@ -1059,8 +1062,8 @@ bool CancelSuppressorAttach() {
     uint32_t anim = R32(w + kWeaponAnim);
     bool running = anim == 0x17 || anim == 0x19;
     if (running) W32(w + kWeaponAnim, 0);
-    bool on = R32(w + kWeaponSuppressed) != 0;
-    if (on) W32(w + kWeaponSuppressed, 0);
+    bool on = G<uint8_t>(w + kWeaponSuppressed) != 0;
+    if (on) G<uint8_t>(w + kWeaponSuppressed) = 0;
     return running || on;
 }
 
@@ -1079,7 +1082,7 @@ bool RequestSuppressorAnim(bool attach) {
 void SetSuppressorHeld(bool on) {
     Level l;
     uint32_t w = ReadLevel(l) ? R32(l.inventory + kInvHeld) : 0;
-    if (w) W32(w + kWeaponSuppressed, on ? 1 : 0);
+    if (w) G<uint8_t>(w + kWeaponSuppressed) = on ? 1 : 0;
 }
 
 // this level's play: seconds since its weapon manager was first seen (each load makes a new one; a pause keeps it),
@@ -1155,7 +1158,7 @@ void DevGive(X86Context& ctx) {
     bool supp = want.size() > 2 && want.compare(want.size() - 2, 2, "+S") == 0;
     if (supp) want.resize(want.size() - 2);
     uint32_t held = R32(l.inventory + kInvHeld);
-    if (weapons::HeldCode() == want && (!supp || (held && R32(held + kWeaponSuppressed)))) {
+    if (weapons::HeldCode() == want && (!supp || (held && G<uint8_t>(held + kWeaponSuppressed)))) {
         if (!got) got = now;
         // (20 s each while the game's reloads are recorded, dev_dumpreload: three of its reload taps a gun)
         static const double hold = std::filesystem::exists(app::ExeDir() / "dev_dumpreload") ? 20 : 10;
@@ -1192,10 +1195,12 @@ std::string DevDropPickup(X86Context& ctx, const std::string& want) {
     const uint32_t pm = R32(0x2D0D64);
     if (!pm) return "error no pickup manager";
     static uint32_t buf = 0;
-    if (!buf) buf = mem::AllocSystem(64, 16);
+    if (!buf) buf = mem::AllocSystem(96, 16);
     float m[16];
     std::memcpy(m, HostPtr(l.player + 0xD0), 64);  // right, up, forward, the eye
-    float v[12] = {m[12] + m[8] * 1.5f, m[13] - 1.0f, m[14] + m[10] * 1.5f, 1, 0, 0, 0, 0, m[8], m[9], m[10], 0};
+    // (its place is a matrix: right, up, forward, position; the position alone fell out of the level from 0 0 0)
+    float v[24] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, m[12] + m[8] * 1.5f, m[13] - 1.0f, m[14] + m[10] * 1.5f, 1,
+                   0, 0, 0, 0, m[8], m[9], m[10], 0};
     std::memcpy(HostPtr(buf), v, sizeof(v));
     // (as the hook does: its world model loaded first, and the drop's time for dev_dumpworld)
     if (!DropHasModel(ctx, pm, uint8_t(type))) return "error no world model for " + want;
@@ -1203,14 +1208,15 @@ std::string DevDropPickup(X86Context& ctx, const std::string& want) {
                         std::chrono::steady_clock::now().time_since_epoch()).count());
     const uint32_t eax = ctx.eax;
     ctx.eax = pm;
-    uint32_t r = CallGuest(ctx, 0x1E0EB0, {uint32_t(type), buf, buf + 16, buf + 32, 30});
+    uint32_t r = CallGuest(ctx, 0x1E0EB0, {uint32_t(type), buf, buf + 64, buf + 80, 30});
     ctx.eax = eax;
-    LOGR("weapons: dev drop of %s (type %d) as a pickup at %.2f %.2f %.2f: %08X", want.c_str(), type, v[0], v[1], v[2], r);
+    LOGR("weapons: dev drop of %s (type %d) as a pickup at %.2f %.2f %.2f: %08X", want.c_str(), type, v[12], v[13], v[14], r);
     return "dropped " + want;
 }
 
 // game thread, each menu and HUD tick (hooks.cpp MenuTick)
 namespace game { void VrSilencerTick(); }  // vr_silencer.cpp
+namespace game { void SkyLightTick(X86Context& ctx); }  // vr_lights.cpp: whether the sky's light reaches the player
 namespace game { void VrReticleTick(X86Context& ctx); }  // vr_gun.cpp: the reticle's ray
 namespace game { void VrWallTick(X86Context& ctx); }  // vr_gun.cpp: the gun out of walls
 // dev_invreq N: once 25 s into a level, the inventory's request (+0x38) set to N, then the request, its busy word
@@ -1265,7 +1271,7 @@ void DevInvReq() {
     }
     if (fired && now - fired < (want == 0 ? 60 : 6)) {
         uint32_t w = R32(l.inventory + kInvHeld);
-        uint32_t v[3] = {R32(l.inventory + kInvRequest), R32(l.inventory + kInvBusy), w ? R32(w + kWeaponSuppressed) : 0};
+        uint32_t v[3] = {R32(l.inventory + kInvRequest), R32(l.inventory + kInvBusy), w ? uint32_t(G<uint8_t>(w + kWeaponSuppressed)) : 0u};
         if (std::memcmp(v, last, sizeof(v))) {
             std::memcpy(last, v, sizeof(v));
             LOGR("weapons: dev_invreq +%.2f s: request %u busy 0x%X suppressed %u", now - fired, v[0], v[1], v[2]);
@@ -1367,6 +1373,9 @@ void WeaponsTick(X86Context& ctx) {
     }
     game::VrWallTick(ctx);
     game::VrReticleTick(ctx);
+#if !defined(__ANDROID__)
+    game::SkyLightTick(ctx);
+#endif
     DevGive(ctx);
     if (int type = g_give.exchange(-1); type >= 0) DoGive(ctx, type);
     if (g_fill.exchange(false)) DoFill();
@@ -1415,6 +1424,19 @@ X86_FUNC(sub_001FBCE0) {
     uint32_t name = R32(ctx.esp + 8);
     __imp__sub_001FBCE0(ctx, base);
     if (ctx.eax || !name) return;
+    uint32_t packages[2];
+    for (int i = 0, n = coop::npcs::PackageTextures(packages); i < n; i++) {
+        uint32_t esi = ctx.esi;
+        ctx.esi = packages[i];
+        uint32_t texture = CallGuest(ctx, kFindInTextures, {name});
+        ctx.esi = esi;
+        if (texture) {
+            static int told = 0;
+            if (told++ < 3) LOGR("weapons: a texture found in a character package");
+            ctx.eax = texture;
+            return;
+        }
+    }
     for (const GunsFile& g : GunsFiles()) {
         if (!g.dicts[0]) continue;
         uint32_t esi = ctx.esi;
@@ -1466,7 +1488,7 @@ X86_FUNC(sub_001CEE10) {
     if (!ctx.eax) return;
     g_applied.erase(ctx.eax);
     if (want) {
-        W32(ctx.eax + kWeaponSuppressed, 1);
+        G<uint8_t>(ctx.eax + kWeaponSuppressed) = 1;
         g_applied[ctx.eax] = type;
     }
 }
@@ -1481,6 +1503,12 @@ X86_FUNC(sub_0012B510) {
 namespace weapons {
 // onslaught's prize (onslaught.cpp): a gun by its table code given as the panel gives one, into the slot not in
 // hand; game thread. false when there's no level or the code isn't in the table
+bool DevSwap() {  // (coop_control.cpp "swap", tests)
+    Level l;
+    if (!ReadLevel(l)) return false;
+    W32(l.inventory + kInvRequest, 2);
+    return true;
+}
 bool GiveCode(X86Context& ctx, const std::string& code) {
     Level l;
     if (!ReadLevel(l)) return false;
@@ -1493,6 +1521,13 @@ bool GiveCode(X86Context& ctx, const std::string& code) {
 }
 
 // a gun's world model (BG1_<code>_LOD) for an enemy to carry: from another level's Guns.bin when this one lacks it
+// a gun's world model is in already
+bool HasGunModel(X86Context& ctx, const std::string& code) {
+    const uint32_t res = R32(kResources);
+    const uint64_t key = Encode("BG1_" + code + "_LOD");
+    return res && CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)}) != 0;
+}
+void KeepSlots(int n) { g_slots_kept = n > 0 ? n : kDictSlotsKept; }
 bool EnsureGunModel(X86Context& ctx, const std::string& code) {
     uint32_t world = R32(kWorld);
     return world && EnsureWorldModel(ctx, "BG1_" + code, G<uint8_t>(world + kWorldSilver) != 0);

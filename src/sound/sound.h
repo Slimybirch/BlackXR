@@ -83,6 +83,7 @@ struct Voice {
     std::deque<Packet> packets;
     // levels
     float volume = 1;
+    bool hushed = false;  // played unheard (onslaught's start: the mission's radio talk, buffers.cpp)
     bool host = false;  // the host's own (host_voice.cpp): not the game's, not under the room's game gain
     float headroom = 1;
     uint8_t nbins = 0;

@@ -55,4 +55,7 @@ struct Counters {
 };
 const Counters& Count();
 
+// a unit's prop of kind 3 (a door leaf) destroyed as the game does it, whatever damage it takes, and the partners told
+bool BreakProp(X86Context& ctx, uint32_t hi, uint32_t lo);
+
 }  // namespace coop::world

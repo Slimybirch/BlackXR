@@ -408,6 +408,14 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
             put(std::to_string(onslaught::Section()) + (known ? " OF " + std::to_string(known) : std::string()));
             break;
         }
+        case 21:  // ENEMY AI (user 2026-12-22): the riflemen's new brain or the old one; a guest has the host's
+            if (step) {
+                std::lock_guard<std::recursive_mutex> ui(app::UiLock());
+                Opt().onslaught_ai = !Opt().onslaught_ai;
+                app::Save();
+            }
+            put(Opt().onslaught_ai ? "NEW (TEST)" : "OLD");
+            break;
         case 19:  // CONNECTION: DIRECT IP or ROOM CODE (user 2026-12-16), changed while not in a game
             if (step && !s.running && !s.pending) {
                 std::lock_guard<std::recursive_mutex> ui(app::UiLock());

@@ -60,7 +60,18 @@ extern std::atomic<int> g_alt_eye;  // below: the eye the next frame draws, the 
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "vk_shader.h"
+#include "game/vr_chest.h"
+#include "game/vr_lights.h"
 #include "xr.h"
+
+#ifdef _WIN32
+// (declared here: windows.h's macros clash with the names below)
+extern "C" __declspec(dllimport) void* __stdcall GetCurrentThread();
+extern "C" __declspec(dllimport) int __stdcall GetThreadTimes(void*, uint64_t*, uint64_t*, uint64_t*, uint64_t*);
+#else
+#include <sys/resource.h>
+#include <time.h>
+#endif
 
 namespace app {
 void SetPanelPass(bool on);  // src/common/menu.cpp: imgui is drawing the settings panel's own image
@@ -87,7 +98,7 @@ float VrVignette();     // vr_body.cpp: the comfort vignette's darkening now, 0.
 float OnslaughtNight();      // onslaught.cpp: the world's light at night (0 not night), any thread
 float OnslaughtNightTint();  // and how far toward the moonlit colour
 bool ExplosionLight(float* pos, float* rgb, float& radius);  // vr_lights.cpp: the newest blast's light, any thread
-int SkyLook();  // onslaught.cpp: the sky's light, 0 the moon, 1 overcast, 2 the sun; any thread
+bool OnslaughtMoon(float* dir);  // onslaught.cpp: the moon's way in the world while there's one to draw
 bool VrScopeWanted();                    // vr_gun.cpp: a scoped gun held up near the eye
 bool VrScopeEye(xr::EyeView& ev);        // vr_gun.cpp: the scope's view (its camera at the eyepiece, down the barrel)
 bool VrScopeLens(int eye, float* lens);  // vr_gun.cpp: where its glass is in an eye's image (the filter's lens, lens2)
@@ -127,6 +138,12 @@ bool VrDropToCapture(uint32_t& id, int* rows, int& nrows);
 void VrDropCaptured(uint32_t id, bool ok);
 int VrDropsLive(uint32_t* ids, int max);
 bool VrDropBones(uint32_t id, float yaw, float pitch, const float* frame, float (*c)[4]);
+bool VrChestModel(const ChestRow& r, int* rows, int& nrows, const uint8_t*& verts, uint32_t& vbytes, const uint16_t*& idx,
+                  uint32_t& count, int& own);  // vr_gun.cpp: the magazines on the chest
+void VrChestMeasure(ChestKind kind, const uint8_t* v, uint32_t stride, uint32_t bytes, float* mid, float* up);
+bool VrChestBones(const ChestRow& r, int i, const float* mid_m, const float* up_m, float yaw, float pitch,
+                  const float* frame, float (*c)[4]);
+bool VrChestAkRounds(const ChestRow& r, const uint8_t*& verts, uint32_t& vbytes, const uint16_t*& idx, uint32_t& count);
 }
 
 namespace gpu {
@@ -364,6 +381,7 @@ float3 Frame(float2 uv) {
 }
 
 float4 psplain(O i) : SV_Target { return float4(Frame(i.uv), 1); }
+float4 psbase(O i) : SV_Target { return float4(Fetch(i.uv), 1); }  // no overlay here (Lean 'o')
 
 float4 pscrt(O i) : SV_Target {
     float2 cc = i.uv * 2 - 1;
@@ -430,18 +448,23 @@ float4 pscolor(O i) : SV_Target {
 }
 )";
 
-// the screen-space lighting (PCVR, user 2026-12-17: sun and moon light with shadows, "TimeSplitters-style"): over
-// a copy of an eye's frame and its depth, before the gun and the hud. Each pixel back to the game's view space (inv:
-// the final clip to it, rows; fwd: back, rows; vp the host viewport its draws used), its surface's way from its
-// neighbours' places, lit from sun.xyz (view space, toward the light) by suncol (rgb, w the light left in shadow),
-// sun.w how much; shadowed where a step toward the light passes behind what the depth image holds (screen-space
-// shadows, opts.y metres long); ambient occlusion from 8 neighbours (opts.x how much); opts.z 1: a debug view
+// the screen-space lighting (PCVR and Steam Frame, user 2026-12-17: sun and moon light with shadows, "TimeSplitters-
+// style"; 2026-12-23: each level's own sky light, explosions and muzzle flashes in it): over a copy of an eye's frame
+// and its depth, before the gun's clear or the hud. Each pixel back to the game's view space (inv: the final clip to it,
+// rows; fwd: back, rows; vp the host viewport its draws used), its surface's way from its neighbours' places, lit from
+// sun.xyz (view space, toward the light) by suncol (rgb, w the light left in shadow), sun.w how much; shadowed where a
+// step toward the light passes behind what the depth image holds (screen-space shadows, opts.y metres long); ambient
+// occlusion from its neighbours (opts.x how much); lpos/lcol the point lights (view space and reach; colour and core
+// size), lopt their wrap and shadows; opts.z 1: a debug view, opts.w the governor's quality; hs the small image's size
+// and how many times smaller it is, the lights' number
 const char* kLightHlsl = R"(
-cbuffer B : register(b1) { float4 inv0, inv1, inv2, inv3, fwd0, fwd1, fwd2, fwd3, vp, sun, suncol, opts, hs; };
+cbuffer B : register(b1) {
+    float4 inv0, inv1, inv2, inv3, fwd0, fwd1, fwd2, fwd3, vp, sun, suncol, opts, hs;
+    float4 lpos[4], lcol[4], lopt[4];
+};
 Texture2D img : register(t0);
 Texture2D<float> dep : register(t1);
-SamplerState ls : register(s0);
-SamplerState ps : register(s1);
+Texture2D fac : register(t2);
 struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
 O vs(uint id : SV_VertexID) {
     O o;
@@ -462,78 +485,146 @@ float3 ToPx(float3 v) {
     float2 nd = h.xy / h.w;
     return float3(vp.x + (nd.x + 1) * 0.5 * vp.z, vp.y + (1 - nd.y) * 0.5 * vp.w, h.w);
 }
-float Noise(float2 p) { return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
-// the light's factor on the colour at a full-resolution pixel (1 where nothing's lit: the sky, off the viewport);
-// opts.w the governor's quality: 3 24 shadow steps and 8 ao taps, 2 12 and 4, 1 8 and none
-float3 Factor(float2 px) {
+bool Off(float2 px) { return px.x < vp.x || px.y < vp.y || px.x > vp.x + vp.z || px.y > vp.y + vp.w; }
+// a step's place in its stride: a 4x4 pattern, each of the 16 once, so the filter up (4x4) leaves none of it in either
+// eye (a random one per pixel left grain that differed between them)
+float Jitter(float2 p) {
+    static const float b[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+    uint2 q = uint2(p) & 3;
+    return (b[q.y * 4 + q.x] + 0.5) / 16;
+}
+// 1 free, 0 hidden: `steps` steps from c (its surface's way n) toward L, `len` metres in all, denser near it
+float March(float3 c, float3 n, float3 L, float len, int steps, float jit) {
+    for (int k = 1; k <= steps; k++) {
+        float f = (k - 1 + jit) / steps;
+        float t = len * f * f + 0.02;
+        float3 q = c + n * 0.04 + L * t;
+        float3 qp = ToPx(q);
+        if (qp.z <= 0.05 || Off(qp.xy)) break;
+        float sz = Depth(qp.xy);
+        if (sz >= 0.99999) continue;
+        float3 s = ViewPos(qp.xy, sz);
+        // (user 2026-12-21: wrong shadows near the player) the gun, the hands and the arms are in the depth by now
+        // (drawn before the hud): within arm's reach of the eye nothing casts, their screen-space shadows swam over
+        // the floor and walls with the head and hands
+        if (length(s) < 1.1) continue;
+        float gap = q.z - s.z;
+        if (gap > 0.03 + t * 0.03 && gap < 1.5 + t * 0.2) {
+            // weaker toward the picture's edge, where the other eye may not see what casts it
+            float2 e = min(qp.xy - vp.xy, vp.xy + vp.zw - qp.xy) / vp.zw;
+            return 1 - smoothstep(0, 0.06, min(e.x, e.y));
+        }
+    }
+    return 1;
+}
+// the light's factor on the colour at a full-resolution pixel (1 where nothing's lit: the sky, off the viewport), and
+// its distance ahead in a. p the small image's pixel. opts.w the governor's quality, 3 the most
+float4 Factor(float2 px, float2 p) {
     float z = Depth(px);
-    if (z >= 0.99999 || z <= 0 || px.x < vp.x || px.y < vp.y || px.x > vp.x + vp.z || px.y > vp.y + vp.w) return 1;
+    if (z >= 0.99999 || z <= 0 || Off(px)) return float4(1, 1, 1, 1e4);
     float3 c = ViewPos(px, z);
     float3 r = At(px + float2(1, 0)), l = At(px - float2(1, 0)), d = At(px + float2(0, 1)), u = At(px - float2(0, 1));
     float3 dx = abs(r.z - c.z) < abs(c.z - l.z) ? r - c : c - l;
     float3 dy = abs(d.z - c.z) < abs(c.z - u.z) ? d - c : c - u;
-    float3 n = normalize(cross(dx, dy));
+    float3 n = cross(dx, dy);
+    n = dot(n, n) > 1e-20 ? normalize(n) : -normalize(c);
     if (dot(n, c) > 0) n = -n;
     float3 L = sun.xyz;
-    float jit = Noise(px);
-    int steps = opts.w >= 3 ? 24 : opts.w >= 2 ? 12 : 8;
-    int taps = opts.w >= 3 ? 8 : opts.w >= 2 ? 4 : 0;
-    // screen-space shadow: steps toward the light, denser near the surface
-    float shadow = 1;
-    for (int k = 1; k <= steps; k++) {
-        float f = (k - 1 + jit) / steps;
-        float t = opts.y * f * f + 0.02;
-        float3 q = c + n * 0.04 + L * t;
-        float3 qp = ToPx(q);
-        if (qp.z <= 0.05 || qp.x < vp.x || qp.y < vp.y || qp.x > vp.x + vp.z || qp.y > vp.y + vp.w) break;
-        float sz = Depth(qp.xy);
-        if (sz >= 0.99999) continue;
-        float3 s = ViewPos(qp.xy, sz);
-        float gap = q.z - s.z;
-        if (gap > 0.03 + t * 0.03 && gap < 1.5 + t * 0.2) { shadow = 0; break; }
-    }
+    float jit = Jitter(p);
+    int q = int(opts.w + 0.5);
+    int steps = q >= 3 ? 20 : q == 2 ? 12 : 10;
+    int taps = q >= 3 ? 8 : q == 2 ? 6 : 4;
+    float nl = saturate(dot(n, L));
+    // (turned away, it's dark already: no steps)
+    float shadow = nl > 0.001 && sun.w > 0 ? March(c, n, L, opts.y, steps, jit) : opts.z > 0.5 ? 0 : 1;
     // ambient occlusion: neighbours out to half a metre
     float ao = 0;
-    if (taps > 0) {
+    {
         float rad = clamp(length(ToPx(c + float3(0.5, 0, 0)).xy - ToPx(c).xy), 2, 80);
         for (int a = 0; a < taps; a++) {
             float ang = a * 2.39996 + jit * 6.2832;
             float2 sp = px + float2(cos(ang), sin(ang)) * rad * (a + 1) / taps;
-            float3 s = At(sp);
-            float3 v = s - c;
+            float3 v = At(sp) - c;
             float dl = length(v);
             ao += saturate(dot(n, v / max(dl, 1e-3)) - 0.15) * saturate(1 - dl / 1.0);
         }
         ao /= taps;
     }
     ao = 1 - opts.x * ao;
-    float lit = saturate(dot(n, L)) * shadow;
-    if (opts.z > 0.5) return float3(lit, shadow, ao) * 0.5;  // (debug: shown at twice this)
-    return lerp(float3(1, 1, 1), (suncol.w + suncol.rgb * lit) * ao, sun.w);
+    float lit = nl * shadow;
+    if (opts.z > 0.5 && opts.z < 1.5) return float4(lit, shadow, ao, abs(c.z));
+    // (gone by 200 m: what's out there is mostly the level's haze, lit it stood out from the sky)
+    float3 f = lerp(float3(1, 1, 1), (suncol.w + suncol.rgb * lit) * ao, sun.w * (1 - smoothstep(50, 200, abs(c.z))));
+    // the point lights: inverse square past their core, to nothing at their reach, by how the surface faces them
+    float3 pl = 0;
+    int count = int(hs.w + 0.5);
+    int lsteps = q >= 3 ? 12 : q == 2 ? 8 : 6;
+    for (int k = 0; k < count; k++) {
+        float3 v = lpos[k].xyz - c;
+        float dist = length(v);
+        if (dist >= lpos[k].w) continue;
+        v /= max(dist, 1e-3);
+        float w = dist / lpos[k].w;
+        w = 1 - w * w * w * w;
+        float core = lcol[k].w;
+        float a = w * w / (1 + dist * dist / (core * core));
+        float face = dot(n, v);
+        // (a wide light reaches a little round the corner)
+        face = saturate((face + lopt[k].x) / (1 + lopt[k].x));
+        float s = 1;
+        if (lopt[k].y > 0 && face > 0.001 && dist > core * 0.5)
+            s = 0.2 + 0.8 * March(c, n, v, min(dist - core * 0.4, 14), lsteps, jit);  // (some comes back off what's round it)
+        // (the gun and the hands, by the eye and by their own flash: less, or they'd burn out)
+        if (length(c) < 1.1) a *= 0.35;
+        pl += lcol[k].rgb * a * (0.12 + 0.88 * face * s);
+    }
+    if (opts.z > 1.5) return float4(pl * 0.25, abs(c.z));
+    return float4(f + pl, abs(c.z));
 }
-// full resolution: the colour lit in one pass
+float4 pslighthalf(O i) : SV_Target {
+    float2 p = floor(i.p.xy);
+    return Factor(p * hs.z + 0.5, p);
+}
+float3 Lit(float3 col, float3 f) {
+    if (opts.z > 0.5) return f;
+    // the picture by its light; and where a flash or a blast falls, some of what the surface would give back lit well: on
+    // a night level the picture is near black already, and a muzzle flash times that was nothing
+    float3 e = max(f - 1.35, 0);
+    return saturate(col * f + e / (1 + 0.5 * max(e.r, max(e.g, e.b))) * 0.4 * col / (max(col.r, max(col.g, col.b)) + 0.15));
+}
+// full resolution (dev_lightfull)
 float4 pslight(O i) : SV_Target {
     float2 px = floor(i.p.xy) + 0.5;
     float4 col = img.Load(int3(px, 0));
-    float3 f = Factor(px);
-    if (opts.z > 0.5) return float4(f * 2, 1);
-    return float4(saturate(col.rgb * f), col.a);
+    return float4(Lit(col.rgb, Factor(px, floor(i.p.xy)).rgb), col.a);
 }
-// half resolution: the factor of each 2x2 block's corner pixel, halved into 0..1
-float4 pslighthalf(O i) : SV_Target {
-    float2 px = floor(i.p.xy) * 2 + 0.5;
-    return float4(saturate(Factor(px) * 0.5), 1);
-}
-// and the colour times it, filtered up (img the colour, fac the half-resolution factor)
-Texture2D fac : register(t2);
-SamplerState fs : register(s2);
+// the colour times the small image's factor, from the 4x4 round it that lie on the pixel's own surface: by their
+// distance against what the surface's slope makes it there, so nothing bleeds over an edge
 float4 pslightup(O i) : SV_Target {
     float2 px = floor(i.p.xy) + 0.5;
     float4 col = img.Load(int3(px, 0));
-    if (Depth(px) >= 0.99999) return col;
-    float3 f = fac.SampleLevel(fs, i.uv * hs.xy, 0).rgb * 2;
-    if (opts.z > 0.5) return float4(f, 1);
-    return float4(saturate(col.rgb * f), col.a);
+    float z = Depth(px);
+    if (z >= 0.99999 || z <= 0 || Off(px)) return col;
+    float c = abs(ViewPos(px, z).z);
+    float r = abs(At(px + float2(1, 0)).z) - c, l = c - abs(At(px - float2(1, 0)).z);
+    float d = abs(At(px + float2(0, 1)).z) - c, u = c - abs(At(px - float2(0, 1)).z);
+    float2 slope = float2(abs(r) < abs(l) ? r : l, abs(d) < abs(u) ? d : u);
+    float2 at = floor(i.p.xy) / hs.z;
+    float2 first = floor(at - 1);
+    float3 sum = 0, near_f = 1;
+    float total = 0, near_d = 1e9;
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) {
+            float2 p = clamp(first + float2(x, y), 0, hs.xy - 1);
+            float4 s = fac.Load(int3(p, 0));
+            float2 o = p * hs.z + 0.5 - px;
+            float off = abs(s.a - (c + dot(slope, o)));
+            float w = saturate(1 - off / (0.03 + 0.02 * c));
+            sum += s.rgb * w;
+            total += w;
+            if (off < near_d) near_d = off, near_f = s.rgb;
+        }
+    return float4(Lit(col.rgb, total > 0.01 ? sum / total : near_f), col.a);
 }
 )";
 
@@ -844,8 +935,53 @@ struct Image {
     uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool depth = false, stencil = false;
+    // a clear of the whole image waiting for its next rendering's load op (Lean 'c'): 1 colour or depth, 2 stencil
+    uint8_t clear = 0;
+    VkClearValue clear_to{};
     explicit operator bool() const { return image != VK_NULL_HANDLE; }
 };
+
+// the Quest's leaner frame (user 2026-12-23: "smooth as butter and pretty"), each part a letter so one can be left out to
+// compare: s the eyes' targets in the eye's shape, g the glow's small targets at the game's size, c whole clears as load
+// ops, d the depth kept attached through draws without it, t small targets made readable between passes, r the right
+// eye's draws from the left's preparation, v the resolution's governor by the measured gpu and cpu times,
+// o the frame's last step plain but where the reticle, icon, scope or silencer are. On the Quest all; elsewhere none. A file dev_lean holds the letters instead
+bool Lean(char part) {
+    static const std::string on = [] {
+        std::string v;
+        std::ifstream f(app::ExeDir() / "dev_lean");
+        if (f) {
+            std::getline(f, v);
+            LOGR("vulkan: dev_lean \"%s\"", v.c_str());
+            return v;
+        }
+#ifdef __ANDROID__
+        v = "sgcdtrvo";
+#endif
+        return v;
+    }();
+    return on.find(part) != std::string::npos;
+}
+
+// this thread's cpu time so far, ms (waits aren't in it)
+double ThreadCpuMs() {
+#ifdef _WIN32
+    uint64_t made, ended, kernel, user;  // FILETIMEs, 100 ns
+    return GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user) ? double(kernel + user) * 1e-4 : 0;
+#else
+    timespec ts{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) * 1e-6;
+#endif
+}
+std::atomic<uint64_t> g_title_us{0};  // the game thread's cpu time since the last report (perf::TitleFrame)
+
+// the frame's measures since the last report, and since dynres last asked (render thread)
+struct PerfSum {
+    double gpu = 0, gpu_worst = 0, kind[5] = {}, cpu = 0, eye[2] = {};
+    uint32_t gpu_n = 0, frames = 0, draws = 0, again = 0, big = 0, small = 0, cleared = 0;
+};
+PerfSum g_perf_sum, g_perf_ask;
 
 struct Buffer {
     VkBuffer buf = VK_NULL_HANDLE;
@@ -1313,6 +1449,26 @@ struct VrShaderHooks : gpu::ShaderHooks {
                "    outc.rgb += (outc.rgb * (0.3 + 0.7 * face) + 0.25 * face) * lt[54].rgb * a;\n"
                // dev_lightdebug (w 2): red the reach, green the facing, blue the distance in tens of metres
                "    if (lt[54].w > 1.5) outc.rgb = float3(a, face, saturate(dist / 10));\n"
+               "}\n"
+               // onslaught's moon on the sky (w under 0; 53 its way in the view): a disc 3 degrees over with darker seas,
+               // and a glow round it
+               "if (lt[54].w < 0) {\n"
+               "    float4 vr = lt[55];\n"
+               "    float4 nd = float4(2 * (i.pos.x - vr.x) / vr.z - 1, 1 - 2 * (i.pos.y - vr.y) / vr.w, i.pos.z, 1);\n"
+               "    float4 hv = float4(dot(lt[49], nd), dot(lt[50], nd), dot(lt[51], nd), dot(lt[52], nd));\n"
+               "    float3 dir = normalize(hv.xyz / hv.w);\n"
+               "    float3 m = lt[53].xyz;\n"
+               "    float3 mx = normalize(cross(float3(0, 1, 0.01), m)), my = cross(m, mx);\n"
+               "    float2 q = float2(dot(dir - m, mx), dot(dir - m, my)) / 0.026;\n"
+               "    float d = dot(dir, m) > 0 ? length(q) : 1000;\n"
+               "    float seas = saturate(1.1 - length((q - float2(-0.32, 0.38)) / float2(0.42, 0.34)))\n"
+               "               + saturate(1.1 - length((q - float2(0.28, 0.30)) / float2(0.34, 0.30)))\n"
+               "               + saturate(1.1 - length((q - float2(-0.45, -0.12)) / float2(0.30, 0.46)))\n"
+               "               + saturate(1.1 - length((q - float2(0.50, -0.05)) / float2(0.22, 0.28)));\n"
+               "    float3 face = float3(0.90, 0.94, 1.0) * (1 - 0.30 * saturate(seas)) * (1 - 0.18 * d * d);\n"
+               "    float disc = 1 - smoothstep(0.94, 1.04, d);\n"
+               "    float glow = 0.30 * exp(-max(d - 1, 0) * 0.55) + 0.10 * exp(-max(d - 1, 0) * 0.12);\n"
+               "    outc.rgb = lerp(outc.rgb + glow * float3(0.42, 0.58, 0.95), face, disc);\n"
                "}\n"
                "outc.rgb = saturate(outc.rgb);\n";
     }
@@ -1797,7 +1953,12 @@ private:
         size_t pool_at = 0;  // the descriptor pool sets come from
         std::unordered_map<uint64_t, VkDescriptorSet> sets;
         VkSemaphore acquire = VK_NULL_HANDLE;
+        // the gpu's times: 0 the frame's start, then a pair a rendering
+        VkQueryPool times = VK_NULL_HANDLE;
+        uint32_t times_n = 0;
+        std::vector<std::array<uint8_t, 3>> passes;  // kind, its first and last time
     };
+    static constexpr uint32_t kTimes = 200;
     struct Alloc {
         VkBuffer buf;
         VkDeviceSize off;
@@ -1835,6 +1996,7 @@ private:
     void Destroy(Buffer& b);
     void Retire(Image& im) {
         if (rend_color_ == &im || rend_depth_ == &im) EndRender("retire");
+        ForgetFresh(&im);
         if (im) CurrentFrame().images.push_back(im);
         im = {};
     }
@@ -1858,6 +2020,50 @@ private:
     void EndRender(const char* why = "other");
     std::unordered_map<std::string, uint32_t> breaks_;  // why the big renderings ended (the frame rate hunt)
     bool RenderingBig() const;
+    // Lean and the measures
+    void FrameTimesBegin();
+    void FrameTimesTake(Frame& f);
+    void PassTime(bool begin, int kind);
+    void PassEnded();
+    void PerfReport();
+    int pass_time_ = -1;  // the rendering being timed, in the frame's passes
+    double cpu_mark_ = 0, cpu_eye_mark_ = 0;
+    void FlushClear(Image& im);
+    Image* fresh_[6] = {};  // small targets drawn since the last big rendering: made readable before the next (Lean 't')
+    void ForgetFresh(const Image* im) {
+        for (Image*& f : fresh_)
+            if (f == im) f = nullptr;
+    }
+    void NoteDrawn(bool real_depth);
+    // the big renderings of an eye in order, and which went on to want their depth last frame (Lean 'd')
+    uint32_t big_no_ = 0;
+    bool want_depth_[3][32] = {};
+    bool pass_real_depth_ = false;
+    float scale_x_ = 1.0f;  // the view's targets across: scale_, or in the eye's shape (Lean 's')
+    float ScaleAcross(float scale) const;
+    // a left eye's draw kept for the right (Lean 'r'): the same mesh, constants, textures and pipeline, its own matrix
+    struct Again {
+        bool ok = false;
+        uint64_t gen = 0;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDeviceSize vc = 0, dc = 0;
+        VkBuffer vb[16];
+        VkDeviceSize vo[16];
+        VkBuffer ib = VK_NULL_HANDLE;
+        VkDeviceSize io = 0;
+        uint32_t buffers = 0, index_count = 0, draw_count = 0;
+        int32_t base = 0, lit = -1;  // lit: its constants kept (again_c_), an explosion's light on it
+        bool index16 = false, has_rt = false, has_ds = false, kept_ds = false, pretransformed = false;
+    };
+    std::vector<Again> again_;
+    std::vector<DrawConstants> again_c_;
+    size_t again_at_ = 0;
+    uint64_t upload_gen_ = 0;  // the upload ring started over: what was in it is gone
+    void DrawFull(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices, Again* keep);
+    bool DrawAgain(const State& s, const Again& r);
+    void DrawState(const State& s, GuestExtent size, float W, float H);
+    bool BlastLight(const State& s, GuestExtent size, const float* eye_m, bool listed, DrawConstants& c);
     int seq_left_ = -1;  // one frame's renderings logged in order, 40 s in (the frame rate hunt)
     // without dynamic rendering: render passes that only load and store, and framebuffers per pair of views
     VkRenderPass Pass(VkFormat color, VkFormat depth, bool clear = false);
@@ -1890,7 +2096,11 @@ private:
     void LightPass(int e);
     void LightPasses() { LightPass(0), LightPass(1); }
     void LightGovern();
+    bool LightOn() const;
     int light_level_ = 3;  // the governor's quality, 0 off to 3 full
+    bool light_timed_ = false;  // the renderings now are the lighting's (PassTime's kind 4)
+    double gov_gpu_ = 0, gov_light_ = 0;  // the gpu's time since the governor last looked, and the lighting's in it
+    uint32_t gov_n_ = 0;
     float light_fade_ = 0;  // 0..1: in once play has settled
     uint64_t light_frame_ = 1, light_done_[2] = {0, 0};  // presents, and the one each eye was last lit in
     Image light_half_[2];  // the half-resolution factor, an eye each
@@ -1945,6 +2155,7 @@ private:
     // stereo: each eye its own render targets, the other eye's waiting in other_targets_ until BeginEye swaps them
     bool stereo_ = false;
     int eye_ = 0;
+    bool final_whole_ = false;  // (dev_finalshot)
     bool alt_frame_ = false;  // this frame's replay was one eye's alone (render thread: SetAltFrame)
   public:
     void SetAltFrame(bool on) { alt_frame_ = on; }
@@ -2103,6 +2314,9 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     Begin();
     ui_ = InitUi();
     scale_ = app::RenderScale(guest_h_);
+    scale_x_ = ScaleAcross(scale_);
+    LOGR("vulkan: dynamic rendering %d, timeline %d, gpu times %d", int(dynamic_), int(timeline_ok_), int(frames_[0].times != VK_NULL_HANDLE));
+    FrameTimesBegin();
     LOGI("vulkan: %ux%u guest, %ux%u screen, render scale %.3f", width, height, swap_extent_.width,
          swap_extent_.height, scale_);
     return true;
@@ -2175,6 +2389,8 @@ bool VulkanBackend::PickDevice() {
         vkGetPhysicalDeviceProperties(pd, &p);
         LOGR("GPU: %s, Vulkan %u.%u.%u, driver %08X", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion),
              VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion);
+        // (a gpu inside the headset, the Steam Frame's: the lighting starts at its cheapest and climbs if there's room)
+        if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) light_level_ = 1;
         if (p.apiVersion < VK_API_VERSION_1_1) {
             LOGE("vulkan: %s is below Vulkan 1.1", p.deviceName);
             continue;
@@ -2491,6 +2707,12 @@ bool VulkanBackend::CreateFrames() {
             return false;
         VkSemaphoreCreateInfo bi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VK_CHECK(vkCreateSemaphore(dev_, &bi, nullptr, &f.acquire));
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = kTimes;
+        if (!xr_ || !props_.limits.timestampComputeAndGraphics || props_.limits.timestampPeriod <= 0 ||
+            vkCreateQueryPool(dev_, &qi, nullptr, &f.times) != VK_SUCCESS)
+            f.times = VK_NULL_HANDLE;
     }
     return true;
 }
@@ -2740,6 +2962,7 @@ void VulkanBackend::WaitValue(uint64_t v) {
 // the frame's garbage freed and its pools reset, once the GPU is past it
 void VulkanBackend::ResetFrame(Frame& f) {
     WaitValue(f.value);
+    upload_gen_++;
     for (Image& im : f.images) Destroy(im);
     for (Buffer& b : f.buffers) Destroy(b);
     f.images.clear();
@@ -2795,7 +3018,102 @@ void VulkanBackend::Submit(bool wait, bool present) {
     }
 }
 
+// a whole clear still waiting, done now: something other than a rendering is about to read or write the image
+void VulkanBackend::FlushClear(Image& im) {
+    if (!im.clear) return;
+    BeginRender(im.depth ? nullptr : &im, im.depth ? &im : nullptr);
+    EndRender("clear flushed");
+}
+
+// ---- the frame's measures
+
+void VulkanBackend::FrameTimesBegin() {
+    Frame& f = CurrentFrame();
+    f.times_n = 0;
+    f.passes.clear();
+    pass_time_ = -1;
+    if (!f.times) return;
+    vkCmdResetQueryPool(Cb(), f.times, 0, kTimes);
+    vkCmdWriteTimestamp(Cb(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f.times, f.times_n++);
+}
+
+// around a rendering: 0 the big targets with depth, 1 without, 2 the small ones, 3 the headset's images, 4 the lighting's
+void VulkanBackend::PassTime(bool begin, int kind) {
+    Frame& f = CurrentFrame();
+    if (!f.times) return;
+    if (begin) {
+        pass_time_ = -1;
+        if (f.times_n + 2 > kTimes) return;
+        pass_time_ = int(f.passes.size());
+        f.passes.push_back({uint8_t(kind), uint8_t(f.times_n), uint8_t(f.times_n)});
+        vkCmdWriteTimestamp(Cb(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, f.times, f.times_n++);
+    } else if (pass_time_ >= 0) {
+        f.passes[size_t(pass_time_)][2] = uint8_t(f.times_n);
+        vkCmdWriteTimestamp(Cb(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.times, f.times_n++);
+        pass_time_ = -1;
+    }
+}
+
+// a rendering just ended, its attachments still noted
+void VulkanBackend::PassEnded() {
+    // begun with its depth on a guess that nothing came to use
+    if (rend_color_ && rend_depth_ && !pass_real_depth_ && RenderingBig() && big_no_ < 32)
+        want_depth_[std::clamp(eye_, 0, 2)][big_no_] = false;
+    PassTime(false, 0);
+}
+
+// a finished frame's times (the GPU is past it)
+void VulkanBackend::FrameTimesTake(Frame& f) {
+    if (!f.times || f.times_n < 3) return;
+    uint64_t q[kTimes];
+    if (vkGetQueryPoolResults(dev_, f.times, 0, f.times_n, f.times_n * sizeof(uint64_t), q, sizeof(uint64_t),
+                              VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+        return;
+    const double ms = double(props_.limits.timestampPeriod) * 1e-6;
+    uint64_t last = 0;
+    double kind[5] = {};
+    for (const auto& p : f.passes) {
+        if (p[2] <= p[1]) continue;
+        last = std::max(last, q[p[2]]);
+        if (q[p[2]] > q[p[1]]) kind[p[0]] += double(q[p[2]] - q[p[1]]) * ms;
+    }
+    if (last <= q[0]) return;
+    const double all = double(last - q[0]) * ms;
+    if (all > 500) return;  // (the headset slept)
+    for (PerfSum* s : {&g_perf_sum, &g_perf_ask}) {
+        s->gpu += all, s->gpu_n++;
+        s->gpu_worst = std::max(s->gpu_worst, all);
+        for (int i = 0; i < 5; i++) s->kind[i] += kind[i];
+    }
+    if (all < 40) gov_gpu_ += all, gov_light_ += kind[4], gov_n_++;  // (a longer one's a load or a hitch, not the scene)
+}
+
+// each present: this thread's cpu time over the frame, and every 5 s the measures in the log
+void VulkanBackend::PerfReport() {
+    const double cpu = ThreadCpuMs();
+    if (cpu_mark_ > 0)
+        for (PerfSum* s : {&g_perf_sum, &g_perf_ask}) s->cpu += cpu - cpu_mark_, s->frames++;
+    cpu_mark_ = cpu;
+    static auto since = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    const double el = std::chrono::duration<double>(now - since).count();
+    if (el < 5 || !g_perf_sum.frames) return;
+    since = now;
+    const PerfSum& s = g_perf_sum;
+    const double n = s.frames, g = std::max(s.gpu_n, 1u);
+    LOGR("perf: %.1f fps, eyes %ux%u at %u%%%s; gpu %.1f ms (worst %.1f): scene %.1f, post %.1f, small %.1f, headset %.1f, lighting %.2f; "
+         "render cpu %.1f ms (left %.1f, right %.1f), game cpu %.1f; draws %.0f, %.0f from the left's; renderings %.1f big, "
+         "%.1f small, %.1f clears loaded",
+         n / el, uint32_t(std::lround(guest_w_ * scale_x_)), uint32_t(std::lround(guest_h_ * scale_)), dynres::Percent(),
+         alt_frame_ ? ", in turns" : "", s.gpu / g, s.gpu_worst, s.kind[0] / g, s.kind[1] / g, s.kind[2] / g, s.kind[3] / g, s.kind[4] / g,
+         s.cpu / n, s.eye[0] / n, s.eye[1] / n, double(g_title_us.exchange(0)) / 1000.0 / n, s.draws / n, s.again / n, s.big / n,
+         s.small / n, s.cleared / n);
+    g_perf_sum = {};
+}
+
 void VulkanBackend::Transition(Image& im, VkImageLayout to) {
+    if (im.clear && to != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && to != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+        FlushClear(im);
     if (im.layout == to) return;
     if (rendering_ && RenderingBig()) {
         char why[96];
@@ -2804,6 +3122,7 @@ void VulkanBackend::Transition(Image& im, VkImageLayout to) {
                       &im == rend_color_ || &im == rend_depth_ ? "its own" : "another", im.w, im.h, int(to));
         breaks_[why]++;
         if (dynamic_) end_rendering_(Cb()); else vkCmdEndRenderPass(Cb());
+        PassEnded();
         rendering_ = false;
         rend_color_ = rend_depth_ = nullptr;
     }
@@ -2828,6 +3147,11 @@ void VulkanBackend::Transition(Image& im, VkImageLayout to) {
 // has the same ones
 void VulkanBackend::BeginRender(Image* color, Image* depth) {
     if (rendering_ && color == rend_color_ && depth == rend_depth_) return;
+    const Image* size_of = color ? color : depth;
+    const bool big_one = size_of && size_of->w * size_of->h >= 1000000;
+    // the pass under way turned out to want the depth it began without: begun with it next frame
+    if (Lean('d') && rendering_ && color && color == rend_color_ && !rend_depth_ && depth && RenderingBig() && big_no_ < 32)
+        want_depth_[std::clamp(eye_, 0, 2)][big_no_] = true;
     if (seq_left_ > 0) {
         seq_left_--;
         LOGR("vulkan: seq: begin %ux%u%s + %ux%u%s", color ? color->w : 0, color ? color->h : 0, color ? "" : "(none)",
@@ -2841,10 +3165,25 @@ void VulkanBackend::BeginRender(Image* color, Image* depth) {
                       color ? "" : " depth only", depth ? "" : " no depth");
         breaks_[why]++;
         if (dynamic_) end_rendering_(Cb()); else vkCmdEndRenderPass(Cb());
+        PassEnded();
         rendering_ = false;
         rend_color_ = rend_depth_ = nullptr;
     }
     EndRender();
+    if (big_one) {
+        big_no_++;
+        pass_real_depth_ = false;
+        // the small targets just drawn are read next, in this rendering: their barriers now, not in its middle (each one
+        // there ends it, and the whole eye is stored and loaded again)
+        for (Image*& f : fresh_) {
+            if (f && f->image && f->layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && f != color)
+                Transition(*f, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            f = nullptr;
+        }
+        g_perf_sum.big++;
+    } else {
+        g_perf_sum.small++;
+    }
     {
         // every 5 s: renderings begun, and those on the scene's big targets (each one loads and stores the whole
         // target on a tiled GPU: the frame rate hunt, NOTES 2026-11-25)
@@ -2877,6 +3216,7 @@ void VulkanBackend::BeginRender(Image* color, Image* depth) {
     VkPipelineStageFlags st = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     vkCmdPipelineBarrier(Cb(), st, st, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    PassTime(true, light_timed_ ? 4 : !big_one ? 2 : depth ? 0 : 1);
     rendering_ = true;
     rend_color_ = color;
     rend_depth_ = depth;
@@ -2893,6 +3233,7 @@ void VulkanBackend::BeginRender(Image* color, Image* depth) {
     }
     VkRenderingAttachmentInfoKHR ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
     VkRenderingAttachmentInfoKHR da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
+    VkRenderingAttachmentInfoKHR sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR};
     VkRenderingInfoKHR ri{VK_STRUCTURE_TYPE_RENDERING_INFO_KHR};
     Image* any = color ? color : depth;
     ri.renderArea = {{0, 0}, {any->w, any->h}};
@@ -2900,7 +3241,10 @@ void VulkanBackend::BeginRender(Image* color, Image* depth) {
     if (color) {
         ca.imageView = color->attach;
         ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca.loadOp = color->clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca.clearValue = color->clear_to;
+        if (color->clear) g_perf_sum.cleared++;
+        color->clear = 0;
         ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ri.colorAttachmentCount = 1;
         ri.pColorAttachments = &ca;
@@ -2908,10 +3252,15 @@ void VulkanBackend::BeginRender(Image* color, Image* depth) {
     if (depth) {
         da.imageView = depth->attach;
         da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-        da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        da.clearValue = depth->clear_to;
+        sa = da;
+        da.loadOp = depth->clear & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        sa.loadOp = depth->clear & 2 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        if (depth->clear) g_perf_sum.cleared++;
+        depth->clear = 0;
         ri.pDepthAttachment = &da;
-        if (depth->stencil) ri.pStencilAttachment = &da;
+        if (depth->stencil) ri.pStencilAttachment = &sa;
     }
     begin_rendering_(Cb(), &ri);
 }
@@ -2929,6 +3278,7 @@ void VulkanBackend::EndRender(const char* why) {
         end_rendering_(Cb());
     else
         vkCmdEndRenderPass(Cb());
+    PassEnded();
     rendering_ = false;
     rend_color_ = rend_depth_ = nullptr;
 }
@@ -3360,9 +3710,20 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth) {
     t.gw = gw;
     t.gh = gh;
     // (the scope's view at the game's own size: its picture is small in the eye)
-    const float sc = eye_ == stereo::kScopeEye ? 1.0f : scale_;
-    t.w = std::max(1u, uint32_t(std::lround(gw * sc)));
-    t.h = std::max(1u, uint32_t(std::lround(gh * sc)));
+    const bool scope = eye_ == stereo::kScopeEye;
+    // (Lean: the view and its small copies; shadow maps and the like keep the scale)
+    const bool view = stereo_ && uint64_t(gw) * guest_h_ == uint64_t(gh) * guest_w_;
+    float sx = scope ? 1.0f : view ? scale_x_ : scale_, sy = scope ? 1.0f : scale_;
+    // the glow's and the blur's small targets at the game's own size, as blackVR has them on the Quest (MIT, Daniele
+    // Pusceddu): ten times fewer pixels in each of their dozen passes, and no wide taps
+    if (view && gw < guest_w_ && Lean('g')) sx = sy = 1.0f;
+    t.w = std::max(1u, uint32_t(std::lround(gw * sx)));
+    t.h = std::max(1u, uint32_t(std::lround(gh * sy)));
+    {
+        static std::set<std::array<uint32_t, 5>> told;
+        if (told.size() < 64 && told.insert({gw, gh, t.w, t.h, depth}).second)
+            LOGR("vulkan: target %ux%u of the game's at %ux%u%s", gw, gh, t.w, t.h, depth ? ", depth" : "");
+    }
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                               (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     if (!CreateImage(t.img, depth ? depth_fmt_ : kBgra, t.w, t.h, 1, 1, 1, usage, VK_IMAGE_VIEW_TYPE_2D)) {
@@ -3499,53 +3860,73 @@ void VulkanBackend::LightPass(int e) {
     if (!rt || !ds || rt->w != ds->w || rt->h != ds->h || !rt->img || !ds->img) return;
     static const bool off = std::filesystem::exists(app::ExeDir() / "dev_nolighting");
     static const bool debug = std::filesystem::exists(app::ExeDir() / "dev_lightingdebug");
-    if (off) return;
-    // the sky's light: the moon's on night levels and onslaught's night, else the sun's (::game::SkyLook)
-    const int look = ::game::SkyLook();
-    if (light_level_ <= 0 || light_fade_ <= 0) return;  // (the governor's off, or play not settled yet)
-    // toward the light, y up (a guess, the same everywhere but the evening's low sun)
-    float world_dir[3] = {0.35f, 0.82f, 0.45f};
-    if (look == 3) world_dir[0] = 0.62f, world_dir[1] = 0.38f, world_dir[2] = 0.69f;
-    float k[52] = {};
+    static const bool debug_points = std::filesystem::exists(app::ExeDir() / "dev_lightpoints");  // the point lights alone, a quarter
+    if (off || !::game::Opt().vr_lighting) return;  // (VR GRAPHICS: LIGHTING, user 2026-12-20)
+    if (light_level_ <= 0) return;  // (the governor's off)
+    // the sky's light, this level's own, once a frame: both eyes the same
+    float k[100] = {};
     std::memcpy(k, light_inv_[e], 64);
     std::memcpy(k + 16, light_fwd_[e], 64);
     std::memcpy(k + 32, light_vp_[e], 16);
-    float len = std::sqrt(world_dir[0] * world_dir[0] + world_dir[1] * world_dir[1] + world_dir[2] * world_dir[2]);
+    const float* V = light_v_[e];
+    const float eye[3] = {-(V[12] * V[0] + V[13] * V[1] + V[14] * V[2]), -(V[12] * V[4] + V[13] * V[5] + V[14] * V[6]),
+                          -(V[12] * V[8] + V[13] * V[9] + V[14] * V[10])};
+    static float sky_dir[3], sky_rgb[3], sky_shade = 1;
+    static ::game::SceneLight lights[4];
+    static int light_count = 0;
+    static uint64_t asked = ~0ull;
+    if (asked != light_frame_) {
+        asked = light_frame_;
+        ::game::SkyLight(sky_dir, sky_rgb, sky_shade);
+        light_count = ::game::SceneLights(eye, lights, light_level_ >= 3 ? 4 : light_level_ == 2 ? 3 : 2);
+    }
+    if (light_fade_ <= 0 && !light_count) return;  // (play not settled yet)
     float lv[3];
-    for (int j = 0; j < 3; j++)
-        lv[j] = (world_dir[0] * light_v_[e][j] + world_dir[1] * light_v_[e][4 + j] + world_dir[2] * light_v_[e][8 + j]) / len;
+    for (int j = 0; j < 3; j++) lv[j] = sky_dir[0] * V[j] + sky_dir[1] * V[4 + j] + sky_dir[2] * V[8 + j];
     float ll = std::sqrt(lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2]);
     for (int j = 0; j < 3; j++) k[36 + j] = lv[j] / (ll > 0 ? ll : 1);
     k[39] = light_fade_;
-    if (look == 0) k[40] = 0.2f, k[41] = 0.26f, k[42] = 0.4f, k[43] = 0.88f;  // the moon's: blue, the shade 0.88 (was 0.33 0.41 0.6, 0.82: too blue)
-    else if (look == 1) k[40] = 0.3f, k[41] = 0.31f, k[42] = 0.33f, k[43] = 0.85f;  // overcast: weak, grey
-    else if (look == 3) k[40] = 0.5f, k[41] = 0.34f, k[42] = 0.2f, k[43] = 0.86f;  // the evening's: soft, low, orange
-    else k[40] = 0.62f, k[41] = 0.55f, k[42] = 0.42f, k[43] = 0.78f;  // the sun's: warm
-    // (user 2026-12-17: always half resolution with the governor; full was too dear. dev_lightfull: full, to compare)
+    std::memcpy(k + 40, sky_rgb, 12);
+    k[43] = sky_shade;
+    // (always small with the governor, user 2026-12-17: full was too dear. dev_lightfull: full, to compare)
     static const bool full = std::filesystem::exists(app::ExeDir() / "dev_lightfull");
     const bool half = !full;
-    k[44] = 0.55f, k[45] = 8.0f, k[46] = debug ? 1.0f : 0.0f, k[47] = float(half ? light_level_ : 3);
+    const uint32_t div = light_level_ >= 2 ? 2 : 3;
+    k[44] = 0.55f, k[45] = 8.0f, k[46] = debug ? 1.0f : debug_points ? 2.0f : 0.0f, k[47] = float(light_level_);
+    k[51] = float(light_count);
+    for (int i = 0; i < light_count; i++) {
+        const ::game::SceneLight& l = lights[i];
+        for (int j = 0; j < 3; j++) k[52 + i * 4 + j] = l.pos[0] * V[j] + l.pos[1] * V[4 + j] + l.pos[2] * V[8 + j] + V[12 + j];
+        k[52 + i * 4 + 3] = l.reach * kUnitsPerMetre;
+        std::memcpy(k + 68 + i * 4, l.rgb, 12);
+        k[68 + i * 4 + 3] = l.core * kUnitsPerMetre;
+        k[84 + i * 4] = l.wrap, k[84 + i * 4 + 1] = l.shadows ? 1.0f : 0.0f;
+    }
     Alloc cb = Constants(k, sizeof(k));
     VkPipeline pipe = FullScreenPipeline(kLightHlsl, half ? "pslightup" : "pslight", rt->img.fmt, VK_FORMAT_UNDEFINED, false);
-    VkPipeline hpipe = half ? FullScreenPipeline(kLightHlsl, "pslighthalf", VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_UNDEFINED, false)
+    VkPipeline hpipe = half ? FullScreenPipeline(kLightHlsl, "pslighthalf", VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_UNDEFINED, false)
                             : VK_NULL_HANDLE;
     if (!pipe || (half && !hpipe)) return;
     EndRender("light");
     Image* cc = Feedback(*rt);
     Image* dc = Feedback(*ds);
     if (!cc || !dc) return;
-    const VkSampler samplers[4] = {point_, point_, linear_, point_};
+    const VkSampler samplers[4] = {point_, point_, point_, point_};
+    light_timed_ = true;
     if (half) {
-        // the factor at half resolution (its image made again when the eye's size changes)
+        // the factor and its distance in the small image (made again when the eye's size changes)
         // (grown only, the GPU idle first: dynamic resolution changes the eyes' size often)
-        const uint32_t hw = (rt->w + 1) / 2, hh = (rt->h + 1) / 2;
+        const uint32_t hw = (rt->w + div - 1) / div, hh = (rt->h + div - 1) / div;
+        const uint32_t mw = (rt->w + 1) / 2, mh = (rt->h + 1) / 2;  // (made for the largest of its sizes)
         Image& hi = light_half_[e];  // (each eye its own: one shared, the light flickered, user 2026-12-17)
-        if (hi && (hi.w < hw || hi.h < hh)) vkDeviceWaitIdle(dev_), Destroy(hi);
-        if (!hi && !CreateImage(hi, VK_FORMAT_R8G8B8A8_UNORM, hw, hh, 1, 1, 1,
+        if (hi && (hi.w < mw || hi.h < mh)) vkDeviceWaitIdle(dev_), Destroy(hi);
+        if (!hi && !CreateImage(hi, VK_FORMAT_R16G16B16A16_SFLOAT, mw, mh, 1, 1, 1,
                                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-                                         VK_IMAGE_VIEW_TYPE_2D))
+                                         VK_IMAGE_VIEW_TYPE_2D)) {
+            light_timed_ = false;
             return;
-        k[48] = float(hw) / float(hi.w), k[49] = float(hh) / float(hi.h);
+        }
+        k[48] = float(hw), k[49] = float(hh), k[50] = float(div);
         cb = Constants(k, sizeof(k));
         const VkImageView hv[4] = {cc->view, dc->view, dummy_[0].view, VK_NULL_HANDLE};
         VkDescriptorSet hset = Set(hv, samplers);
@@ -3567,22 +3948,51 @@ void VulkanBackend::LightPass(int e) {
     SetScissor(0, 0, int32_t(rt->w), int32_t(rt->h));
     vkCmdDraw(Cb(), 3, 1, 0, 0);
     EndRender("light done");
+    light_timed_ = false;
     static int told = 0;
-    if (told < 4) told++, LOGR("lighting: pass on %ux%u%s, look %d, light in view %.2f %.2f %.2f", rt->w, rt->h,
-                               half ? " at half resolution" : "", look, k[36], k[37], k[38]);
+    if (told < 4)
+        told++, LOGR("lighting: pass on %ux%u%s, quality %d, toward the light %.2f %.2f %.2f, colour %.2f %.2f %.2f, shade %.2f",
+                     rt->w, rt->h, half ? div == 2 ? " at half" : " at a third" : "", light_level_, sky_dir[0], sky_dir[1], sky_dir[2],
+                     sky_rgb[0], sky_rgb[1], sky_rgb[2], sky_shade);
+    static int told_points = 0;
+    if (light_count && e == 0 && told_points < 12)
+        told_points++, LOGR("lighting: %d point lights, the first %.1f %.1f %.1f, %.2f %.2f %.2f, reach %.0f", light_count,
+                            lights[0].pos[0], lights[0].pos[1], lights[0].pos[2], lights[0].rgb[0], lights[0].rgb[1],
+                            lights[0].rgb[2], lights[0].reach);
 }
 
-// the lighting's governor (HALF RES + GOVERNOR on): each second of presents against the headset's rate (60 off it);
-// a second under 92% of it takes the quality a step down (3 full, 2 fewer shadow steps and ao taps, 1 no ao, 0 off),
-// five in a row at 98% a step back up. A frame over 250 ms is a load or a pause: that second isn't measured
+// the pass does the point lights this frame (else a blast lights the world's draws as they're drawn: the Quest's way)
+bool VulkanBackend::LightOn() const {
+#if defined(__ANDROID__)
+    return false;
+#else
+    static const bool off = std::filesystem::exists(app::ExeDir() / "dev_nolighting");
+    return !off && light_level_ > 0 && ::game::Opt().vr_lighting;
+#endif
+}
+
+// the lighting's governor: each second, by the gpu's own time against the headset's rate (60 off it). Late with the gpu
+// near its limit: a step down (3 half size, 20 shadow steps; 2 fewer steps; 1 a third, fewer still; 0 off, blasts then
+// lit as they're drawn). Room for the next step for 3 seconds: a step up, waited for longer each time one didn't hold.
+// Late with the gpu idle is the cpu's doing: nothing here would help, it stays. A frame over 250 ms is a load or a
+// pause: that second isn't measured
 void VulkanBackend::LightGovern() {
+#if defined(__ANDROID__)
+    return;  // (no pass there)
+#endif
     using clock = std::chrono::steady_clock;
     static clock::time_point start = clock::now(), last = start;
     static uint32_t frames = 0;
     static int held = 0;
     const auto now = clock::now();
-    // dev_lightnogovern: half resolution held at full quality (the simulator never holds the headset's rate)
-    static const bool hold = std::filesystem::exists(app::ExeDir() / "dev_lightnogovern");
+    // dev_lightnogovern: held at its best, or at the step the file has in it (1 to 3)
+    static const int hold = [] {
+        std::ifstream f(app::ExeDir() / "dev_lightnogovern");
+        int step = 3;
+        if (!f) return 0;
+        if (int v = 0; f >> v) step = std::clamp(v, 1, 3);
+        return step;
+    }();
     // play settled: 2 s of frames with the world drawn, then faded in over 1 s (loads, menus and films have none)
     static clock::time_point world_since = clock::now();
     if (frame_world_ == 0) {
@@ -3593,7 +4003,7 @@ void VulkanBackend::LightGovern() {
     light_fade_ = std::clamp(std::chrono::duration<float>(clock::now() - world_since).count() - 2.0f, 0.0f, 1.0f);
 
     if (hold) {
-        light_level_ = 3;
+        light_level_ = hold;
         start = last = now, frames = 0, held = 0;
         return;
     }
@@ -3605,9 +4015,29 @@ void VulkanBackend::LightGovern() {
     const float rate = xr_ ? xr::DisplayHz() : 60.0f;
     start = now, frames = 0;
     const int was = light_level_;
-    if (fps < rate * 0.92f) light_level_ = std::max(0, light_level_ - 1), held = 0;
-    else if (fps >= rate * 0.98f && ++held >= 5) light_level_ = std::min(3, light_level_ + 1), held = 0;
-    if (light_level_ != was) LOGR("lighting: governor %d -> %d (%.0f fps of %.0f)", was, light_level_, fps, rate);
+    static int wait = 3, up_ago = 1000;
+    up_ago++;
+    const double gpu = gov_n_ ? gov_gpu_ / gov_n_ : 0, own = gov_n_ ? gov_light_ / gov_n_ : 0, budget = 1000.0 / rate;
+    gov_gpu_ = gov_light_ = 0, gov_n_ = 0;
+    if (gpu > 0) {
+        // the next step's cost: about 1.6 times this one's (a guess at first: 5% of a frame)
+        const double more = light_level_ ? own * 0.6 : budget * 0.05;
+        if (fps < rate * 0.92f && gpu > budget * 0.85) {
+            if (light_level_ > 0) light_level_--;
+            if (up_ago < 10) wait = std::min(wait * 2, 60);
+            held = 0;
+        } else if (light_level_ < 3 && gpu + more < budget * 0.75) {
+            if (++held >= wait) light_level_++, held = 0, up_ago = 0;
+        } else {
+            held = 0;
+        }
+    } else if (fps < rate * 0.92f) {  // (no gpu times: by the rate alone)
+        light_level_ = std::max(0, light_level_ - 1), held = 0;
+    } else if (fps >= rate * 0.98f && ++held >= 5) {
+        light_level_ = std::min(3, light_level_ + 1), held = 0;
+    }
+    if (light_level_ != was)
+        LOGR("lighting: governor %d -> %d (%.0f fps of %.0f, gpu %.1f ms, the lighting %.2f)", was, light_level_, fps, rate, gpu, own);
 }
 
 // a depth buffer drawn as colour into another depth buffer's memory: copied as depth
@@ -3656,7 +4086,7 @@ bool VulkanBackend::Shrink(Image& src, uint32_t w, uint32_t h, Image& down, uint
 Image* VulkanBackend::CopySource(Target& t, Image& down) {
     if (t.depth) return nullptr;
     if (t.w != t.gw || t.h != t.gh) {
-        uint32_t taps = uint32_t(std::ceil(float(t.w) / t.gw - 1e-3f));
+        uint32_t taps = uint32_t(std::ceil(std::max(float(t.w) / t.gw, float(t.h) / t.gh) - 1e-3f));
         return Shrink(t.img, t.gw, t.gh, down, std::max(taps, 1u)) ? &down : nullptr;
     }
     Transition(t.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -3926,7 +4356,7 @@ bool ScanHeader(uint32_t va, TextureDesc& d) {
     return uint64_t(data) + TotalSize(d) <= mem::kPhysicalSize;
 }
 
-void ScanTextures(std::unordered_map<uint32_t, uint64_t>& seen) {
+int ScanTextures(std::unordered_map<uint32_t, uint64_t>& seen) {
     std::unordered_map<uint32_t, uint64_t> now;
     int found = 0, dumped = 0;
     auto range = [&](uint32_t lo, uint32_t hi, bool check) {
@@ -3950,16 +4380,27 @@ void ScanTextures(std::unordered_map<uint32_t, uint64_t>& seen) {
     range(mem::kSystemBase, mem::kSystemBase + mem::kSystemSize, true);
     seen.swap(now);
     if (dumped) LOGR("texture dump: scan found %d texture headers, %d new dumped", found, dumped);
+    return dumped;
 }
 
 void StartTextureScan() {
     static std::once_flag started;
     std::call_once(started, [] {
         std::thread([] {
+#ifdef __ANDROID__
+            setpriority(PRIO_PROCESS, 0, 19);  // (this thread's: behind the game's)
+#endif
+            // all of the game's memory read and its textures hashed: further apart each time there's nothing new (user
+            // 2026-12-23's performance round: every 8 s for good, it took the Quest's memory from the game), and none
+            // with the setting off again
             std::unordered_map<uint32_t, uint64_t> seen;
+            int wait = 8, idle = 0;
             for (;;) {
-                std::this_thread::sleep_for(std::chrono::seconds(8));
-                ScanTextures(seen);
+                std::this_thread::sleep_for(std::chrono::seconds(wait));
+                static const bool dev_dump = std::filesystem::exists(app::ExeDir() / "dev_texdump");
+                if (!game::Opt().vr_dump_textures && !dev_dump) continue;
+                idle = ScanTextures(seen) ? 0 : idle + 1;
+                wait = idle < 3 ? 8 : std::min(wait * 2, 300);
             }
         }).detach();
     });
@@ -4038,9 +4479,9 @@ uint64_t Fnv(const uint8_t* p, size_t n) {
 }
 
 // at an upload (render thread): ours has none for hash, theirs has the texture: aliased
+std::set<uint64_t> g_tried;
 void Theirs(uint64_t hash, const uint8_t* p, size_t n, uint32_t fmt) {
-    static std::set<uint64_t> tried;
-    if (!tried.insert(hash).second) return;
+    if (!g_tried.insert(hash).second) return;
     const uint64_t key = Fnv(p, n);
     auto it = g_fnv.find(key);
     if (g_avail.count(hash)) {
@@ -4081,13 +4522,33 @@ bool Protect(uint64_t hash) {
     return was;
 }
 
+// (listed again when made.txt changes: the conversion running behind the game after an update, HdSync.java, is done.
+// What's uploaded from then on, a level's textures at its load, takes the new ones)
 void List() {
-    static std::once_flag listed;
-    std::call_once(listed, [] {
-        std::error_code ec;
+    static std::filesystem::file_time_type made{};
+    static std::chrono::steady_clock::time_point next{};
+    static bool listed = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next) return;
+    next = now + std::chrono::seconds(2);
+    std::error_code ec;
+    auto t = std::filesystem::last_write_time(app::ExeDir() / "textures_hd" / "made.txt", ec);
+    if (ec) t = {};
+    if (listed && t == made) return;
+    listed = true;
+    made = t;
+    g_tried.clear();
+    g_fnv.clear();
+    g_fnv_pack.clear();
+    g_ours.clear();
+    {
+        std::set<std::string> there;
+        ec.clear();
         for (const auto& e : std::filesystem::directory_iterator(app::ExeDir() / "textures_hd", ec)) {
             std::string stem = e.path().stem().string();
-            if (e.path().extension() != ".ktx2" || stem.size() != 16) continue;
+            if (e.path().extension() != ".ktx2") continue;
+            there.insert(e.path().filename().string());
+            if (stem.size() != 16) continue;
             g_avail.insert(std::strtoull(stem.c_str(), nullptr, 16));
         }
         auto lines = [](const std::filesystem::path& path, auto&& each) {
@@ -4097,10 +4558,11 @@ void List() {
                 if (!line.empty() && line[0] != '#') each(line);
         };
         const auto dir = app::ExeDir() / "textures_hd";
-        lines(dir / "fnv.txt", [](const std::string& l) {
+        // (a file not converted yet isn't aliased: it would be asked for once and given up on)
+        lines(dir / "fnv.txt", [&](const std::string& l) {
             char file[160] = {}, pack[160] = {};
             unsigned long long key = 0;
-            if (std::sscanf(l.c_str(), "%llx %159s %159s", &key, file, pack) >= 2) g_fnv[key] = file, g_fnv_pack[key] = pack;
+            if (std::sscanf(l.c_str(), "%llx %159s %159s", &key, file, pack) >= 2 && there.count(file)) g_fnv[key] = file, g_fnv_pack[key] = pack;
         });
         lines(dir / "ours.txt", [](const std::string& l) {
             char pack[160] = {};
@@ -4109,7 +4571,7 @@ void List() {
         });
         lines(app::ExeDir() / "hd_protect.txt", [](const std::string& l) { g_protect.insert(std::strtoull(l.c_str(), nullptr, 16)); });
         LOGR("hd textures: %zu in textures_hd, %zu in portingpete's list, %zu kept from it", g_avail.size(), g_fnv.size(), g_protect.size());
-    });
+    }
 }
 
 // KTX2: the 80-byte header (vkFormat at 12, width 20, height 24, depth 28, layers 32, faces 36, levels 40,
@@ -4453,7 +4915,184 @@ bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) co
     return false;
 }
 
+// the left eye's draws are kept as made, the right's replay takes them in the same order (render_thread.cpp: the same
+// batches twice), with its own matrix; what can't be shared is drawn in full
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
+    g_perf_sum.draws++;
+    if (stereo_ && !alt_frame_ && Lean('r')) {
+        if (eye_ == 0) {
+            Again keep;
+            DrawFull(s, prim, start, count, indices, &keep);
+            again_.push_back(keep);
+            return;
+        }
+        if (eye_ == 1 && again_at_ < again_.size()) {
+            const Again& a = again_[again_at_++];
+            if (a.ok && a.gen == upload_gen_ && DrawAgain(s, a)) {
+                g_perf_sum.again++;
+                return;
+            }
+        }
+    }
+    DrawFull(s, prim, start, count, indices, nullptr);
+}
+
+// the viewport, scissor and the states set with each draw
+void VulkanBackend::DrawState(const State& s, GuestExtent size, float W, float H) {
+    SetViewport(0, 0, W, H);
+    const float sc = W / size.w, sr = H / size.h;
+    int32_t x0 = int32_t(s.viewport.x * sc), y0 = int32_t(s.viewport.y * sr);
+    int32_t x1 = int32_t((s.viewport.x + s.viewport.w) * sc), y1 = int32_t((s.viewport.y + s.viewport.h) * sr);
+    if (s.scissor_count) {
+        x0 = std::max(x0, int32_t(s.scissors[0] * sc));
+        y0 = std::max(y0, int32_t(s.scissors[1] * sr));
+        x1 = std::min(x1, int32_t(s.scissors[2] * sc));
+        y1 = std::min(y1, int32_t(s.scissors[3] * sr));
+    }
+    SetScissor(std::clamp(x0, 0, int32_t(W)), std::clamp(y0, 0, int32_t(H)), std::clamp(x1, 0, int32_t(W)),
+               std::clamp(y1, 0, int32_t(H)));
+    float bf[4];
+    Color(SimpleState(s, kMBlendColor), bf);
+    vkCmdSetBlendConstants(Cb(), bf);
+    vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+}
+
+// after a draw's rendering began
+void VulkanBackend::NoteDrawn(bool real_depth) {
+    if (RenderingBig()) {
+        if (real_depth) pass_real_depth_ = true;
+        return;
+    }
+    if (!draw_rt_ || !Lean('t')) return;
+    Image* im = &draw_rt_->img;
+    for (Image* f : fresh_)
+        if (f == im) return;
+    for (Image*& f : fresh_)
+        if (!f) {
+            f = im;
+            return;
+        }
+}
+
+// an explosion's light on the world's lit draws (not the additive ones: fire, flashes; not fixed-function draws
+// that use light 7, whose slots carry it): the final clip back to the game's view space, and the blast there
+bool VulkanBackend::BlastLight(const State& s, GuestExtent size, const float* eye_m, bool listed, DrawConstants& c) {
+    float lp[3], lc[3], lr;
+    if (LightOn() && eye_ != stereo::kScopeEye) return false;  // (the lighting pass has it: LightPass; the scope's view has no pass)
+    if (!::game::ExplosionLight(lp, lc, lr)) return false;
+    const float* P = s.transforms[kTsProjection].data();
+    const auto& v = s.viewport;
+    float pc[16], vpc[16], m[16], inv[16];
+    Transpose(P, pc);
+    float vpm[16] = {float(v.w) / size.w, 0, 0, 0, 0, float(v.h) / size.h, 0, 0, 0, 0, v.max_z - v.min_z, 0,
+                     (2.0f * v.x + v.w) / size.w - 1, 1 - (2.0f * v.y + v.h) / size.h, v.min_z, 1};
+    Transpose(vpm, vpc);
+    Mul4(vpc, pc, m);
+    Mul4(eye_m, m, m);
+    if (!Invert4(m, inv)) return false;
+    float* L = c.lt[7][0];
+    std::memcpy(L, inv, sizeof(inv));
+    const float* V = s.transforms[kTsView].data();  // d3d rows: view = world · V
+    for (int j = 0; j < 3; j++) L[16 + j] = lp[0] * V[j] + lp[1] * V[4 + j] + lp[2] * V[8 + j] + V[12 + j];
+    L[19] = lr * kUnitsPerMetre;
+    static const bool debug = std::filesystem::exists(app::ExeDir() / "dev_lightdebug");
+    L[20] = lc[0], L[21] = lc[1], L[22] = lc[2], L[23] = debug ? 2.0f : 1.0f;
+    std::memcpy(L + 24, g_host_vp, sizeof(g_host_vp));
+    // (a check: the blast's place through the draw's own chain to the host's pixels, a few times)
+    static int told = 0;
+    if (told < 6 && eye_ == 0 && listed) {
+        told++;
+        float h[4];
+        for (int r = 0; r < 4; r++) h[r] = m[r * 4] * L[16] + m[r * 4 + 1] * L[17] + m[r * 4 + 2] * L[18] + m[r * 4 + 3];
+        if (h[3] != 0)
+            LOGR("light: blast in view %.1f %.1f %.1f, reach %.1f; on screen at %.0f %.0f of %.0fx%.0f, depth %.4f",
+                 L[16], L[17], L[18], L[19], g_host_vp[0] + (h[0] / h[3] + 1) * 0.5f * g_host_vp[2],
+                 g_host_vp[1] + (1 - h[1] / h[3]) * 0.5f * g_host_vp[3], g_host_vp[2], g_host_vp[3], h[2] / h[3]);
+    }
+    static int lit = 0, told_lit = 0;
+    static auto since = std::chrono::steady_clock::now();
+    lit++;
+    if (told_lit < 10 && std::chrono::steady_clock::now() - since > std::chrono::seconds(1)) {
+        told_lit++, since = std::chrono::steady_clock::now();
+        LOGR("light: %d draws lit in the last second (on %.0f, colour %.2f)", lit, c.lt[7][5][3], c.lt[7][5][0]);
+        lit = 0;
+    }
+    return true;
+}
+
+bool VulkanBackend::DrawAgain(const State& s, const Again& r) {
+    if (s.transforms[4][1] >= 1.0f) LightPass(eye_ & 1);
+    Target* rt = r.has_rt ? EnsureTarget(s.rt, false) : nullptr;
+    Target* ds = r.has_ds ? EnsureTarget(s.zs, true) : nullptr;
+    if (!rt != !r.has_rt || !ds != !r.has_ds || (rt && ds && (rt->w != ds->w || rt->h != ds->h))) return false;
+    if (rt && LatchCpuWrite(*rt)) UploadTarget(*rt, s.rt);
+    if (r.lit >= 0 && CurrentFrame().used + 2 * kUboRange + 1024 > kUploadSize) return false;
+    if (r.gen != upload_gen_) return false;  // (the upload above started the ring over)
+    draw_rt_ = rt;
+    draw_ds_ = ds;
+    GuestExtent size;
+    SurfaceSize(rt ? s.rt : s.zs, size.w, size.h);
+    BeginRender(rt ? &rt->img : nullptr, ds ? &ds->img : nullptr);
+    NoteDrawn(ds && !r.kept_ds);
+    if (rt) rt->drawn = true;
+    if (ds && !r.kept_ds) ds->drawn = true;
+    vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipe);
+    const Target& bt = rt ? *rt : *ds;
+    DrawState(s, size, float(bt.w), float(bt.h));
+    // the camera, as DrawFull tells them apart
+    float eye_m[16], bend[4] = {};
+    std::memcpy(eye_m, kIdentity, sizeof(eye_m));
+    const float* proj = s.transforms[kTsProjection].data();
+    const bool listed = int(s.transforms[4][0]) == 1, overlay = s.transforms[4][1] >= 1.0f;
+    const bool depth = s.rs[kRsZEnable] && CmpIndex(SimpleState(s, kMZFunc)) != 7;
+    const bool persp = proj[11] != 0 && proj[15] == 0;
+    const bool effect = !listed && scene_proj_ok_[1] && std::memcmp(proj, scene_proj_[1], 64) == 0;
+    const bool world = (listed || effect) && !r.pretransformed && depth && persp;
+    if (world && listed) {
+        std::memcpy(scene_proj_[1], proj, 64);
+        scene_proj_ok_[1] = true;
+    }
+    const bool hud = overlay && !last_theater_ && !world;
+    if (world || hud) {
+        VkExtent2D se = xr::ScreenExtent();
+        bool ok = hud ? HudMatrix(eye_, float(se.width) / float(se.height), eye_m, int(s.transforms[4][1]) - 1, bend)
+                      : EyeMatrix(s, size, eye_, false, eye_m);
+        if (!ok) {
+            std::memcpy(eye_m, kIdentity, sizeof(eye_m));
+            stat_unmoved_++;
+        }
+    }
+#if !defined(__ANDROID__)
+    if (world && listed) LightKeep(eye_m, s, size, rt, ds);
+#endif
+    VkDeviceSize dc = r.dc;
+    if (r.lit >= 0) {
+        // (an explosion's light finds the pixel through the eye's own matrix)
+        DrawConstants& c = again_c_[size_t(r.lit)];
+        if (BlastLight(s, size, eye_m, listed, c)) dc = Constants(&c, sizeof(c)).off;
+    }
+    BindSet(r.set, r.vc, dc);
+    stat_draws_++;
+    if (world) stat_world_++;
+    if (world && !listed) stat_effect_++;
+    if (hud) stat_hud_++;
+    if (r.pretransformed && depth && !overlay) stat_flat_z_++;
+    if (r.buffers) vkCmdBindVertexBuffers(Cb(), 0, r.buffers, r.vb, r.vo);
+    float pc[20] = {};
+    std::memcpy(pc, eye_m, 64);
+    if (bend[3] != 0) std::memcpy(pc + 16, bend, 16);
+    vkCmdPushConstants(Cb(), layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), pc);
+    if (r.index_count) {
+        vkCmdBindIndexBuffer(Cb(), r.ib, r.io, r.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(Cb(), r.index_count, 1, 0, r.base, 0);
+    } else {
+        vkCmdDraw(Cb(), r.draw_count, 1, 0, 0);
+    }
+    return true;
+}
+
+void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices,
+                             Again* keep) {
     if (eye_ == stereo::kScopeEye && (s.transforms[4][0] == 2.0f || s.transforms[4][1] >= 1.0f)) return;
     // the lighting before the gun's and the hud's first draw (PCVR)
     // (the hud's, not the gun's: the game draws the gun right after the world's first draw, the pass then lit almost
@@ -4479,6 +5118,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     DrawTextures stages;
     if (!BindStageTextures(s, stages) || !draw_rt_ && !draw_ds_) return;
+    // a draw with no use for depth in a rendering that has it, or that'll want it (Lean 'd'): the depth stays attached,
+    // untested, where a rendering of the colour alone would end it and load the whole eye again
+    bool kept_ds = false;
+    if (stereo_ && draw_rt_ && !draw_ds_ && draw_rt_->w * draw_rt_->h >= 1000000 && Lean('d')) {
+        Target* z = FindTarget(s.zs, true);
+        bool read = false;
+        for (int i = 0; z && i < 4; i++) read |= stages.view[i] == z->img.view;
+        if (z && !read && z->w == draw_rt_->w && z->h == draw_rt_->h) {
+            const bool here = rendering_ && rend_color_ == &draw_rt_->img;
+            if (here ? rend_depth_ == &z->img : big_no_ + 1 < 32 && want_depth_[std::clamp(eye_, 0, 2)][big_no_ + 1])
+                draw_ds_ = z, kept_ds = true;
+        }
+    }
     if (stereo_ && s.transforms[4][0] == 2.0f && hd::On() && stages.hash[0]) {
         // the gun list's textures, once each: does the HD pack have them (user 2026-11-29: with HD on the guns
         // didn't change)
@@ -4643,10 +5295,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (stereo_ && CurrentFrame().used + kDrawHeadroom > kUploadSize) Submit(true, false);
     if (stereo_ && s.transforms[4][0] == 2.0f && s.transforms[4][4] == 1.0f && IsArms(a.index_count)) {
         auto posed = sv.vsc;
-        uint32_t data = s.streams[0].vb ? mem::VirtualFromPhysical(kernel::R32(s.streams[0].vb + 4)) : 0;  // kResData
-        const uint8_t* vb = data ? static_cast<const uint8_t*>(kernel::HostPtr(data)) : nullptr;
+        // (the draw's own first vertex, which base_vertex counts from: the stream's start was another mesh's vertices
+        // whenever the arms weren't first in it, and the hands' fingers were never found on those guns, 2026-12-23)
+        const uint8_t* vb = a.buffer_count ? a.buffers[0].src : nullptr;
         ::game::VrPoseArms(s.transforms[4][2], s.transforms[4][3], &s.transforms[4][5],
-                           reinterpret_cast<float (*)[4]>(posed.data()), vb, s.streams[0].stride, a.index_src,
+                           reinterpret_cast<float (*)[4]>(posed.data()), vb, vb ? a.buffers[0].stride : 0, a.index_src,
                            a.index16, a.index_count, a.base_vertex);
         // (the gun's parts aren't posed here: the arms' mesh has none, and its bones under those numbers are fingers)
         vc = Constants(posed.data(), sizeof(posed));
@@ -4828,12 +5481,28 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         Image tex;
     };
     static std::map<uint32_t, DropCopy> drop_copies;
-    if (drop_gun && stereo_) {
-        uint32_t id;
-        int rows[8], nrows = 0;
-        if (::game::VrDropToCapture(id, rows, nrows) && !drop_copies.count(id)) {
+    // the held gun's texture decoded into a copy's image
+    auto copy_texture = [&](DropCopy& cp, uint32_t& tw, uint32_t& th) {
+        TextureDesc d;
+        if (!s.textures[0] || !Describe(s.textures[0], d) || d.cube || d.depth != 1) return -1;
+        std::vector<uint8_t> px, texels;
+        uint32_t pitch = 0;
+        DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
+        const FormatInfo& fi = Format(d.format);
+        if (fi.compressed) {
+            DecodeDxt(fi.host, px, pitch, d.width, d.height, 1, texels);
+        } else if (pitch >= d.width * 4) {
+            texels.resize(size_t(d.width) * d.height * 4);
+            for (uint32_t y = 0; y < d.height && size_t(y + 1) * pitch <= px.size(); y++)
+                std::memcpy(&texels[size_t(y) * d.width * 4], &px[size_t(y) * pitch], d.width * 4);
+        }
+        EndRender("dropped magazine");  // the copy goes outside a pass
+        tw = d.width, th = d.height;
+        return int(texels.size() >= size_t(d.width) * d.height * 4 && PixelImage(cp.tex, texels, d.width * 4, d.width, d.height));
+    };
+    // this draw's triangles on those bones
+    auto copy_part = [&](DropCopy& cp, const int* rows, int nrows) {
             const VertexBuffer& vbuf = a.buffers[0];
-            DropCopy cp;
             cp.stride = vbuf.stride;
             std::map<uint32_t, uint32_t> remap;
             auto mine = [&](int64_t v) {
@@ -4865,56 +5534,82 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                 if (a.strip && (i & 1)) std::swap(t[1], t[2]);  // a strip's every other triangle turns the other way
                 for (int64_t v : t) add(v);
             }
-            TextureDesc d;
-            if (!cp.list.empty() && s.textures[0] && Describe(s.textures[0], d) && !d.cube && d.depth == 1) {
-                std::vector<uint8_t> px, texels;
-                uint32_t pitch = 0;
-                DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
-                const FormatInfo& fi = Format(d.format);
-                if (fi.compressed) {
-                    DecodeDxt(fi.host, px, pitch, d.width, d.height, 1, texels);
-                } else if (pitch >= d.width * 4) {
-                    texels.resize(size_t(d.width) * d.height * 4);
-                    for (uint32_t y = 0; y < d.height && size_t(y + 1) * pitch <= px.size(); y++)
-                        std::memcpy(&texels[size_t(y) * d.width * 4], &px[size_t(y) * pitch], d.width * 4);
-                }
-                EndRender("dropped magazine");  // the copy goes outside a pass
-                const bool ok = texels.size() >= size_t(d.width) * d.height * 4 &&
-                                PixelImage(cp.tex, texels, d.width * 4, d.width, d.height);
+    };
+    if (drop_gun && stereo_) {
+        uint32_t id;
+        int rows[8], nrows = 0;
+        if (::game::VrDropToCapture(id, rows, nrows) && !drop_copies.count(id)) {
+            DropCopy cp;
+            uint32_t tw = 0, th = 0;
+            copy_part(cp, rows, nrows);
+            if (const int ok = cp.list.empty() ? -1 : copy_texture(cp, tw, th); ok >= 0) {
                 LOGR("vulkan: dropped magazine %u copied: %zu triangles, %zu vertices, its texture %ux%u%s", id,
-                     cp.list.size() / 3, cp.v.size() / std::max<uint32_t>(cp.stride, 1), d.width, d.height,
+                     cp.list.size() / 3, cp.v.size() / std::max<uint32_t>(cp.stride, 1), tw, th,
                      ok ? "" : " (not made: it goes)");
                 if (ok) drop_copies.emplace(id, std::move(cp));
-                ::game::VrDropCaptured(id, ok);
+                ::game::VrDropCaptured(id, ok != 0);
             }
             // (none of its triangles in this draw: the pair's other draw has them)
+        }
+    }
+    // the magazines on the chest (vr_chest.cpp): the held gun's, one model copied the same way, drawn at each place
+    struct ChestCopy {
+        DropCopy cp;
+        std::string code;
+        int own = 0;  // its own texture's number, 0 the gun's copied
+        int looks = 0;  // the gun's draws still to be looked at for a fuller one (a gun is a pair of draws: the M249's
+                        // box is in the other)
+        float mid[3], up[3];
+    };
+    static ChestCopy chest;
+    ::game::ChestRow chest_row;
+    const bool chest_first = drop_gun && stereo_ && a.buffers[0].stride == 36;
+    if (chest_first) {
+        chest_row = ::game::VrChestRow();
+        int rows[8], nrows = 0, own = 0;
+        const uint8_t* mv = nullptr;
+        const uint16_t* mi = nullptr;
+        uint32_t mvb = 0, mic = 0;
+        // (a gun just switched to: its draws may be the last one's still)
+        static std::string held;
+        static auto held_at = std::chrono::steady_clock::now();
+        if (held != chest_row.code) held = chest_row.code, held_at = std::chrono::steady_clock::now();
+        const bool more = chest.code == chest_row.code && chest.looks > 0 && !chest.own;
+        if (more) chest.looks--;
+        if (chest_row.n && (chest.code != chest_row.code || more) &&
+            std::chrono::steady_clock::now() - held_at > std::chrono::milliseconds(700) &&
+            ::game::VrChestModel(chest_row, rows, nrows, mv, mvb, mi, mic, own)) {
+            DropCopy cp;
+            uint32_t tw = 0, th = 0;
+            if (mv) {
+                cp.stride = 36;
+                cp.v.assign(mv, mv + mvb);
+                cp.list.assign(mi, mi + mic);
+            } else {
+                copy_part(cp, rows, nrows);
+            }
+            if (!cp.list.empty() && (!more || cp.list.size() > chest.cp.list.size()) &&
+                (own ? own_ready(own) : copy_texture(cp, tw, th) == 1)) {
+                Retire(chest.cp.tex);
+                chest.cp = std::move(cp);
+                if (!more) chest.looks = mv ? 0 : 8;
+                chest.code = chest_row.code, chest.own = own;
+                ::game::VrChestMeasure(chest_row.kind, chest.cp.v.data(), 36, uint32_t(chest.cp.v.size()), chest.mid, chest.up);
+                LOGR("vulkan: %s on the chest: %zu triangles", chest.code.c_str(), chest.cp.list.size() / 3);
+            }
         }
     }
 
     // the rendering
     BeginRender(draw_rt_ ? &draw_rt_->img : nullptr, draw_ds_ ? &draw_ds_->img : nullptr);
+    NoteDrawn(draw_ds_ && !kept_ds);
     if (draw_rt_) draw_rt_->drawn = true;
-    if (draw_ds_) draw_ds_->drawn = true;
+    if (draw_ds_ && !kept_ds) draw_ds_->drawn = true;
     vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     BindSet(set, vc.off, dc.off);
     Target& bt = draw_rt_ ? *draw_rt_ : *draw_ds_;
     float W = float(bt.w), H = float(bt.h);
-    SetViewport(0, 0, W, H);
-    float sc = W / size.w;
-    int32_t x0 = int32_t(s.viewport.x * sc), y0 = int32_t(s.viewport.y * sc);
-    int32_t x1 = int32_t((s.viewport.x + s.viewport.w) * sc), y1 = int32_t((s.viewport.y + s.viewport.h) * sc);
-    if (s.scissor_count) {
-        x0 = std::max(x0, int32_t(s.scissors[0] * sc));
-        y0 = std::max(y0, int32_t(s.scissors[1] * sc));
-        x1 = std::min(x1, int32_t(s.scissors[2] * sc));
-        y1 = std::min(y1, int32_t(s.scissors[3] * sc));
-    }
-    SetScissor(std::clamp(x0, 0, int32_t(W)), std::clamp(y0, 0, int32_t(H)), std::clamp(x1, 0, int32_t(W)),
-               std::clamp(y1, 0, int32_t(H)));
-    float bf[4];
-    Color(SimpleState(s, kMBlendColor), bf);
-    vkCmdSetBlendConstants(Cb(), bf);
-    vkCmdSetStencilReference(Cb(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+    DrawState(s, size, W, H);
     // which camera a draw is through: the world's and the gun's move to the eye, the 2d layer's goes on the hud
     // plane, the rest (post passes, shadow maps, other targets' 2d) stays where the game put it
     float eye_m[16], bend[4] = {};
@@ -4968,14 +5663,21 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 #if !defined(__ANDROID__)  // (user 2026-12-17: off on the quest, too dear: 36-50 fps of 72 and the governor took it off)
     if (stereo_ && world && listed && eye_ != stereo::kScopeEye) LightKeep(eye_m, s, size, draw_rt_, draw_ds_);
 #endif
-    // an explosion's light on the world's lit draws (not the additive ones: fire, flashes; not fixed-function draws
-    // that use light 7, whose slots carry it): the final clip back to the game's view space, and the blast there
-    if (float lp[3], lc[3], lr; world && !(SimpleState(s, kMBlendEnable) && SimpleState(s, kMDestBlend) == kBlendOneXbox) &&
-                                 !(sh.fixed_transform && ((sh.fk.types >> 14) & 3)) && ::game::ExplosionLight(lp, lc, lr)) {
-        const float* P = s.transforms[kTsProjection].data();
+    bool blast = false, moon = false;
+    if (world && !(SimpleState(s, kMBlendEnable) && SimpleState(s, kMDestBlend) == kBlendOneXbox) &&
+        !(sh.fixed_transform && ((sh.fk.types >> 14) & 3)) && BlastLight(s, size, eye_m, listed, c)) {
+        blast = true;
+        dc = Constants(&c, sizeof(c));
+        BindSet(set, vc.off, dc.off);
+    }
+    // onslaught's moon, on the sky's own draws (its dome: the world's one solid draw that writes no depth), so whatever
+    // stands before the sky covers it: the same way back to the view space as the blast's light, in the same slots
+    if (float md[3]; world && !gun && !overlay && !SimpleState(s, kMZWriteEnable) &&
+                     !SimpleState(s, kMBlendEnable) && !(sh.fixed_transform && ((sh.fk.types >> 14) & 3)) &&
+                     ::game::OnslaughtMoon(md)) {
         const auto& v = s.viewport;
         float pc[16], vpc[16], m[16], inv[16];
-        Transpose(P, pc);
+        Transpose(proj, pc);
         float vpm[16] = {float(v.w) / size.w, 0, 0, 0, 0, float(v.h) / size.h, 0, 0, 0, 0, v.max_z - v.min_z, 0,
                          (2.0f * v.x + v.w) / size.w - 1, 1 - (2.0f * v.y + v.h) / size.h, v.min_z, 1};
         Transpose(vpm, vpc);
@@ -4984,33 +5686,17 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         if (Invert4(m, inv)) {
             float* L = c.lt[7][0];
             std::memcpy(L, inv, sizeof(inv));
-            const float* V = s.transforms[kTsView].data();  // d3d rows: view = world · V
-            for (int j = 0; j < 3; j++) L[16 + j] = lp[0] * V[j] + lp[1] * V[4 + j] + lp[2] * V[8 + j] + V[12 + j];
-            L[19] = lr * kUnitsPerMetre;
-            static const bool debug = std::filesystem::exists(app::ExeDir() / "dev_lightdebug");
-            L[20] = lc[0], L[21] = lc[1], L[22] = lc[2], L[23] = debug ? 2.0f : 1.0f;
+            const float* V = s.transforms[kTsView].data();
+            float mv[3], n = 0;
+            for (int j = 0; j < 3; j++) mv[j] = md[0] * V[j] + md[1] * V[4 + j] + md[2] * V[8 + j], n += mv[j] * mv[j];
+            for (int j = 0; j < 3; j++) L[16 + j] = mv[j] / std::sqrt(std::max(n, 1e-9f));
+            L[23] = -1.0f;
+            moon = true;
             std::memcpy(L + 24, g_host_vp, sizeof(g_host_vp));
-            // (a check: the blast's place through the draw's own chain to the host's pixels, a few times)
-            static int told = 0;
-            if (told < 6 && eye_ == 0 && listed) {
-                told++;
-                float h[4];
-                for (int r = 0; r < 4; r++) h[r] = m[r * 4] * L[16] + m[r * 4 + 1] * L[17] + m[r * 4 + 2] * L[18] + m[r * 4 + 3];
-                if (h[3] != 0)
-                    LOGR("light: blast in view %.1f %.1f %.1f, reach %.1f; on screen at %.0f %.0f of %.0fx%.0f, depth %.4f",
-                         L[16], L[17], L[18], L[19], g_host_vp[0] + (h[0] / h[3] + 1) * 0.5f * g_host_vp[2],
-                         g_host_vp[1] + (1 - h[1] / h[3]) * 0.5f * g_host_vp[3], g_host_vp[2], g_host_vp[3], h[2] / h[3]);
-            }
             dc = Constants(&c, sizeof(c));
             BindSet(set, vc.off, dc.off);
-            static int lit = 0, told_lit = 0;
-            static auto since = std::chrono::steady_clock::now();
-            lit++;
-            if (told_lit < 10 && std::chrono::steady_clock::now() - since > std::chrono::seconds(1)) {
-                told_lit++, since = std::chrono::steady_clock::now();
-                LOGR("light: %d draws lit in the last second (on %.0f, colour %.2f)", lit, c.lt[7][5][3], c.lt[7][5][0]);
-                lit = 0;
-            }
+            static int told = 0;
+            if (told < 3) told++, LOGR("onslaught: the moon on a sky draw, %u indices, in view %.2f %.2f %.2f", a.index_count, L[16], L[17], L[18]);
         }
     }
     stat_draws_++;
@@ -5098,6 +5784,19 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
         }
     }
     if (!gun_away || m67_draw) emit(eye_m, bend[3] != 0 ? bend : nullptr);
+    if (keep && mark != 2 && !m67_set && !moon && !stages.rt[0] && !stages.rt[1] && !stages.rt[2] && !stages.rt[3]) {
+        keep->ok = true, keep->gen = upload_gen_;
+        keep->pipe = pipe, keep->set = set;
+        keep->vc = vc.off, keep->dc = dc.off;
+        keep->buffers = a.buffer_count;
+        std::copy(vbufs, vbufs + a.buffer_count, keep->vb);
+        std::copy(voffs, voffs + a.buffer_count, keep->vo);
+        keep->ib = ib.buf, keep->io = ib.off, keep->index16 = a.index16;
+        keep->index_count = a.index_count, keep->draw_count = a.draw_count, keep->base = a.base_vertex;
+        keep->has_rt = draw_rt_ != nullptr, keep->has_ds = draw_ds_ != nullptr, keep->kept_ds = kept_ds;
+        keep->pretransformed = a.pretransformed;
+        if (blast) keep->lit = int32_t(again_c_.size()), again_c_.push_back(c);
+    }
     // the extra mesh's buffers, kept for the hand pass (a shotgun's shell is drawn in the hand too)
     Alloc stock_vb{}, stock_ib{};
     uint32_t stock_draw_count = 0;
@@ -5163,6 +5862,73 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                 vkCmdBindIndexBuffer(Cb(), ib.buf, ib.off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         }
     }
+    // a copied magazine, and our rounds for an AK's, in this gun draw's pipeline with their bones
+    auto draw_copy = [&](const DropCopy& cp, VkImageView view, const Alloc& vcd) {
+        VkImageView views[4];
+        for (int i = 0; i < 4; i++) views[i] = stages.view[i];
+        views[0] = view;
+        BindSet(Set(views, samplers), vcd.off, dc.off);
+        Alloc vb = Upload(uint32_t(cp.v.size()), 16);
+        std::memcpy(vb.cpu, cp.v.data(), cp.v.size());
+        VkDeviceSize voff = vb.off;
+        vkCmdBindVertexBuffers(Cb(), 0, 1, &vb.buf, &voff);
+        // a strip pipeline: each triangle as i0 i0 i2 i1 i1 i1 (it lands on an odd place, which a strip turns
+        // round: i2 i1 back to i1 i2, the list's winding)
+        std::vector<uint32_t> strip;
+        const std::vector<uint32_t>* ind = &cp.list;
+        if (a.strip) {
+            for (size_t i = 0; i + 2 < cp.list.size(); i += 3)
+                strip.insert(strip.end(), {cp.list[i], cp.list[i], cp.list[i + 2], cp.list[i + 1], cp.list[i + 1],
+                                           cp.list[i + 1]});
+            ind = &strip;
+        }
+        Alloc ix = Upload(uint32_t(ind->size() * 4), 4);
+        std::memcpy(ix.cpu, ind->data(), ind->size() * 4);
+        vkCmdBindIndexBuffer(Cb(), ix.buf, ix.off, VK_INDEX_TYPE_UINT32);
+        float pc[20] = {};
+        std::memcpy(pc, eye_m, 64);
+        vkCmdPushConstants(Cb(), layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), pc);
+        vkCmdDrawIndexed(Cb(), uint32_t(ind->size()), 1, 0, 0, 0);
+    };
+    auto draw_rounds = [&](const uint8_t* rv, uint32_t rvb, const uint16_t* ri, uint32_t ric, const Alloc& vcd) {
+        VkImageView rviews[4];
+        for (int i = 0; i < 4; i++) rviews[i] = stages.view[i];
+        rviews[0] = own_tex[3].view;
+        BindSet(Set(rviews, samplers), vcd.off, dc.off);
+        Alloc rvbuf = Upload(rvb, 16);
+        std::memcpy(rvbuf.cpu, rv, rvb);
+        VkDeviceSize roff = rvbuf.off;
+        vkCmdBindVertexBuffers(Cb(), 0, 1, &rvbuf.buf, &roff);
+        std::vector<uint16_t> rstrip;
+        const uint16_t* rind = ri;
+        uint32_t rcount = ric;
+        if (a.strip) {
+            for (uint32_t i = 0; i + 2 < ric; i += 3)
+                rstrip.insert(rstrip.end(), {ri[i], ri[i], ri[i + 1], ri[i + 2], ri[i + 2], ri[i + 2]});
+            rind = rstrip.data(), rcount = uint32_t(rstrip.size());
+        }
+        Alloc rix = Upload(rcount * 2, 4);
+        std::memcpy(rix.cpu, rind, rcount * 2);
+        vkCmdBindIndexBuffer(Cb(), rix.buf, rix.off, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(Cb(), rcount, 1, 0, 0, 0);
+    };
+    static std::pair<uint64_t, const void*> chest_drawn{~0ull, nullptr};
+    if (chest_first && chest_row.n && chest.code == chest_row.code &&
+        chest_drawn != std::pair<uint64_t, const void*>{presents_, draw_rt_}) {
+        chest_drawn = {presents_, draw_rt_};
+        for (int k = 0; k < chest_row.n; k++) {
+            auto posed = sv.vsc;
+            if (!::game::VrChestBones(chest_row, k, chest.mid, chest.up, s.transforms[4][2], s.transforms[4][3],
+                                      &s.transforms[4][5], reinterpret_cast<float (*)[4]>(posed.data())))
+                break;
+            Alloc vcd = Constants(posed.data(), sizeof(posed));
+            draw_copy(chest.cp, chest.own ? own_tex[chest.own].view : chest.cp.tex.view, vcd);
+            const uint8_t* rv = nullptr;
+            const uint16_t* ri = nullptr;
+            uint32_t rvb = 0, ric = 0;
+            if (::game::VrChestAkRounds(chest_row, rv, rvb, ri, ric) && own_ready(3)) draw_rounds(rv, rvb, ri, ric, vcd);
+        }
+    }
     // (once a frame in each target: the gun is a pair of draws)
     static std::pair<uint64_t, const void*> drops_drawn{~0ull, nullptr};
     if (drop_gun && stereo_ && drops_drawn != std::pair<uint64_t, const void*>{presents_, draw_rt_}) {
@@ -5188,65 +5954,22 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                                      reinterpret_cast<float (*)[4]>(posed.data())))
                 continue;
             Alloc vcd = Constants(posed.data(), sizeof(posed));
-            VkImageView views[4];
-            for (int i = 0; i < 4; i++) views[i] = stages.view[i];
-            views[0] = cp.tex.view;
-            BindSet(Set(views, samplers), vcd.off, dc.off);
-            Alloc vb = Upload(uint32_t(cp.v.size()), 16);
-            std::memcpy(vb.cpu, cp.v.data(), cp.v.size());
-            VkDeviceSize voff = vb.off;
-            vkCmdBindVertexBuffers(Cb(), 0, 1, &vb.buf, &voff);
-            // a strip pipeline: each triangle as i0 i0 i2 i1 i1 i1 (it lands on an odd place, which a strip turns
-            // round: i2 i1 back to i1 i2, the list's winding)
-            std::vector<uint32_t> strip;
-            const std::vector<uint32_t>* ind = &cp.list;
-            if (a.strip) {
-                for (size_t i = 0; i + 2 < cp.list.size(); i += 3)
-                    strip.insert(strip.end(), {cp.list[i], cp.list[i], cp.list[i + 2], cp.list[i + 1], cp.list[i + 1],
-                                               cp.list[i + 1]});
-                ind = &strip;
-            }
-            Alloc ix = Upload(uint32_t(ind->size() * 4), 4);
-            std::memcpy(ix.cpu, ind->data(), ind->size() * 4);
-            vkCmdBindIndexBuffer(Cb(), ix.buf, ix.off, VK_INDEX_TYPE_UINT32);
-            float pc[20] = {};
-            std::memcpy(pc, eye_m, 64);
-            vkCmdPushConstants(Cb(), layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), pc);
-            vkCmdDrawIndexed(Cb(), uint32_t(ind->size()), 1, 0, 0, 0);
+            draw_copy(cp, cp.tex.view, vcd);
             // an AK's magazine: our rounds on it too, with their own texture (the user's photo)
             const uint8_t* rv = nullptr;
             const uint16_t* ri = nullptr;
             uint32_t rvb = 0, ric = 0;
             if (::game::VrDropAkRounds(ids[k], rv, rvb, ri, ric) && own_ready(3)) {
-                VkImageView rviews[4];
-                for (int i = 0; i < 4; i++) rviews[i] = stages.view[i];
-                rviews[0] = own_tex[3].view;
-                BindSet(Set(rviews, samplers), vcd.off, dc.off);
-                Alloc rvbuf = Upload(rvb, 16);
-                std::memcpy(rvbuf.cpu, rv, rvb);
-                VkDeviceSize roff = rvbuf.off;
-                vkCmdBindVertexBuffers(Cb(), 0, 1, &rvbuf.buf, &roff);
-                std::vector<uint16_t> rstrip;
-                const uint16_t* rind = ri;
-                uint32_t rcount = ric;
-                if (a.strip) {
-                    for (uint32_t i = 0; i + 2 < ric; i += 3)
-                        rstrip.insert(rstrip.end(), {ri[i], ri[i], ri[i + 1], ri[i + 2], ri[i + 2], ri[i + 2]});
-                    rind = rstrip.data(), rcount = uint32_t(rstrip.size());
-                }
-                Alloc rix = Upload(rcount * 2, 4);
-                std::memcpy(rix.cpu, rind, rcount * 2);
-                vkCmdBindIndexBuffer(Cb(), rix.buf, rix.off, VK_INDEX_TYPE_UINT16);
-                vkCmdDrawIndexed(Cb(), rcount, 1, 0, 0, 0);
+                draw_rounds(rv, rvb, ri, ric, vcd);
             }
         }
     }
 }
 
 VkRect2D ScaledRect(const Target& t, int x0, int y0, int x1, int y1) {
-    float sc = float(t.w) / t.gw;
-    int32_t l = std::clamp(int32_t(x0 * sc), 0, int32_t(t.w)), tp = std::clamp(int32_t(y0 * sc), 0, int32_t(t.h));
-    int32_t r = std::clamp(int32_t(x1 * sc), 0, int32_t(t.w)), b = std::clamp(int32_t(y1 * sc), 0, int32_t(t.h));
+    float sc = float(t.w) / t.gw, sr = float(t.h) / t.gh;
+    int32_t l = std::clamp(int32_t(x0 * sc), 0, int32_t(t.w)), tp = std::clamp(int32_t(y0 * sr), 0, int32_t(t.h));
+    int32_t r = std::clamp(int32_t(x1 * sc), 0, int32_t(t.w)), b = std::clamp(int32_t(y1 * sr), 0, int32_t(t.h));
     return {{l, tp}, {uint32_t(std::max(r - l, 0)), uint32_t(std::max(b - tp, 0))}};
 }
 
@@ -5268,6 +5991,23 @@ void VulkanBackend::ClearTarget(Target& t, Image* pair, const State& s, uint32_t
     }
     t.drawn = true;
     if (rs.empty()) return;
+    // the whole target, with no rendering of it under way: kept for the next one's load op, which costs a tiled GPU
+    // nothing (and lets it reject hidden pixels early), where a clear drawn into it loads the old picture first
+    const bool whole = rs.size() == 1 && !rs[0].rect.offset.x && !rs[0].rect.offset.y && rs[0].rect.extent.width == t.w &&
+                       rs[0].rect.extent.height == t.h;
+    if (whole && dynamic_ && stereo_ && Lean('c') && !(rendering_ && (rend_color_ == &t.img || rend_depth_ == &t.img))) {
+        if (!t.depth) {
+            if (LatchCpuWrite(t)) t.sig = MemSig(t.data, t.bytes);
+            Color(color, t.img.clear_to.color.float32);
+            t.img.clear = 1;
+            return;
+        }
+        const uint8_t bits = uint8_t(((flags & kClearZ) ? 1 : 0) | ((flags & kClearStencil) && t.img.stencil ? 2 : 0));
+        if (bits & 1) t.img.clear_to.depthStencil.depth = std::clamp(z, 0.0f, 1.0f);
+        if (bits & 2) t.img.clear_to.depthStencil.stencil = stencil & 0xFF;
+        t.img.clear |= bits;
+        return;
+    }
     VkClearAttachment ca{};
     if (t.depth) {
         ca.aspectMask = ((flags & kClearZ) ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) |
@@ -5275,6 +6015,7 @@ void VulkanBackend::ClearTarget(Target& t, Image* pair, const State& s, uint32_t
         if (!ca.aspectMask) return;
         ca.clearValue.depthStencil = {std::clamp(z, 0.0f, 1.0f), stencil & 0xFF};
         BeginRender(pair, &t.img);
+        pass_real_depth_ = true;
     } else {
         // pixels the CPU wrote before this clear go in first, a later upload would paint over the clear
         if (LatchCpuWrite(t)) UploadTarget(t, s.rt);
@@ -5321,7 +6062,37 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
     if (!dst_t || !src_t || src_t == dst_t) return;
     Transition(src_t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     Transition(dst_t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    float dst_scale = float(dst_t->w) / dst_t->gw;
+    const float dst_scale = float(dst_t->w) / dst_t->gw, dst_down = float(dst_t->h) / dst_t->gh;
+    const float src_scale = float(src_t->w) / src_t->gw, src_down = float(src_t->h) / src_t->gh;
+    if (std::fabs(src_scale - dst_scale) > 0.01f || std::fabs(src_down - dst_down) > 0.01f) {
+        // the two at different scales (Lean: the small targets at the game's size): resampled
+        std::vector<VkImageBlit> blits;
+        for (uint32_t i = 0; i < (count && src_rects ? count : 1); i++) {
+            GuestRect g{0, 0, int32_t(std::min(src_t->gw, dst_t->gw)), int32_t(std::min(src_t->gh, dst_t->gh))};
+            int32_t px = 0, py = 0;
+            if (count && src_rects) {
+                g = ReadGuestRect(src_rects, i);
+                px = g.left, py = g.top;
+                if (dst_points) ReadGuestPoint(dst_points, i, px, py);
+            }
+            g.left = std::max(g.left, 0), g.top = std::max(g.top, 0), px = std::max(px, 0), py = std::max(py, 0);
+            const int32_t w = std::min({g.right - g.left, int32_t(src_t->gw) - g.left, int32_t(dst_t->gw) - px});
+            const int32_t h = std::min({g.bottom - g.top, int32_t(src_t->gh) - g.top, int32_t(dst_t->gh) - py});
+            if (w <= 0 || h <= 0) continue;
+            VkImageBlit b{};
+            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            b.srcOffsets[0] = {int32_t(g.left * src_scale), int32_t(g.top * src_down), 0};
+            b.srcOffsets[1] = {int32_t((g.left + w) * src_scale), int32_t((g.top + h) * src_down), 1};
+            b.dstOffsets[0] = {int32_t(px * dst_scale), int32_t(py * dst_down), 0};
+            b.dstOffsets[1] = {int32_t((px + w) * dst_scale), int32_t((py + h) * dst_down), 1};
+            blits.push_back(b);
+        }
+        if (!blits.empty())
+            vkCmdBlitImage(Cb(), src_t->img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_t->img.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(blits.size()), blits.data(), VK_FILTER_LINEAR);
+        dst_t->drawn = true;
+        return;
+    }
     bool listed = count && src_rects;
     uint32_t n = listed ? count : 1;
     std::vector<VkImageCopy> regions;
@@ -5330,16 +6101,16 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
         if (listed) {
             GuestRect g = ReadGuestRect(src_rects, i);
             l = ScaleUnsigned(g.left, dst_scale);
-            t = ScaleUnsigned(g.top, dst_scale);
+            t = ScaleUnsigned(g.top, dst_down);
             r = std::min(ScaleUnsigned(g.right, dst_scale), src_t->w);
-            b = std::min(ScaleUnsigned(g.bottom, dst_scale), src_t->h);
+            b = std::min(ScaleUnsigned(g.bottom, dst_down), src_t->h);
             dx = l;
             dy = t;
             if (dst_points) {
                 int32_t px, py;
                 ReadGuestPoint(dst_points, i, px, py);
                 dx = ScaleUnsigned(px, dst_scale);
-                dy = ScaleUnsigned(py, dst_scale);
+                dy = ScaleUnsigned(py, dst_down);
             }
         }
         if (r <= l || b <= t || dx >= dst_t->w || dy >= dst_t->h) continue;
@@ -5668,6 +6439,35 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     const char* hlsl = filter || post ? kFilterHlsl : kBlitHlsl;
     const char* entry = crt ? "pscrt" : filter == 3 ? "pssharpen" : filter ? "pscolor" : post ? "psplain" : "psmain";
     VkPipeline pipe = t ? FullScreenPipeline(hlsl, entry, swap_fmt_, VK_FORMAT_UNDEFINED, false) : VK_NULL_HANDLE;
+    // the overlays' shader over all of an eye was 3.4 of the Quest's 13.9 ms (user 2026-12-23): the frame plain, then
+    // that shader in the overlays' own rectangles only (0..1 of the frame), the same pixels
+    VkPipeline base = VK_NULL_HANDLE;
+    std::vector<std::array<float, 4>> spots;
+    if (pipe && eye_image && !filter && post && !game::Opt().hdr && !fxaa && bright <= 0 && vignette <= 0.01f && !final_whole_ && Lean('o')) {
+        auto spot = [&](float x, float y, float rx, float ry) { spots.push_back({x - rx, y - ry, x + rx, y + ry}); };
+        if (scoped) spot(lens[0], lens[1], std::fabs(lens[2]), std::fabs(lens[3]));
+        if (aimed) spot(ret[0], ret[1], std::fabs(ret[2]), std::fabs(ret[3]));
+        if (iconed) spot(icon[0], icon[1], icon[2] * 1.8f, icon[3] * 1.8f);  // (its glow past the edge)
+        bool small = true;
+        if (silenced) {
+            // the tube's two ends as spheres, seen from the eye: all of it lies between them
+            float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            const float rad = sil[3];
+            for (int k = 0; k < 2; k++) {
+                const float* q = sil + 4 * k;
+                float near_z = -q[2] - rad, far_z = -q[2] + rad;
+                if (near_z < 0.03f) { small = false; break; }  // at the eye itself: all of the frame
+                for (float z : {near_z, far_z})
+                    for (float s : {-rad, rad}) {
+                        float fx = ((q[0] + s) / z - sil[8]) / (sil[9] - sil[8]), fy = ((q[1] + s) / z - sil[10]) / (sil[11] - sil[10]);
+                        box[0] = std::min(box[0], fx), box[2] = std::max(box[2], fx);
+                        box[1] = std::min(box[1], fy), box[3] = std::max(box[3], fy);
+                    }
+            }
+            if (small) spots.push_back({box[0], box[1], box[2], box[3]});
+        }
+        if (small) base = FullScreenPipeline(hlsl, "psbase", swap_fmt_, VK_FORMAT_UNDEFINED, false);
+    }
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (pipe) {
         Transition(t->img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -5689,6 +6489,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     ri.layerCount = 1;
     ri.colorAttachmentCount = 1;
     ri.pColorAttachments = &ca;
+    PassTime(true, 3);
     if (dynamic_) {
         begin_rendering_(cb, &ri);
     } else {
@@ -5702,11 +6503,25 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         vkCmdBeginRenderPass(cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     }
     if (pipe) {
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, base ? base : pipe);
         BindSet(set, cbuf.off, cbuf.off);
         SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
         SetScissor(0, 0, int32_t(w), int32_t(h));
         vkCmdDraw(cb, 3, 1, 0, 0);
+        if (base && !spots.empty()) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+            for (const auto& s : spots) {
+                auto at = [](float f, float lo, float size, float all, int past) {
+                    return int32_t(std::clamp(lo + f * size + float(past), 0.0f, all));
+                };
+                int32_t x0 = at(s[0], (w - vw) / 2, vw, w, -2), x1 = at(s[2], (w - vw) / 2, vw, w, 3);
+                int32_t y0 = at(s[1], (h - vh) / 2, vh, h, -2), y1 = at(s[3], (h - vh) / 2, vh, h, 3);
+                if (x1 <= x0 || y1 <= y0) continue;
+                SetScissor(x0, y0, x1, y1);
+                vkCmdDraw(cb, 3, 1, 0, 0);
+            }
+            SetScissor(0, 0, int32_t(w), int32_t(h));
+        }
     }
     // imgui makes one frame per call: on the theater screen, or over play on the panel, never in an eye
     // (the settings panel shown, imgui runs in its pass alone: another pass would take its clicks with no window)
@@ -5715,6 +6530,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         end_rendering_(cb);
     else
         vkCmdEndRenderPass(cb);
+    PassTime(false, 3);
     b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     b.dstAccessMask = 0;
     b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -5722,6 +6538,40 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     b.newLayout = xr_ ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
                          nullptr, 0, nullptr, 1, &b);
+#if !defined(__ANDROID__)
+    // dev_finalshot (PC): the same frame's last step once in parts and once by the whole shader, compared pixel by pixel
+    static int look = 0;
+    if (xr_ && base && !final_whole_ && !spots.empty() && ++look % 40 == 0 && std::filesystem::exists(app::ExeDir() / "dev_finalshot")) {
+        Image im;
+        im.image = swap_images_[index];
+        std::vector<uint8_t> px[2];
+        auto take = [&](std::vector<uint8_t>& out) {
+            VkImageMemoryBarrier m = b;
+            m.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, m.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            m.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, m.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            vkCmdPipelineBarrier(Cb(), VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &m);
+            ReadBack(im, swap_extent_.width, swap_extent_.height, out);
+            std::swap(m.oldLayout, m.newLayout);
+            m.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT, m.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            vkCmdPipelineBarrier(Cb(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &m);
+        };
+        take(px[0]);
+        final_whole_ = true;
+        DrawFrame(t, index);
+        final_whole_ = false;
+        take(px[1]);
+        size_t differ = 0, first = 0;
+        int most = 0;
+        for (size_t i = 0; i < px[0].size() && i < px[1].size(); i++)
+            if (int d = std::abs(int(px[0][i]) - int(px[1][i]))) {
+                if (!differ++) first = i / 4;
+                most = std::max(most, d);
+            }
+        LOGR("dev_finalshot: eye %d, %u spots (scope %d, reticle %d, silencer %d, icon %d): %u values differ, by %d at most, first at %u %u",
+             xr::ImageEye(index), uint32_t(spots.size()), scoped, aimed, silenced, iconed, uint32_t(differ), most,
+             uint32_t(first % swap_extent_.width), uint32_t(first / swap_extent_.width));
+    }
+#endif
 }
 
 void VulkanBackend::RenderUi() {
@@ -5831,6 +6681,15 @@ void VulkanBackend::ReleaseOldTextures() {
     }
 }
 
+// the view's targets are the game's 4:3 stretched over a nearly square eye: a sixth more columns than the eye's image has,
+// at 85% and up all of them averaged away. In the eye's own shape: the rows kept, the columns no closer than the rows
+float VulkanBackend::ScaleAcross(float scale) const {
+    if (!stereo_ || !Lean('s')) return scale;
+    const VkExtent2D e = xr::ScreenExtent();
+    if (!e.width || !e.height) return scale;
+    return scale * std::min(1.0f, float(e.width) / float(e.height) * float(guest_h_) / float(guest_w_));
+}
+
 void VulkanBackend::ApplySettings() {
     float want = app::RenderScale(guest_h_);
     if (std::fabs(want - scale_) <= 1e-4f) return;
@@ -5844,7 +6703,8 @@ void VulkanBackend::ApplySettings() {
     }
     draw_rt_ = draw_ds_ = nullptr;
     scale_ = want;
-    LOGI("vulkan: render scale %.3f", scale_);
+    scale_x_ = ScaleAcross(scale_);
+    LOGI("vulkan: render scale %.3f, %.3f across", scale_, scale_x_);
 }
 
 void VulkanBackend::SavePipelineCache() {
@@ -5873,6 +6733,49 @@ void VulkanBackend::Present(const Surface& front) {
     }
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
+#if !defined(__ANDROID__)
+    // dev_eyeshot in the app's folder: this eye's frame written once to eyeshot.ppm, the marker taken away (test runs
+    // without a headset or the desktop's picture)
+    // (and the same frame's other eye to eyeshot2.ppm)
+    if (static int look = 0; stereo_ && t && t->img && ++look % 20 == 0 && std::filesystem::exists(app::ExeDir() / "dev_eyeshot")) {
+        EndRender("eyeshot");
+        Transition(t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        std::vector<uint8_t> px;
+        // dev_scopeshot: the scope's picture too, to scopeshot.ppm
+        if (std::filesystem::exists(app::ExeDir() / "dev_scopeshot") && scope_img_) {
+            Transition(scope_img_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            if (ReadBack(scope_img_, scope_img_.w, scope_img_.h, px))
+                if (FILE* f = std::fopen((app::ExeDir() / "scopeshot.ppm").string().c_str(), "wb")) {
+                    std::fprintf(f, "P6 %u %u 255\n", scope_img_.w, scope_img_.h);
+                    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+                        const uint8_t rgb[3] = {px[i + 2], px[i + 1], px[i]};
+                        std::fwrite(rgb, 1, 3, f);
+                    }
+                    std::fclose(f);
+                }
+            Transition(scope_img_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            Transition(t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        }
+        std::swap(targets_, other_targets_);
+        Target* o = FindTarget(front, false);
+        std::swap(targets_, other_targets_);
+        for (Target* e : {t, o}) {
+            if (!e || !e->img) continue;
+            Transition(e->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            if (!ReadBack(e->img, e->w, e->h, px)) continue;
+            if (FILE* f = std::fopen((app::ExeDir() / (e == t ? "eyeshot.ppm" : "eyeshot2.ppm")).string().c_str(), "wb")) {
+                std::fprintf(f, "P6 %u %u 255\n", e->w, e->h);
+                for (size_t i = 0; i + 3 < px.size(); i += 4) {
+                    const uint8_t rgb[3] = {px[i + 2], px[i + 1], px[i]};
+                    std::fwrite(rgb, 1, 3, f);
+                }
+                std::fclose(f);
+            }
+        }
+        std::error_code ec;
+        std::filesystem::remove(app::ExeDir() / "dev_eyeshot", ec);
+    }
+#endif
     if (ramp_dirty_) UploadGammaRamp();
     if (!skin_tried_) UploadSkin();
     if (!icons_tried_ && stereo_) UploadIcons();
@@ -6037,8 +6940,14 @@ void VulkanBackend::Present(const Surface& front) {
     frame_++;
     Frame& next = CurrentFrame();
     ResetFrame(next);
+    FrameTimesTake(next);
     vkResetCommandPool(dev_, next.pool, 0);
     Begin();
+    FrameTimesBegin();
+    again_.clear(), again_c_.clear();
+    again_at_ = 0;
+    big_no_ = 0;
+    PerfReport();
     ReleaseOldTextures();
     fps_n_++;
     auto now = std::chrono::steady_clock::now();
@@ -6060,6 +6969,15 @@ void VulkanBackend::BeginEye(int eye) {
     if (!stereo_ || eye == eye_) return;
     EndRender("eye");
     draw_rt_ = draw_ds_ = nullptr;
+    big_no_ = 0;
+    // (the left eye's draws are the right's for the batches just replayed: a new set each time it's the left's turn)
+    if (eye == 0) again_.clear(), again_c_.clear();
+    if (eye != stereo::kScopeEye) again_at_ = 0;
+    {
+        const double cpu = ThreadCpuMs();
+        if (cpu_eye_mark_ > 0 && eye_ < 2) g_perf_sum.eye[eye_] += cpu - cpu_eye_mark_;
+        cpu_eye_mark_ = cpu;
+    }
     // the scope's view comes after the right eye, its targets swapped in for the right's and back
     if (eye_ == stereo::kScopeEye) {
         std::swap(targets_, scope_targets_);
@@ -6080,7 +6998,8 @@ void VulkanBackend::BeginEye(int eye) {
 void VulkanBackend::KeepScope(Target& t) {
     if (!scope_img_ || scope_img_.w != t.w || scope_img_.h != t.h) {
         Retire(scope_img_);
-        if (!CreateImage(scope_img_, kBgra, t.w, t.h, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        if (!CreateImage(scope_img_, kBgra, t.w, t.h, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          VK_IMAGE_VIEW_TYPE_2D))
             return;
     }
@@ -6113,6 +7032,30 @@ void WaitGpuFrame(uint64_t n) {
 
 }  // namespace gpu
 
+namespace perf {
+std::atomic<uint32_t> g_frames_seen{0}, g_frames_one{0};  // all of them, and those with one eye drawn (in turns)
+// the eyes drawn a frame since the last call, 1 to 2 (in turns, a shot or an explosion still draws both)
+float EyesDrawn() {
+    const uint32_t all = g_frames_seen.exchange(0), one = g_frames_one.exchange(0);
+    return all ? 2.0f - float(std::min(one, all)) / float(all) : 2.0f;
+}
+bool Governed() { return gpu::Lean('v'); }
+// the last frames' averages since the last call: the gpu's, and the render thread's cpu, ms a frame
+bool Take(float& gpu, float& cpu) {
+    gpu::PerfSum& s = gpu::g_perf_ask;
+    const bool ok = s.gpu_n > 5 && s.frames > 5;
+    if (ok) gpu = float(s.gpu / s.gpu_n), cpu = float(s.cpu / s.frames);
+    s = {};
+    return ok;
+}
+void TitleFrame() {
+    static double last = 0;
+    const double now = gpu::ThreadCpuMs();
+    if (last > 0 && now > last) gpu::g_title_us += uint64_t((now - last) * 1000);
+    last = now;
+}
+}  // namespace perf
+
 namespace stereo {
 int Eyes() { return gpu::g_vulkan && gpu::g_vulkan->Stereo() ? 2 : 1; }
 bool Scope() { return Eyes() == 2 && ::game::VrScopeWanted(); }
@@ -6136,6 +7079,7 @@ int AltEye() {
     return g_alt_eye.load(std::memory_order_relaxed);
 }
 void SetAltFrame(bool on) {
+    perf::g_frames_seen++, perf::g_frames_one += on;
     if (gpu::g_vulkan) gpu::g_vulkan->SetAltFrame(on);
 }
 void BeginEye(int eye) {

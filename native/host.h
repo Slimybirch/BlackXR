@@ -39,6 +39,13 @@ bool On();           // it's following the frame rate (DYNAMIC RESOLUTION, or in
 bool AltEyes();      // vr: the eyes drawn in turns now (EYES DRAWN)
 }  // namespace dynres
 
+// the frame's measures (vulkan.cpp), the vulkan thread's
+namespace perf {
+bool Governed();  // the resolution goes by them (the Quest)
+bool Take(float& gpu, float& cpu);  // ms a frame since the last call: the gpu's, the render thread's cpu; false: too few
+float EyesDrawn();  // a frame since the last call, 1 (in turns) to 2
+}  // namespace perf
+
 // controllers through SDL (input.cpp): the main thread hands over their plug events
 namespace input {
 void OnPadEvent(const SDL_Event& e);

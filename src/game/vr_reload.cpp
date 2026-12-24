@@ -28,6 +28,7 @@
 #include "game/layout.h"
 #include "xdk/hle.h"
 
+#include "game/vr_chest.h"
 #include "xr.h"
 
 using namespace kernel;
@@ -49,6 +50,8 @@ uint32_t HeldWeapon();
 }
 
 namespace game {
+void VrMagSoundsLoad();  // vr_magsound.cpp
+void VrMagTakeSound();
 bool VrLogicStopped();  // vr_body.cpp: the game's logic paused (a tip's pause, the pause menu)
 int64_t VrSinceResumeMs();  // vr_body.cpp: since the logic came back from its last pause
 
@@ -694,6 +697,9 @@ void PalmInCamera(const xr::Hand& h, float yaw, float pitch, float* c) {
 
 // the magazine held in a hand, in C: its middle, its up (the fist's axis, out past the thumb) and its front (the
 // controller's forward, square to that). Upright in the fist, as a magazine is carried to a well
+}  // namespace
+bool VrHeldMagAxes(const float* fl, const float* ul, const float* xl, float* rl, float* frl, float& hold, float& out_x);
+namespace {
 bool UprightMag() {
     std::lock_guard lock(g_lock);
     return !g_parts.shells && !g_parts.launcher && !g_parts.revolver;
@@ -717,6 +723,13 @@ bool HeldMagOf(const xr::Hand& h, float yaw, float pitch, float hold, float* mid
         for (int i = 0; i < 3; i++) rl[i] = ul[i], frl[i] = fl[i];
     float p[3];
     PalmInCamera(h, yaw, pitch, p);
+    {
+        // the P90's magazine and the magnum's speed loader as blackVR holds them (VrHeldMagAxes)
+        const float xl[3] = {ul[1] * -fl[2] - ul[2] * -fl[1], ul[2] * -fl[0] - ul[0] * -fl[2], ul[0] * -fl[1] - ul[1] * -fl[0]};
+        float out_x = 0;
+        if (VrHeldMagAxes(fl, ul, xl, rl, frl, hold, out_x))
+            for (int i = 0; i < 3; i++) p[i] += (U[i] * xl[0] + U[3 + i] * xl[1] + U[6 + i] * xl[2]) * out_x;
+    }
     // a shell pinched between the thumb and index finger (user 2026-11-27, it sat too far out): along the fingers,
     // its brass at the fingertips' middle as drawn (vr_gun.cpp VrPinchAt, the controller's axes from its grip)
     float pinch[3];
@@ -752,6 +765,38 @@ bool HeldMagOf(const xr::Hand& h, float yaw, float pitch, float hold, float* mid
 
 // a gun's parts from the table, whether or not ours reloads it now (vr_gun.cpp learns the game's grips with the
 // hold-off off, dev_dumpreload): its magazine bone and middle, its rack part and point, shells or a launcher's round
+// (user 2026-12-18: "the P90 mag grip and the magnum speedloader grip from blackVR", from its notes, as our axes) the
+// held thing's up (rl) and front (frl) in the controller's axes (fl its way, ul its top, xl its +x: the left palm's
+// side), how far along its up its middle is from the palm (hold) and how far over to the palm's side (out_x); false:
+// the usual hold. The P90's magazine (5 cm wide, 2.8 thick, its up the face against the receiver): palm down on that
+// face, its length across the hand toward the thumb, the fingers over its far side. The speed loader (4 cm across): held
+// forward, turned 18 degrees into the palm, the fingers round its rear half
+bool VrHeldMagAxes(const float* fl, const float* ul, const float* xl, float* rl, float* frl, float& hold, float& out_x) {
+    const std::string code = weapons::HeldCode();
+    if (code == "P90" || code == "P95") {
+        const float c = std::cos(kRodTilt), s = std::sin(kRodTilt);
+        for (int i = 0; i < 3; i++) rl[i] = -xl[i], frl[i] = c * fl[i] + s * ul[i];
+        hold = 0, out_x = 0.019f;
+        return true;
+    }
+    if (code == "MGN" || code == "MG5") {
+        const float c = std::cos(18 * 3.14159265f / 180), s = std::sin(18 * 3.14159265f / 180);
+        for (int i = 0; i < 3; i++) rl[i] = c * fl[i] + s * xl[i];
+        const float d = ul[0] * rl[0] + ul[1] * rl[1] + ul[2] * rl[2];
+        float n = 0;
+        for (int i = 0; i < 3; i++) frl[i] = ul[i] - rl[i] * d, n += frl[i] * frl[i];
+        n = std::sqrt(n);
+        for (int i = 0; i < 3; i++) frl[i] /= n > 1e-5f ? n : 1;
+        hold = 0.02f, out_x = 0.02f;
+        return true;
+    }
+    return false;
+}
+// the speed loader in the hand fresh from the chest: drawn full (user 2026-12-18: blackVR's is; ours showed what the
+// reserve could fill), whatever goes in
+std::atomic<bool> g_hand_fresh{false};
+bool VrHandMagFresh() { return g_hand_fresh.load(std::memory_order_relaxed); }
+
 bool AkMirrored();  // vr_gun.cpp: the AK drawn mirrored, its handle on the right
 bool VrSpasTick(const std::string& code, const float* hc, bool grip, bool grip_edge, bool free, float dt);  // vr_spas.cpp
 bool VrPartsOf(const std::string& code, int& mag, float* mid, int& rack_bone, float* rack, bool& shells) {
@@ -766,7 +811,7 @@ bool VrPartsOf(const std::string& code, int& mag, float* mid, int& rack_bone, fl
 }
 
 // render thread (vr_icons.cpp): the off hand where a magazine or shell is taken at the chest (the ammo icon grows)
-bool VrAmmoZone(const xr::Hand& h, const float* head) { return NearChest(h, head); }
+bool VrAmmoZone(const xr::Hand& h, const float* head) { return NearChest(h, head) || VrChestReach(h.pos, head); }
 
 void DevModeDump();
 // render thread: how far up the fist the held gun's magazine's middle is (vr_gun.cpp draws it there)
@@ -809,8 +854,8 @@ void VrMagThrow(float* v) {
     std::memcpy(v, g_throw, 12);
 }
 // the wrist hud (vr_gun.cpp VrHudPlane, ons_hud.cpp): a magazine in the hand to read, its top over its middle; its rounds
-// and the reserve less them (one pulled out has gone back to the reserve already); a gun read off its side: no
-// magazine to pull, or none by hand
+// and the reserve less them (one pulled out has gone back to the reserve already); with none in the hand, any
+// gun is read off its side (user 2026-12-23: no pulling the magazine to see it)
 bool VrHudMagHeld(float& top) {
     std::lock_guard lock(g_lock);
     const int s = g_state.load(std::memory_order_relaxed);
@@ -823,12 +868,6 @@ bool VrHudMagCount(int& rounds, int& rest, int* size) {
     if (size) *size = g_size_now.load(std::memory_order_relaxed);
     rounds = VrHandMagRounds(), rest = std::max(0, g_reserve_now.load(std::memory_order_relaxed) - rounds);
     return true;
-}
-bool VrHudSideGun() {
-    if (!On()) return true;
-    const std::string code = weapons::HeldCode();
-    std::lock_guard lock(g_lock);
-    return g_parts.shells || g_parts.launcher || g_parts.revolver || g_parts.mag < 0 || code == "BNS" || code == "BN5";
 }
 // the off hand holds a magazine (its fingers closed on it, and it can't take the gun meanwhile)
 bool VrMagInHand() {
@@ -860,8 +899,6 @@ bool VrM203Loaded() { return g_m203_loaded.load(std::memory_order_relaxed); }
 bool VrM203TriggerTaken() { return g_m203_trigger.load(std::memory_order_relaxed); }
 // the off hand busy with a launcher's tube or a round in it, now or within the last second (vr_silencer.cpp)
 bool VrOffHandBusy() { return NowMsR() - g_hand_busy_ms.load(std::memory_order_relaxed) < 1000; }
-// ms since the off hand last held a round or worked a tube (vr_gun.cpp: a shotgun's grip kept after its shells)
-int64_t VrSinceHandBusyMs() { return NowMsR() - g_hand_busy_ms.load(std::memory_order_relaxed); }
 int VrLauncherRoot() {
     std::lock_guard lock(g_lock);
     return g_parts.launcher ? g_parts.root : -1;
@@ -892,6 +929,7 @@ bool VrMagFromHand() { return g_from_hand.load(std::memory_order_relaxed); }
 void WellPalm(float* c) {
     for (int i = 0; i < 3; i++) c[i] = g_well[i] + g_axis[i] * (g_mag_top - 0.03f) - (i == 1 ? g_mag_top : 0);
 }
+std::atomic<int> g_dev_offhand{0};  // (coop_control.cpp "offhand")
 // dev_reload in the app folder (with dev_fakehands; a gun with a magazine, or a shotgun): the off hand's reload
 // played through the real code, the hands xr::SetDevHands gives (to the game's pad too): 6 s into the gun and every
 // 16 s, A drops the magazine, the left grip takes one at the chest and seats it in the well, the handle is gripped,
@@ -910,7 +948,8 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
         return;
     }
     float t = std::chrono::duration<float>(now - since).count() - 6;
-    if (t < 0) return;
+    const int by_ctl = g_dev_offhand.load();
+    if (t < 0 && !by_ctl) return;
     t = std::fmod(t, g_parts.shells ? 27.0f : 16.0f);
     // the head's turn (the fake hands' frame), and C to local: p = U c, less the eye's raise
     float cy = std::cos(hy), sy = std::sin(hy), cp = std::cos(hp), sp = std::sin(hp);
@@ -1095,6 +1134,77 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
             to_local(c, h[0].pos);
             h[0].grip = step == 10 ? 1.0f : 0.0f;
         }
+    }
+    if (by_ctl) {
+        // the control channel's "offhand" (tests): the script's hand taken over: 1 ahead at rest, 2 at the fore-grip,
+        // 3 by the hip; +10 gripping, +20 the right trigger pulled too
+        h[1].trigger = by_ctl / 10 == 2 || by_ctl / 10 == 3 ? 1.0f : 0.0f;
+        h[1].primary = false;
+        h[0].grip = by_ctl / 10 % 2 ? 1.0f : 0.0f;
+        h[0].trigger = 0;
+        for (float& v : h[0].vel) v = 0;
+        ahead(-0.10f, -0.14f, -0.55f, h[0].pos);
+        // (2 where the grab point was when it was asked: it moves as the grip takes; 4 the same, 8 cm on along the barrel)
+        static int place = 0;
+        static float there[3], stroke_way[3];
+        static auto stroke_from = now;
+        if (const int pl = by_ctl % 10; pl != place) {
+            place = pl;
+            if ((pl == 2 || pl == 4 || pl == 6 || pl == 7) && VrForeAt(c)) {
+                for (int i = 0; i < 3; i++) c[i] += pl == 4 ? fwd[i] * 0.08f : 0.0f;
+                to_local(c, there);
+                for (int k = 0; k < 3; k++) stroke_way[k] = U[k * 3] * fwd[0] + U[k * 3 + 1] * fwd[1] + U[k * 3 + 2] * fwd[2];
+                stroke_from = now;
+            }
+        }
+        if (place == 2 || place == 4) std::memcpy(h[0].pos, there, sizeof(there));
+        // (6: a player's pumping, on a path of its own: taken 8 cm behind the grab point, moved up to it, then every 2 s
+        // worked 10 cm back at 1.2 m/s and run forward, ending 5 cm further on, then 5 cm short, by turns)
+        if (place == 6) {
+            const float s = std::chrono::duration<float>(now - stroke_from).count(), e = 0.083f;
+            float at = -0.08f + 0.08f * std::clamp(s - 1.0f, 0.0f, 1.0f);
+            if (s > 3) {
+                const int n = int((s - 3) / 2);
+                const float u = s - 3 - n * 2, a = n ? (n % 2 ? 0.05f : -0.05f) : 0.0f, b = n % 2 ? -0.05f : 0.05f;
+                at = u < e ? a - 0.1f * u / e : u < 2 * e ? a - 0.1f + (b - a + 0.1f) * (u / e - 1) : b;
+                if (u < e)
+                    for (int i = 0; i < 3; i++) h[0].vel[i] = -stroke_way[i] * 1.2f;
+            }
+            if (code == "RM1") at -= 0.17f;  // (its grab point is ahead of its pump)
+            for (int i = 0; i < 3; i++) h[0].pos[i] = there[i] + stroke_way[i] * at;
+        }
+        // (7: an open pump taken as after loading, 3 cm higher than the hold before, and run forward 12 cm after 1.5 s)
+        if (place == 7) {
+            const float s = std::chrono::duration<float>(now - stroke_from).count();
+            const float at = (code == "RM1" ? -0.29f : -0.12f) + 0.12f * std::clamp((s - 1.5f) / 0.15f, 0.0f, 1.0f);
+            for (int i = 0; i < 3; i++) h[0].pos[i] = there[i] + stroke_way[i] * at;
+            h[0].pos[1] += 0.03f;
+        }
+        // (5: from there swung 8 cm to the sides and 5 cm up and down, on a path of its own: the two handed aim's test)
+        if (place == 5) {
+            static float swing = 0;
+            static auto last = now;
+            const float dt = std::chrono::duration<float>(now - last).count();
+            swing = dt > 0.5f ? 0 : swing + dt, last = now;
+            h[0].pos[0] = there[0] + 0.08f * std::sin(swing * 6.0f);
+            h[0].pos[1] = there[1] + 0.05f * std::sin(swing * 9.0f);
+            h[0].pos[2] = there[2];
+        }
+        if (by_ctl % 10 == 3) ahead(-0.30f, -0.50f, -0.20f, h[0].pos);
+    }
+    // dev_reload_smooth: the off hand carried between the steps' places at 1.2 m/s, not set down at each (dev_handlog's
+    // steps then are the drawing's own)
+    static const bool smooth = std::filesystem::exists(app::ExeDir() / "dev_reload_smooth");
+    if (static auto moved = now; smooth) {
+        static float at[3] = {};
+        static bool have = false;
+        const float most = 1.2f * std::min(std::chrono::duration<float>(now - moved).count(), 0.05f);
+        moved = now;
+        float d[3] = {h[0].pos[0] - at[0], h[0].pos[1] - at[1], h[0].pos[2] - at[2]};
+        const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (have && l > most)
+            for (int i = 0; i < 3; i++) h[0].pos[i] = at[i] + d[i] * most / l;
+        std::memcpy(at, h[0].pos, sizeof(at)), have = true;
     }
     xr::SetDevHands(&h[0], &h[1]);
     static int was = -1;
@@ -1342,6 +1452,7 @@ std::atomic<bool> g_shotgun_semi{false};
 bool VrShotgunSemi() { return g_shotgun_semi.load(std::memory_order_relaxed); }
 void VrShotgunCaseOut(bool live);  // hooks.cpp: the case out of the port as the pump opens
 
+void VrDevOffhand(int n) { g_dev_offhand = n; }
 void VrReloadTick() {
     static std::string code;
     // the dev markers' timers and one-shots, from each gun's switch (dev_give cycles guns in one run)
@@ -1417,6 +1528,7 @@ void VrReloadTick() {
     for (const char* c : kGameReload)
         if (code == c) manual = false;
     g_manual = manual;
+    if (manual) VrMagSoundsLoad();
     g_bone = manual && it != kParts.end() ? it->second.mag : -1;
     {
         std::lock_guard lock(g_lock);
@@ -1437,6 +1549,7 @@ void VrReloadTick() {
     }
     if (!manual) {
         g_state = 0;
+        VrChestSupply("", ChestKind::kNone, 0, false);
         xr::TakeLeftTrigger(g_m203_trigger);
         SetTip("");
         return;
@@ -1827,7 +1940,7 @@ void VrReloadTick() {
     if (g_parts.launcher) room = !clip && !g_pending && (!tube || tube_open);  // one round, a tube open for it
     bool zone = g_parts.take == kTakeShoulder ? NearLeftShoulder(hand[0], head)
                 : g_parts.take == kTakeWaist  ? NearWaist(hand[0], head)
-                                              : NearChest(hand[0], head);
+                                              : NearChest(hand[0], head) || VrChestReach(hand[0].pos, head);
     bool chest = (state == 0 || state == 1) && reserve > 0 && room && !VrLeftOnGun() && !g_racking && zone &&
                  VrLeftFore() > 0.10f;  // (the fore-grip's reach is the grip's)
     // (user 2026-12-04: shells wanted any time the gun isn't full: a grip in the zone that takes none says why)
@@ -2073,7 +2186,10 @@ void VrReloadTick() {
         state = state == 1 || g_parts.shells || g_parts.revolver ? 2 : 3;
         g_well_left = true;
         g_hand_mag_rounds = int(std::min<uint32_t>(a.size, reserve));  // (a fresh one: full, or what the reserve has)
+        g_hand_fresh = true;
+        VrChestTaken(hand[0].pos, head);
         xr::Pulse(0, 0.5f, 0.04f);
+        VrMagTakeSound();
         if (g_parts.launcher) TestEvent(g_parts.take == kTakeShoulder ? "rocket_taken" : "grenade_taken:" + code);
         else if (g_parts.shells) TestEvent("shell_taken");
         if (g_parts.revolver) TestEvent("loader_taken");
@@ -2113,6 +2229,7 @@ void VrReloadTick() {
         // hand (its rounds back to the reserve, as an eject)
         if (near_mag) {
             g_hand_mag_rounds = int(clip + g_pending);  // (the hand has it, with what it had)
+            g_hand_fresh = false;
             reserve = uint16_t(std::min<uint32_t>(reserve + clip + g_pending, 0xFFFF));
             clip = 0, g_pending = 0;
             state = 2;
@@ -2295,6 +2412,13 @@ void VrReloadTick() {
         dev_last_along = along;
         // locked where it's most forward (a tube: most back)
         if (!pump_counted) g_rack_from = tube ? std::min(g_rack_from, along) : std::max(g_rack_from, along);
+        // a pump started and not worked, the hand at rest again: forward it goes under the hand (it stayed part way back
+        // till let go, user 2026-12-23)
+        {
+            static int64_t moved_ms = 0;
+            if (tube || pump_counted || std::fabs(pump_speed) > 0.12f || !moved_ms) moved_ms = NowMsR();
+            if (NowMsR() - moved_ms > 350) g_rack_from = std::max(along, g_rack_from - 0.005f);
+        }
         float pull = std::clamp(dir * (g_rack_from - along) / stroke, 0.0f, 1.0f);
         // (the slack: drawn and counted from past it, a pump's only; once open, back in at once)
         // (a tube doesn't move at all till the shove opens it: user 2026-12-06, it still slid with the hand)
@@ -2411,6 +2535,20 @@ void VrReloadTick() {
     if (!g_racking) g_handle = 0;
     if (state != 2) g_seating = false;
     g_state = state;
+    {
+        // the row on the chest (vr_chest.cpp): what's left in the reserve but the one in the hand
+        const bool in_hand = state == 3 || (state == 2 && g_hand_fresh);
+        const bool each = g_parts.shells || g_parts.launcher;
+        const int n = each ? int(reserve) : int((reserve + a.size - 1) / a.size);
+        const ChestKind kind = g_parts.launcher ? (g_parts.take == kTakeWaist ? ChestKind::kGrenade : ChestKind::kNone)
+                               : g_parts.shells             ? ChestKind::kShell
+                               : g_parts.revolver           ? ChestKind::kLoader
+                               : code == "P90" || code == "P95" ? ChestKind::kFlat
+                               : IsM249(code)               ? ChestKind::kBox
+                               : g_bone >= 0                ? ChestKind::kMagazine
+                                                            : ChestKind::kNone;
+        VrChestSupply(code, kind, n - int(in_hand), in_hand);
+    }
     last_clip = clip;
     DevReloadScript(code, state, yaw, pitch, head, fwd);
 }

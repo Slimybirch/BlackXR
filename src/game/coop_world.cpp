@@ -800,6 +800,17 @@ void SetMode(bool net, int stage) {
     g_stage = stage;
 }
 
+bool BreakProp(X86Context& ctx, uint32_t hi, uint32_t lo) {
+    const uint32_t p = FindProp(lo, hi, 3);
+    int16_t state;
+    float health;
+    if (!p || !PropState(p, 3, 0xFF, state, health) || state < 0) return false;
+    static constexpr hle::Map kChange3 = hle::Make({hle::eax, hle::stack, hle::stack});
+    hle::Call(ctx, kPropChange3, kChange3, {p, 1, 0});
+    PropState(p, 3, 0xFF, state, health);
+    return state < 0;
+}
+
 uint8_t Load() { return g_load; }
 
 void PartnerLoad(uint8_t load, int8_t level) {
@@ -1829,8 +1840,14 @@ bool BodysOwn(uint32_t side, uint32_t matrix) {
 }
 // an enemy's rocket or launcher grenade (side 0): the host's are sent (as its hand grenades are), and on a copy whose
 // enemies are the host's puppets their own are dropped, the host's arriving as events
-bool EnemySent(uint32_t side) { return side == 0 && g_stage >= 4 && coop::npcs::HostsEnemies() && SendsProjectiles(); }
-bool PuppetsOwn(uint32_t side) { return side == 0 && !g_applying && !g_rocket_replay && g_net && g_stage >= 4 && coop::npcs::Puppets(); }
+// (2026-12-22: of the copy that runs the shooter, whichever that is)
+bool RunHere(uint32_t matrix) {
+    const float at[3] = {G<float>(matrix + 0x30), G<float>(matrix + 0x34), G<float>(matrix + 0x38)};
+    return coop::npcs::ShooterRunHere(at);
+}
+bool Synced() { return g_net && g_stage >= 4 && (coop::npcs::HostsEnemies() || coop::npcs::Puppets()); }
+bool EnemySent(uint32_t side, uint32_t matrix) { return side == 0 && Synced() && SendsProjectiles() && RunHere(matrix); }
+bool PuppetsOwn(uint32_t side, uint32_t matrix) { return side == 0 && !g_applying && !g_rocket_replay && Synced() && !RunHere(matrix); }
 void SkipCall(X86Context& ctx, uint32_t args) {
     ctx.eax = 0;
     ctx.esp += 4 + args;
@@ -1840,8 +1857,8 @@ void SkipCall(X86Context& ctx, uint32_t args) {
 X86_EXTERN_FUNC(__imp__sub_001DCE60);
 X86_FUNC(sub_001DCE60) {
     PROBE("grenade made: side %u from %08X", R32(ctx.esp + 0xC), R32(ctx.esp));
-    if (BodysOwn(R32(ctx.esp + 0xC), R32(ctx.esp + 4)) || PuppetsOwn(R32(ctx.esp + 0xC))) return SkipCall(ctx, 0xC);
-    if (EnemySent(R32(ctx.esp + 0xC))) SendProjectile(0, 0, R32(ctx.esp + 4), R32(ctx.esp + 8), 0, 0);
+    if (BodysOwn(R32(ctx.esp + 0xC), R32(ctx.esp + 4)) || PuppetsOwn(R32(ctx.esp + 0xC), R32(ctx.esp + 4))) return SkipCall(ctx, 0xC);
+    if (EnemySent(R32(ctx.esp + 0xC), R32(ctx.esp + 4))) SendProjectile(0, 0, R32(ctx.esp + 4), R32(ctx.esp + 8), 0, 0);
     if (R32(ctx.esp + 0xC) == kPlayerSide && !g_applying && xr::Active()) {
         // from the barrel in the hand (sent to a co-op partner as fired)
         uint32_t m = R32(ctx.esp + 4), v = R32(ctx.esp + 8);
@@ -1860,8 +1877,8 @@ X86_FUNC(sub_001DD000) {
     uint32_t side = R32(ctx.esp + 0xC);
     if (BodysOwn(side, R32(ctx.esp + 4))) return SkipCall(ctx, 0x10);
     bool mine = side == kPlayerSide && SendsProjectiles();
-    // an enemy's (side 0) on the host: its puppet on the joining copy throws none of its own
-    bool enemy = side == 0 && g_stage >= 4 && coop::npcs::HostsEnemies() && SendsProjectiles();
+    // an enemy's (side 0) on the copy that runs it: its puppets elsewhere throw none of their own
+    bool enemy = side == 0 && Synced() && SendsProjectiles();
     if (mine || enemy) SendProjectile(2, side, R32(ctx.esp + 4), R32(ctx.esp + 8), R32(ctx.esp + 0x10) & 0xFF, 0);
     __imp__sub_001DD000(ctx, base);
 }
@@ -1870,8 +1887,13 @@ X86_FUNC(sub_001DD000) {
 X86_EXTERN_FUNC(__imp__sub_001E35F0);
 X86_FUNC(sub_001E35F0) {
     PROBE("rocket made: side %u from %08X", ctx.edi, R32(ctx.esp));
-    if (BodysOwn(ctx.edi, R32(ctx.esp + 4)) || PuppetsOwn(ctx.edi)) return SkipCall(ctx, 0x10);
-    if (EnemySent(ctx.edi)) SendProjectile(1, 0, R32(ctx.esp + 4), R32(ctx.esp + 8), R32(ctx.esp + 0xC), R32(ctx.esp + 0x10));
+    if (ctx.edi == 0) {
+        const float *m = &G<float>(R32(ctx.esp + 4) + 0x30), *v = &G<float>(R32(ctx.esp + 8));
+        static int told = 0;
+        if (told++ < 30) LOGR("enemy rocket from %.1f %.1f %.1f, going %.1f %.1f %.1f", double(m[0]), double(m[1]), double(m[2]), double(v[0]), double(v[1]), double(v[2]));
+    }
+    if (BodysOwn(ctx.edi, R32(ctx.esp + 4)) || PuppetsOwn(ctx.edi, R32(ctx.esp + 4))) return SkipCall(ctx, 0x10);
+    if (EnemySent(ctx.edi, R32(ctx.esp + 4))) SendProjectile(1, 0, R32(ctx.esp + 4), R32(ctx.esp + 8), R32(ctx.esp + 0xC), R32(ctx.esp + 0x10));
     if (ctx.edi == kPlayerSide && !g_rocket_replay && xr::Active()) {
         // from the tube in the hand (sent to a co-op partner as fired)
         uint32_t matrix = R32(ctx.esp + 4), vel = R32(ctx.esp + 8);

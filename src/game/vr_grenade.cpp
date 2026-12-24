@@ -25,7 +25,7 @@ using namespace kernel;
 using namespace layout;
 
 namespace sound {
-void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain);  // mixer.cpp
+void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain, float l = 1, float r = 1);  // mixer.cpp
 }
 namespace weapons {
 bool DiscFile(const std::string& path, std::vector<uint8_t>& out);  // weapons.cpp: a file from the disc

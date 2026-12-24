@@ -11,19 +11,19 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.zip.ZipFile;
 
 // the HD Reimagined pack, found in a Black folder, converted into textures_hd beside the game's settings (the
-// loader's folder, native/vulkan.cpp). Done files are skipped, so a stopped run goes on where it was
+// loader's folder, native/vulkan.cpp) by HdSync. Done files are skipped, so a stopped run goes on where it was
 final class HdJob extends Job {
+    private final boolean behind;  // the game is running: few threads, at the back
+
     HdJob(Context ctx) {
+        this(ctx, false);
+    }
+
+    HdJob(Context ctx, boolean behind) {
         super(ctx, "hd-textures");
+        this.behind = behind;
     }
 
     static File outDir(Context ctx) {
@@ -69,79 +69,52 @@ final class HdJob extends Job {
             return false;
         }
         say("pack images: " + dir);
-        List<String> lines = new ArrayList<>();
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(ctx.getAssets().open("hd_map.txt"),
-                StandardCharsets.UTF_8))) {
-            for (String l; (l = r.readLine()) != null; ) lines.add(l);
-        }
-        List<String[]> pairs = HdConvert.readMap(lines);
-        // (2026-12-18) portingpete's list (tools/hd_fnv.txt: MIT, licenses/portingpete.txt): the pack files ours
-        // doesn't convert, as pp-<name>.ktx2; the loader reads fnv.txt and ours.txt beside them (copied below)
-        java.util.Set<String> pp = new java.util.HashSet<>();
-        for (String l : asset("hd_fnv.txt")) {
-            String[] f = l.split(" ");
-            if (l.startsWith("#") || f.length < 3 || !f[1].startsWith("pp-") || !pp.add(f[1])) continue;
-            pairs.add(new String[] {f[1].substring(0, f[1].length() - 5), f[2]});
-        }
-        File dest = outDir(ctx);
-        dest.mkdirs();
-        unit = "textures converted";
-        progressTotal = pairs.size();
-        progressDone = 0;
-        AtomicInteger converted = new AtomicInteger(), skipped = new AtomicInteger(), missing = new AtomicInteger(),
-                failed = new AtomicInteger();
-        int threads = Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(),
+        int threads = Math.max(1, Math.min(behind ? 2 : Runtime.getRuntime().availableProcessors(),
                 (int) ((memKb("MemAvailable") / 1024 - 512) / 256)));
-        status("Converting " + pairs.size() + " HD textures (" + threads + " threads)");
-        HdConvert.ImageReader images = HdJob::readPng;
-        final ZipFile zip = dir.isFile() ? new ZipFile(dir) : null;
-        final Map<String, String> inZip = zip == null ? null : HdChoice.entries(dir);
-        final File cache = ctx.getCacheDir();
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        for (String[] p : pairs) {
-            pool.execute(() -> {
-                if (stopRequested) return;
-                File src = zip == null ? new File(dir, p[1]) : null, out = new File(dest, p[0] + ".ktx2");
-                String entry = zip == null ? null : inZip.get(p[1]);
-                try {
-                    if (zip == null ? !src.exists() : entry == null) {
-                        missing.incrementAndGet();
-                    } else if (out.exists() && out.lastModified() >= (zip == null ? src.lastModified()
-                            : zip.getEntry(entry).getTime())) {
-                        skipped.incrementAndGet();
-                    } else {
-                        long t = System.nanoTime();
-                        if (zip != null) src = HdChoice.extract(zip, entry, cache);
-                        HdConvert.write(out, HdConvert.convertOne(src, HdConvert.CAP, images));
-                        converted.incrementAndGet();
-                        long ms = (System.nanoTime() - t) / 1000000;
-                        if (ms > 2000) say("  " + p[1] + ": " + secs(ms));
-                    }
-                } catch (Throwable e) {
-                    failed.incrementAndGet();
-                    say("  " + p[1] + ": " + e);
-                } finally {
-                    if (zip != null && src != null) src.delete();
-                }
-                stepDone();
-                status = "HD textures: " + progressDone + " / " + progressTotal;
-            });
-        }
-        pool.shutdown();
-        while (!pool.awaitTermination(1, TimeUnit.SECONDS)) {
-            // (stopRequested: the queued ones return at once)
-        }
-        if (zip != null) zip.close();
-        say(String.format(Locale.US, "HD textures: %d converted, %d already there, %d pack images missing, %d failed",
-                converted.get(), skipped.get(), missing.get(), failed.get()));
-        if (stopRequested) return false;
-        for (String[] t : new String[][] {{"hd_fnv.txt", "fnv.txt"}, {"hd_ours.txt", "ours.txt"}})
-            java.nio.file.Files.write(new File(dest, t[1]).toPath(), asset(t[0]), StandardCharsets.UTF_8);
+        HdSync sync = lists(ctx);
+        unit = "textures converted";
+        status("Converting " + sync.pairs().size() + " HD textures (" + threads + " threads)");
         // the game turns them on in VR SETTINGS > TEXTURES > HD PACK
-        return failed.get() == 0;
+        return sync.run(dir, outDir(ctx), ctx.getCacheDir(), threads, r -> new Thread(() -> {
+            if (behind) android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            r.run();
+        }, "hd"), HdJob::readPng, new HdSync.Host() {
+            @Override
+            public void say(String line) {
+                HdJob.this.say(line);
+            }
+
+            @Override
+            public void progress(int done, int total) {
+                progressTotal = total;
+                progressDone = done;
+                status = "HD textures: " + done + " / " + total;
+            }
+
+            @Override
+            public boolean stopped() {
+                return stopRequested;
+            }
+        });
     }
 
-    private List<String> asset(String name) throws IOException {
+    private static HdSync lists;  // (the app's own: they don't change while it runs)
+
+    static synchronized HdSync lists(Context ctx) throws IOException {
+        if (lists == null) lists = new HdSync(asset(ctx, "hd_map.txt"), asset(ctx, "hd_fnv.txt"), asset(ctx, "hd_ours.txt"));
+        return lists;
+    }
+
+    // textures from before, and this app's lists newer than them (or their run cut short)
+    static boolean due(Context ctx) {
+        try {
+            return lists(ctx).due(outDir(ctx));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static List<String> asset(Context ctx, String name) throws IOException {
         List<String> out = new ArrayList<>();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(ctx.getAssets().open(name), StandardCharsets.UTF_8))) {
             for (String l; (l = r.readLine()) != null; ) out.add(l);

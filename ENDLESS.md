@@ -102,7 +102,7 @@ and the work goes into **Plan**. It comes after co-op (Phase 9) is solid.
   to wire) or dev_onslaught.
 - [ ] Headset run: enemies' way to the player, the spawners' places, night's strength, the prize, respawn.
 - [ ] The front end's choice and co-op's label; the joining copy told; the waves shared in co-op.
-- [ ] Other missions' enemy classes loaded into level 0 (research above).
+- [x] (built 2026-12-21) Other missions' enemy classes loaded into level 0 (research above).
 - [ ] More maps; the waves' pickups.
 - [ ] (2026-12-10) Onslaught's own AI (onslaught.cpp Think, behind dev_onslaught_ai): roles, search, cover, flank,
   rush are written and enemies now move where it sends them (NOTES, 2026-12-10 "Moving an enemy, solved"); next:

@@ -42,6 +42,8 @@
 #include "game/layout.h"
 #include "xdk/hle.h"
 #include "xr.h"
+#include "common/options.h"
+#include "game/vr_lights.h"
 namespace game { void TestExplosionLight(const float* at, float radius); }  // vr_lights.cpp
 
 using namespace kernel;
@@ -51,10 +53,16 @@ using layout::kWorldPlayer;
 
 std::string DevDropPickup(X86Context& ctx, const std::string& want);  // weapons.cpp (dev)
 namespace weapons {
+std::string HeldCode();
 bool GiveCode(X86Context& ctx, const std::string& code);  // weapons.cpp
+bool DevSwap();                                           // weapons.cpp
 }
 namespace game {
 void VrSpasDevSet(bool open);  // vr_spas.cpp
+void VrDevOffhand(int n);      // vr_reload.cpp
+bool VrPlayerWorld(float* eye, float* fwd, float* floor_y);  // vr_gun.cpp
+bool VrWorldToLocal(const float* w, float* local);           // vr_gun.cpp
+bool VrPickupNear(int hand);                                 // vr_pickup.cpp
 }
 namespace host {
 bool CanUpdateHere();  // native/update.cpp
@@ -489,6 +497,7 @@ std::string Run(const std::string& line) {
         return result;
     }
     if (c == "npcs") return Npcs();
+    if (c == "owners") return coop::npcs::OwnerLines();  // whose copy runs each enemy
     if (c == "attacker") {  // attacker 0|1: a partner's bullet's hit is its body's (1, default) or this player's
         coop::npcs::SetAttackerFix(a.size() > 1 && a[1] == "1");
         return "ok";
@@ -651,6 +660,21 @@ std::string Run(const std::string& line) {
         ::game::TestExplosionLight(at, a.size() > 4 ? float(std::atof(a[4].c_str())) : 6.0f);
         return "lit";
     }
+    if (c == "lighting" && a.size() == 2) {  // lighting <0|1>: VR GRAPHICS' LIGHTING, not saved (the same view, both ways)
+        ::game::Opt().vr_lighting = a[1] != "0";
+        return "ok";
+    }
+    if ((c == "flash" || c == "lighthold") && a.size() >= 4) {  // flash <x> <y> <z> [s] / lighthold <x> <y> <z> [s]: a muzzle
+        // flash's light, or an explosion's, held at its brightest (tests)
+        const float at[3] = {float(std::atof(a[1].c_str())), float(std::atof(a[2].c_str())), float(std::atof(a[3].c_str()))};
+        const float s = a.size() > 4 ? float(std::atof(a[4].c_str())) : 5.0f;
+        if (c == "flash") ::game::TestMuzzleFlash(at, s);
+        else ::game::TestExplosionHold(at, 6.0f, s);
+        return "lit";
+    }
+    if (c == "breakprop" && a.size() == 2 && a[1].size() == 16)  // breakprop <id hex>
+        return coop::world::BreakProp(*g_ctx, uint32_t(std::stoul(a[1].substr(0, 8), nullptr, 16)),
+                                      uint32_t(std::stoul(a[1].substr(8), nullptr, 16))) ? "broken" : "not broken";
     if (c == "explode") {  // explode <x> <y> <z>: the level's own blast there
         if (a.size() < 4) return "error explode <x> <y> <z>";
         const float at[3] = {float(std::atof(a[1].c_str())), float(std::atof(a[2].c_str())), float(std::atof(a[3].c_str()))};
@@ -751,6 +775,11 @@ std::string Run(const std::string& line) {
         host::StartUpdate();
         return "updating";
     }
+    if (c == "swap") return weapons::DevSwap() ? "ok" : "error no level";  // swap: the other gun out, as the d-pad asks (tests)
+    if (c == "offhand" && a.size() == 2) {  // offhand <n>: dev_reload's off hand taken over (vr_reload.cpp), 0 given back
+        ::game::VrDevOffhand(std::atoi(a[1].c_str()));
+        return "ok";
+    }
     if (c == "give") {  // give <CODE>: that gun into the inventory, as Onslaught's prize (blackquest tests: the AK mirror)
         if (a.size() < 2) return "error give <CODE>";
         return weapons::GiveCode(*g_ctx, a[1]) ? "given " + a[1] : "error not given";
@@ -758,6 +787,33 @@ std::string Run(const std::string& line) {
     if (c == "droppickup") {  // droppickup <CODE>: that gun dropped as a pickup ahead (its world model)
         if (a.size() < 2) return "error droppickup <CODE>";
         return ::DevDropPickup(*g_ctx, a[1]);
+    }
+    if (c == "devgrab") {  // devgrab <0|1> <grip 0|1>: that hand held at the nearest weapon lying there; devgrab off
+        if (a.size() < 3) {
+            xr::SetDevHands(nullptr, nullptr);
+            return "off";
+        }
+        const uint32_t pm = R32(0x2D0D64);
+        float eye[3], fwd[3], floor_y, best = 1e9f, at[3] = {};
+        if (!pm || !game::VrPlayerWorld(eye, fwd, &floor_y)) return "error no world";
+        std::string all;
+        for (uint32_t i = 0; i < 64; i++) {
+            const uint32_t r = pm + i * 0x160;
+            if (!*static_cast<const uint8_t*>(HostPtr(pm + 0x5804 + i))) continue;
+            float q[3];
+            std::memcpy(q, HostPtr(r + 0xA0), 12);
+            const float d = std::hypot(std::hypot(q[0] - eye[0], q[1] - eye[1]), q[2] - eye[2]);
+            if (d < 6) all += " " + std::to_string(i) + ":kind" + std::to_string(R32(r + 0x140)) + "," + std::to_string(d);
+            if (d < best) best = d, std::memcpy(at, q, 12);
+        }
+        xr::Hand h[2]{};
+        for (auto& x : h) x.ok = x.aim_ok = true, x.aim[3] = 1, x.pos[1] = -0.3f, x.pos[2] = -0.3f;
+        const int k = a[1] == "0" ? 0 : 1;
+        at[1] += 0.1f;
+        if (!game::VrWorldToLocal(at, h[k].pos)) return "error no camera";
+        h[k].grip = a[2] == "1" ? 1.0f : 0.0f;
+        xr::SetDevHands(&h[0], &h[1]);
+        return "hand " + a[1] + " at " + std::to_string(best) + all + " near " + std::to_string(game::VrPickupNear(k)) + " held " + weapons::HeldCode();
     }
     if (c == "rocket") {
         // the player's RPG round from the eye along the view, as the RPG's fire does (0x1E878F): the game's own rocket

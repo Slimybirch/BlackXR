@@ -54,6 +54,7 @@ struct Options {
     std::string coop_host;  // the last host joined (ip:port), the JOIN row's
     uint32_t coop_max_players = 4;  // the host's cap, 2 to 8
     uint32_t onslaught_won = 0;     // onslaught: a bit per difficulty survived (each unlocks the next: user 2026-12-10)
+    bool onslaught_ai = true;       // onslaught: the riflemen's new brain (ons_ai.cpp), or the game's (user 2026-12-22)
     uint32_t vr_vignette = 0;   // vr: the view's edges darkened while moving or turning: 0 off, 1 low, 2 medium, 3 high
     bool vr_seated = false;     // vr: played sitting: the view at standing height, no real crouch
     // vr: the render resolution lowered while frames run late (a big fight: user 2026-12-07, 29-44 fps), up to
@@ -73,6 +74,8 @@ struct Options {
     // user 2026-12-18), or as the game models it (VR SETTINGS, WEAPONS: ORIGINAL GAME DESIGN)
     // vr: the elbows where the headset's body tracking sees them (blackVR's arms, MIT; user 2026-12-18); off: placed
     bool vr_elbow_tracking = true;
+    // vr (pcvr): the sun and moon lighting with its shadows (vulkan.cpp, user 2026-12-17), or the game's own (user 2026-12-20)
+    bool vr_lighting = true;
     bool vr_ak_original = true;  // (user 2026-12-18: the game's by default)
     uint32_t vr_refresh = 0;    // vr: the display's refresh rate in Hz (0 the headset's own)  // vr: degrees a flick of the right stick turns the body; 0 turns smoothly (user)
     // the render resolution follows the frame rate (native/dynamic_resolution.cpp): down when it falls under the

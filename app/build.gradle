@@ -32,6 +32,15 @@ def ondeviceStage = new File(ondeviceOut, "stage-game")
 // one would be a new native build folder, every recompiled partition again). it holds libmain.so: never published
 def ragdoll = project.hasProperty("ragdoll")
 
+// blackquest: the apk with the game in it converts the HD textures too, behind the game (HdBackground): the lists it goes
+// by, which stage_game.py stages for the on-device one
+def hdLists = new File(buildDir, "hdlists")
+tasks.register("stageHdLists", Copy) {
+    from(rootProject.file("tools")) { include "hd_map.txt", "hd_fnv.txt", "hd_ours.txt" }
+    into hdLists
+}
+if (!ondevice) preBuild.dependsOn "stageHdLists"
+
 android {
     namespace "com.slimybirch.blackquest"
     compileSdk 34
@@ -116,9 +125,11 @@ android {
                 jniLibs.srcDirs += new File(eosDir, "jniLibs")
                 res.srcDirs += new File(eosDir, "res")  // (eos_login_protocol_scheme, from the client id)
             }
+            // the build screen and service, and the HD textures' conversion, which the normal apk runs too
+            java.srcDirs += "../ondevice/game/java"
+            if (!ondevice) assets.srcDirs += hdLists
             if (ondevice) {
-                // the build screen and service, and a manifest that starts there
-                java.srcDirs += "../ondevice/game/java"
+                // a manifest that starts at the build screen
                 manifest.srcFile "../ondevice/game/AndroidManifest.xml"
                 jniLibs.srcDirs += new File(ondeviceStage, "jniLibs")
                 assets.srcDirs += new File(ondeviceStage, "assets")

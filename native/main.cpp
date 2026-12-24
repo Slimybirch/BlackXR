@@ -281,6 +281,8 @@ std::filesystem::path ExeDir() {
         return std::filesystem::path(p ? p : ".");
 #else
         // desktop: the user's pref dir (%APPDATA%\slimybirch\blackxr, ~/.local/share/slimybirch/blackxr)
+        // (BLACKXR_DIR: another, for a second copy on one pc: co-op tests)
+        if (const char* e = std::getenv("BLACKXR_DIR"); e && *e) return std::filesystem::path(e);
         char* p = SDL_GetPrefPath("slimybirch", "blackxr");
         std::filesystem::path dir(p ? p : ".");
         SDL_free(p);

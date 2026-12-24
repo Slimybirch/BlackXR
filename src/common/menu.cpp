@@ -283,11 +283,11 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold, kAutoUpdate, kVrTurn, kVrGrip, kVrReload, kVrTotest, kVrGunstock, kVrGunAngle,
              kVrStockHeight, kVrTurnSpeed, kVrViewHeight, kVrHdTextures, kVrVignette, kVrSeated,
-             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause,
+             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause, kVrLighting,
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
-             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps, kCoopConnection, kOnsSection };
+             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps, kCoopConnection, kOnsSection, kOnsAi };
 
 using rows::Kind;
 using rows::Row;
@@ -401,6 +401,10 @@ constexpr Row kVrGraphicsRows[] = {
     {Kind::Value, kVrAltEyes, "EYES DRAWN"},
     {Kind::Value, kDrawDistance, "DRAW DISTANCE"},
     {Kind::Value, kVrHdTextures, "TEXTURES"},
+#ifndef __ANDROID__
+    // pcvr / steam frame only: the quest draws no sun and moon lighting
+    {Kind::Value, kVrLighting, "LIGHTING"},
+#endif
 };
 
 // the title menu's CO-OP page (user 2026-12-09: the co-op panel's functions in the game's own menu, every row
@@ -450,6 +454,7 @@ constexpr Row kModeRows[] = {
 // ONSLAUGHT's own difficulty page (user 2026-12-10): each difficulty with its waves, locked till the one before is won
 constexpr Row kOnsRows[] = {
     {Kind::Value, kOnsSection, "SECTION"},  // (user 2026-12-16: where in the level, 1-3; mission 1 its start alone)
+    {Kind::Value, kOnsAi, "ENEMY AI"},      // (user 2026-12-22: the new brain or the old one, to compare)
     {Kind::Value, kOnsEasy, "EASY"},
     {Kind::Value, kOnsNormal, "NORMAL"},
     {Kind::Value, kOnsHard, "HARD"},
@@ -754,7 +759,7 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             return true;
         case kVrWristHud:
             // blackquest (user 2026-12-23): the health and rounds before the eyes, or worn: the health inside the left
-            // wrist, the rounds on a magazine in the hand or the side of a shotgun, launcher or the magnum
+            // wrist, the rounds on a magazine in the hand or the side of any gun
             if (step) o.vr_wrist_hud = !o.vr_wrist_hud;
             std::snprintf(text, sizeof(text), o.vr_wrist_hud ? "ON YOUR WRIST" : "ON SCREEN");
             return true;
@@ -785,6 +790,11 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             // blackquest (user 2026-12-18): the elbows from the headset's body tracking (a little of its processor), or placed
             if (step) o.vr_elbow_tracking = !o.vr_elbow_tracking;
             std::snprintf(text, sizeof(text), o.vr_elbow_tracking ? "BODY TRACKING" : "OFF (PLACED)");
+            return true;
+        case kVrLighting:
+            // blackquest (user 2026-12-20): the sun and moon lighting with its shadows, or the game's own light
+            if (step) o.vr_lighting = !o.vr_lighting;
+            std::snprintf(text, sizeof(text), o.vr_lighting ? "SUN AND MOON" : "ORIGINAL");
             return true;
         case kVrPause:
             std::snprintf(text, sizeof(text), "CLICK BOTH STICKS TOGETHER");
@@ -990,7 +1000,7 @@ bool g_row_confirm = false;  // rows::SetConfirm
 // steps the value first when step is not zero
 std::string RowText(int id, int step, Settings& s = Get()) {
     char text[64] = "";
-    if (id >= kCoopStatus && id <= kOnsSection) {
+    if (id >= kCoopStatus && id <= kOnsAi) {
         ::game::CoopRow(id - kCoopStatus, step, std::exchange(g_row_confirm, false), text);
         return text;
     }

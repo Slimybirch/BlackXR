@@ -45,6 +45,7 @@ void Restart(clock::time_point now) {
 }
 
 void Change(uint32_t to, bool up, clock::time_point now) {
+    LOGR("dynres: %u%% -> %u%%", g_percent.load(), to);
     g_percent = to;
     g_raised = up;
     g_changed = now;
@@ -77,6 +78,13 @@ bool AltEyes() { return g_alt.load(std::memory_order_relaxed); }
 
 // in vr no lower than 80% of RENDER RESOLUTION, a step at a time (user 2026-12-07: down to 40% it looked terrible)
 uint32_t VrFloor(uint32_t base) { return std::min(base, (base * 4 / 5 + kStep - 1) / kStep * kStep); }
+
+// the percent at which a cost of ms, measured at p, comes to budget: a fifth of it doesn't go with the pixels (the last
+// step to the headset's own size, the small targets)
+float Fit(uint32_t p, float ms, float budget) {
+    return float(p) * std::sqrt(std::max(budget / std::max(ms, 0.1f) - 0.2f, 0.0f) / 0.8f);
+}
+int g_alt_short = 0;  // seconds in a row that only the eyes in turns would help
 
 uint32_t Percent() {
     const game::Options& o = game::Opt();
@@ -113,6 +121,21 @@ void Frame() {
     if (el < kWindow) return;
     float fps = float(g_frames) / std::chrono::duration<float>(el).count();
     Restart(now);
+    // the Quest's (user 2026-12-23: "smooth as butter and pretty"): what's late decides. The gpu late: the resolution
+    // that fits, in one step (each step remakes the targets, a hitch). The cpu late: the resolution kept, it wouldn't help
+    float gpu = 0, cpu = 0;
+    const bool measured = perf::Governed() && Vr() && perf::Take(gpu, cpu);
+    const float both = 1 + 0.9f * (2 / perf::EyesDrawn() - 1);  // both eyes' cost over the measured one (1.9 with one)
+    const float period = xr::DisplayHz() > 0 ? 1000.0f / xr::DisplayHz() : 0;
+    const bool gpu_late = !measured || gpu > period * 0.80f;
+    // short with neither late: a load or a hitch, nothing here helps it (the Quest's first fight, 2026-12-23: one while the
+    // mission loaded, the gpu idle for 64% of the frame, put the eyes in turns for all of it)
+    const bool cpu_late = !measured || cpu > period * 0.75f;
+    if (measured && !gpu_late && !cpu_late && fps < xr::DisplayHz() * kLow) {
+        g_alt_short = 0;
+        return;
+    }
+    uint32_t back_to = 0;
     if (xr::Active()) {
         const uint32_t mode = o.vr_alt_eyes % 3;
         const float wait = xr::TakeWaitShare();  // the headset's wait, of its frame period, over this second
@@ -123,7 +146,9 @@ void Frame() {
         else if (!alt) {
             const uint32_t floor_p = Vr() ? VrFloor(app::Get().render_percent) : 0;
             if (g_alt_left != clock::time_point{} && now - g_alt_left > kAltSettled) g_alt_backoff = kAltBackoffMin;
-            if (fps < rate * kLow && (!Vr() || Percent() <= floor_p) && now - g_alt_left > kAltCooldown) {
+            const bool only = fps < rate * kLow && (!Vr() || Percent() <= floor_p || !gpu_late);
+            g_alt_short = only ? g_alt_short + 1 : 0;
+            if (only && g_alt_short >= (measured ? 2 : 1) && now - g_alt_left > kAltCooldown) {
                 alt = true;
                 if (g_alt_left != clock::time_point{} && now - g_alt_left < kAltFailedIn) {
                     g_alt_hold_until = now + g_alt_backoff;
@@ -133,14 +158,25 @@ void Frame() {
                 }
             }
         } else {
-            g_alt_easy = wait > kAltBackShare ? g_alt_easy + 1 : 0;
+            // (measured: both eyes, close to twice the work, fit the frame. The right eye's cpu is under half the left's)
+            // (at a lower resolution if that's what it takes: each eye at half the rate looks worse than a few percent less)
+            const uint32_t base_p = app::Get().render_percent;
+            const uint32_t fit = measured ? Floor(uint32_t(std::min(Fit(p, gpu * both, period * 0.86f), 1000.0f))) : 0;
+            const bool fits = measured ? fit >= VrFloor(base_p) && cpu * (1 + (both - 1) * 0.55f) < period * 0.85f : wait > kAltBackShare;
+            if (measured && fits) back_to = std::min(fit, p);
+            g_alt_easy = fits ? g_alt_easy + 1 : 0;
             if (g_alt_easy >= kAltBackFor && now >= g_alt_hold_until) alt = false, g_alt_left = now;
         }
         if (alt != g_alt.load()) {
             g_alt_easy = 0;
             g_alt.store(alt);
+            g_alt_short = 0;
             LOGR("dynres: the eyes %s (%.0f fps of %.0f, waited %.0f%% of a frame, %u%%)", alt ? "in turns" : "both every frame",
                  fps, rate, wait * 100, Percent());
+        }
+        if (!alt && back_to && back_to < p && g_alt_left == now) {
+            Change(back_to, false, now);
+            return;
         }
     } else {
         g_alt.store(false);
@@ -149,10 +185,11 @@ void Frame() {
     uint32_t lo = std::min(o.dynamic_min_percent, o.dynamic_max_percent), hi = o.dynamic_max_percent;
     if (Vr()) hi = app::Get().render_percent, lo = VrFloor(hi);
     if (fps < target * kLow) {
-        if (p <= lo) return;
+        if (p <= lo || !gpu_late) return;
         // the cost goes with the pixels, the square of the percent
         uint32_t to = Floor(uint32_t(float(p) * std::sqrt(fps / target)));
-        if (Vr()) to = p - kStep;  // (gently: a step a second)
+        if (measured) to = Floor(uint32_t(std::min(Fit(p, gpu, period * 0.86f), 1000.0f)));
+        else if (Vr()) to = p - kStep;  // (gently: a step a second)
         to = std::clamp(std::min(to, p - kStep), lo, hi);
         // a step up that the drop followed straight away: that resolution is too much for now
         if (g_raised && now - g_changed < kWindow * 3) {
@@ -166,6 +203,8 @@ void Frame() {
     if (now - g_changed < std::chrono::seconds(std::max(o.dynamic_hold, 1u))) return;
     uint32_t to = std::min(p + kStep, hi);
     if (now < g_ceiling_until && to >= g_ceiling) return;
+    // (only where the pixels it adds fit too: no trying it out in the player's eyes)
+    if (measured && Fit(p, gpu, period * 0.84f) < float(to)) return;
     Change(to, true, now);
 }
 

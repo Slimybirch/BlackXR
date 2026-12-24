@@ -117,8 +117,15 @@ X86_FUNC(sub_001D9320) {
     __imp__sub_001D9320(ctx, base);
     Check("sub_001D9320", before, ctx, ecx, ret);
 }
+namespace onslaught { uint64_t SpawnGun(); }  // onslaught.cpp
 X86_EXTERN_FUNC(__imp__sub_001DA4F0);
 X86_FUNC(sub_001DA4F0) {
+    // the character's init (its gun's name [ebp+0x1C]/[ebp+0x20]): Onslaught's stand-ins' own gun. The spawner's name
+    // (+0x40) didn't get here for the soldiers' class, they all had the AK (2026-12-22)
+    if (const uint64_t gun = onslaught::SpawnGun()) {
+        kernel::W32(ctx.esp + 0x18, uint32_t(gun));
+        kernel::W32(ctx.esp + 0x1C, uint32_t(gun >> 32));
+    }
     if (!Probe()) return __imp__sub_001DA4F0(ctx, base);
     uint32_t before = weapons::InvBusy(), ecx = ctx.ecx, ret = kernel::R32(ctx.esp);
     __imp__sub_001DA4F0(ctx, base);

@@ -18,6 +18,12 @@
 #define XR_USE_GRAPHICS_API_VULKAN
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+// (the steam runtime's openxr, 1.1.47, is older than this extension: the frame's build stopped here, v0.8.4 to v0.8.8)
+#if !defined(XR_META_body_tracking_fidelity)
+#define XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME "XR_META_body_tracking_fidelity"
+enum XrBodyTrackingFidelityMETA { XR_BODY_TRACKING_FIDELITY_LOW_META = 1, XR_BODY_TRACKING_FIDELITY_HIGH_META = 2 };
+typedef XrResult(XRAPI_PTR* PFN_xrRequestBodyTrackingFidelityMETA)(XrBodyTrackerFB, const XrBodyTrackingFidelityMETA);
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_system.h>

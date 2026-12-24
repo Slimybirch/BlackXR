@@ -32,6 +32,7 @@
 #include "game/coop_shots.h"
 #include "game/coop_world.h"
 #include "game/layout.h"
+#include "game/ons_ai.h"
 #include "game/onslaught.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
@@ -81,9 +82,9 @@ constexpr float kSmoothMs = 80;
 constexpr float kSnap = 5;  // world units: farther in a step is a jump, not a move
 
 constexpr uint32_t kMagic = 0x4F434B42;  // "BKCO"
-constexpr uint16_t kProtocol = 19;  // (19: onslaught's score in the state)
+constexpr uint16_t kProtocol = 20;  // (19: onslaught's score in the state; 20: enemies run by the nearest player's copy)
 enum Type : uint8_t { kHello = 1, kWelcome, kState, kBye, kShots, kWorldEvents, kNpcSnap, kDiscover, kOffer, kMissionSync, kRoster, kFull,
-                    kVrAim, kVrBody };  // kVrAim, kVrBody: blackquest
+                    kVrAim, kVrBody, kNpcOwn };  // kVrAim on: blackquest; kNpcOwn: a joining copy's of the enemies it runs
 
 #pragma pack(push, 1)
 struct Header {
@@ -442,9 +443,9 @@ void Sample(State& s, uint64_t now) {
         bool over;
         onslaught::Status(wave, left, lives, over);
         // (2 + the time of day: older copies read it as on/off)
-        s.onslaught = onslaught::Requested() ? uint8_t(2 + onslaught::Look()) : 0;
+        s.onslaught = onslaught::Requested() ? uint8_t((2 + onslaught::Look()) | (onslaught::ai::On() ? 0x10 : 0)) : 0;
         s.ons_wave = uint8_t(std::clamp(wave, 0, 255)), s.ons_left = uint8_t(std::clamp(left, 0, 255));
-        s.ons_over = over ? 1 : 0, s.ons_out = onslaught::Active() && lives == 0 ? 1 : 0;
+        s.ons_over = onslaught::OverBits(), s.ons_out = onslaught::Active() && lives == 0 ? 1 : 0;
         int score = 0, kills = 0;
         onslaught::Status2(score, kills);
         s.ons_score = uint32_t(std::max(0, score)), s.ons_kills = uint32_t(std::max(0, kills));
@@ -689,6 +690,11 @@ void Receive(uint64_t now) {
                     npcs::OnSnapshot(in.raw + sizeof(Shots), n - int(sizeof(Shots)), in.shots.count,
                                      int8_t(in.shots.pad[0]), now);
                 break;
+            case kNpcOwn:
+                if (g_cfg.role == Role::Host && n >= int(sizeof(Shots)))
+                    npcs::OnOwned(in.raw + sizeof(Shots), n - int(sizeof(Shots)), in.shots.count, int8_t(in.shots.pad[0]),
+                                  source, now);
+                break;
             case kMissionSync:
                 if (source == 0) ReceiveMission(in.raw, n);
                 break;
@@ -779,15 +785,18 @@ void SendOne(uint64_t now) {
         }
     }
     // the host's living enemies, latest wins
-    n = npcs::Snapshot(out.raw + sizeof(Shots), kMaxDatagram - int(sizeof(Shots)), bytes);
+    const bool host = g_cfg.role == Role::Host;
+    if (!host && CurrentPartner() != 0) return;  // (a joining copy's go to the host alone)
+    n = host ? npcs::Snapshot(out.raw + sizeof(Shots), kMaxDatagram - int(sizeof(Shots)), bytes)
+             : npcs::OwnedSnapshot(out.raw + sizeof(Shots), kMaxDatagram - int(sizeof(Shots)), bytes);
     uint32_t world = R32(kWorld);
     if (world && s.in_level) {  // a paused host sends none: its puppets stand
-        out.shots.h = Make(kNpcSnap, now);
+        out.shots.h = Make(host ? kNpcSnap : kNpcOwn, now);
         out.shots.ack = 0;
         out.shots.count = uint8_t(n);
         std::memset(out.shots.pad, 0, sizeof out.shots.pad);
         out.shots.pad[0] = uint8_t(world ? G<int8_t>(world + kWorldLevel) : int8_t(-1));
-        if (g_cfg.role == Role::Host) SendCurrent(out.raw, int(sizeof(Shots)) + bytes);
+        if (host || n) SendCurrent(out.raw, int(sizeof(Shots)) + bytes);
     }
 }
 
@@ -1061,13 +1070,29 @@ bool OnslaughtHost(int& wave, int& left, bool& over) {
     if (!g_net || g_cfg.role != Role::Join || !HostHeard()) return false;
     const State& h = g_players[0].remote;
     if (!h.onslaught) return false;
-    wave = h.ons_wave, left = h.ons_left, over = h.ons_over != 0;
+    wave = h.ons_wave, left = h.ons_left, over = (h.ons_over & 1) != 0;
     return true;
+}
+bool OnslaughtHostWon() {
+    return g_net && g_cfg.role == Role::Join && HostHeard() && g_players[0].remote.onslaught &&
+           (g_players[0].remote.ons_over & 2);
+}
+// (bit 4 only ever from a joining copy, which older hosts don't read: no new protocol)
+bool OnslaughtPartnersShopping() {
+    if (!g_net) return false;
+    const uint64_t now = NowMs();
+    for (const Participant& p : g_players)
+        if (p.have && now - p.last_rx <= kTimeoutMs && p.remote.onslaught && (p.remote.ons_over & 4)) return true;
+    return false;
 }
 int OnslaughtHostLook() {
     if (!g_net || g_cfg.role != Role::Join || !HostHeard()) return -1;
-    const uint8_t o = g_players[0].remote.onslaught;
+    const uint8_t o = g_players[0].remote.onslaught & 0x0F;
     return o >= 2 && o <= 4 ? o - 2 : -1;
+}
+int OnslaughtHostAi() {
+    if (!g_net || g_cfg.role != Role::Join || !HostHeard() || !g_players[0].remote.onslaught) return -1;
+    return (g_players[0].remote.onslaught & 0x10) ? 1 : 0;
 }
 bool OnslaughtHostScore(int& score, int& kills) {
     if (!g_net || g_cfg.role != Role::Join || !HostHeard()) return false;

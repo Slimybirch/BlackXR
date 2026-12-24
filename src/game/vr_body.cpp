@@ -47,6 +47,7 @@ bool HudShown();  // hud.cpp: the player's hud drew in the last quarter second (
 bool VrDevModePress();  // vr_reload.cpp: dev_modeflip's press of the fire-mode button now
 void TestEvent(const std::string& name);  // vr_totest.cpp: the test checklist
 bool VrM203TriggerTaken();  // vr_reload.cpp: the M203's trigger (the off hand's) kept from the game
+bool VrPickupNear(int hand);  // vr_pickup.cpp
 bool VrGrenadeGrip(bool grip, bool grip_was, const xr::Hand* right, const xr::Hand* left, const float* head, float yaw,
                    bool crouched,
                    input::Pad& pad);  // vr_grenade.cpp
@@ -251,14 +252,16 @@ void VrControls(input::Pad& pad) {
     bool grip = pad.analog[4] >= kGripPress;
     pad.analog[4] = 0;
     // phase 6: grenades at the waist, the gun away, back over the shoulder (vr_grenade.cpp): its grip, when it's ours
-    if (VrGrenadeGrip(grip, g.grip_was, poses ? &hand[1] : nullptr, poses ? &hand[0] : nullptr, head, yaw, g.real, pad)) {
+    // (a hand at a weapon lying there: its grip takes it, vr_pickup.cpp, not a grenade nor the next gun)
+    const bool at_gun = VrPickupNear(1);
+    if (!at_gun && VrGrenadeGrip(grip, g.grip_was, poses ? &hand[1] : nullptr, poses ? &hand[0] : nullptr, head, yaw, g.real, pad)) {
         g.grip_was = grip;
         g.grip_switch = false;
         grip = false;
     }
     if (grip && !g.grip_was) {
         g.grip_switch = false;
-        if (poses && hand[1].ok) {
+        if (poses && hand[1].ok && !at_gun) {
             float d[3] = {hand[1].pos[0] - head[0], hand[1].pos[1] - head[1], hand[1].pos[2] - head[2]};
             float right = d[0] * std::cos(yaw) - d[2] * std::sin(yaw);
             float back = d[0] * std::sin(yaw) + d[2] * std::cos(yaw);
@@ -274,10 +277,11 @@ void VrControls(input::Pad& pad) {
                  g.grip_switch ? "a switch over the shoulder" : "not the shoulder");
             if (g.grip_switch) g.switch_until = now + kPulse, g_shoulder_switch_ms.store(now, std::memory_order_relaxed);
         }
-        if (!g.grip_switch) VrToggleGunFingers();  // own hands: the grip opens or closes the gun hand
+        if (!g.grip_switch && !at_gun) VrToggleGunFingers();  // own hands: the grip opens or closes the gun hand
     }
     g.grip_was = grip;
     if (grip && !g.grip_switch) pad.analog[2] = 255;
+    if (poses && VrPickupNear(0) && hand[0].grip > 0.5f) pad.analog[2] = 255;
     if (now < g.switch_until) pad.buttons |= 1 << 3;
     // melee: a hand's speed away from the head
     for (int h = 0; h < 2 && poses && now >= g.melee_ready; h++) {

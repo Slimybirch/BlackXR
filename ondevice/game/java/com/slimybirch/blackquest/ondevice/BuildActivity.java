@@ -64,6 +64,7 @@ public class BuildActivity extends Activity {
     private static final int COUNTDOWN = 15;
     private int countdown = -1;    // seconds to the game starting by itself, -1 none
     private int jobs;
+    private boolean hdLooked, playAfterHd;  // the HD textures checked against this app's lists; the game after them
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -407,6 +408,22 @@ public class BuildActivity extends Activity {
                 startBuild(false, withHd.isChecked());
                 running = true;
             }
+            // built, but the HD textures' run was cut short, or an update brought new ones and no build: done now, by
+            // itself, once a run (HdJob.due: only where some were converted before)
+            else if (ready && !running && !updating && !hdLooked && !choosing && !Job.stopRequested && Places.hasAccess()) {
+                hdLooked = true;
+                if (withHd.isChecked() && HdJob.due(BuildActivity.this) && HdJob.findPack(BuildActivity.this) != null) {
+                    playAfterHd = countdown >= 0 || startedHere || UpdatedReceiver.playWhenBuilt;
+                    UpdatedReceiver.playWhenBuilt = false;
+                    countdown = -1;
+                    startHd();
+                    running = true;
+                }
+            }
+            if (wasRunning && !running && playAfterHd) {
+                playAfterHd = false;
+                if (!Job.stopRequested && ready) countdown = COUNTDOWN;
+            }
             // (a build after an update, UpdatedReceiver's, counts down too, however this screen was opened)
             if (wasRunning && !running && (startedHere || UpdatedReceiver.playWhenBuilt) && BuildService.gameOk && ready) {
                 countdown = COUNTDOWN;
@@ -481,7 +498,8 @@ public class BuildActivity extends Activity {
         String[] done = HdJob.outDir(this).list((d, n) -> n.endsWith(".ktx2"));
         int n = done == null ? 0 : done.length;
         return "HD textures: " + (pack == null ? "no pack found (press Choose the HD pack)" : "pack found (" + pack + ")")
-                + ", " + n + " converted";
+                + ", " + n + " converted"
+                + (pack == null && HdJob.due(this) ? ". This version has new ones: press Choose the HD pack to add them" : "");
     }
 
     @Override

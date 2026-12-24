@@ -13,6 +13,7 @@
 namespace game {
 bool VrWorldToLocal(const float* w, float* local);  // vr_gun.cpp
 bool OnslaughtLastEnemy(float* at, float& distance);  // onslaught.cpp: the wave's last enemy
+bool OnslaughtShadow(float* at, float& distance);     // the player's shadow
 
 namespace {
 constexpr float kTagAngle = 0.075f;  // the tag's width over its distance: about 4.3 degrees across
@@ -37,7 +38,14 @@ bool VrTagsWanted() {
         }
         // (user 2026-12-17) onslaught's last enemy: a red tag over it, through walls
         coop::Tag e{};
-        if (g_count < int(xr::kMaxTags) && OnslaughtLastEnemy(e.at, e.distance) && VrWorldToLocal(e.at, at[g_count])) {
+        bool shadow = false;
+        if (g_count < int(xr::kMaxTags) && OnslaughtShadow(e.at, e.distance) && VrWorldToLocal(e.at, at[g_count])) {
+            std::snprintf(e.name, sizeof e.name, "YOUR SHADOW");
+            e.health = -1, e.enemy = shadow = true;
+            width[g_count] = std::clamp(e.distance * kTagAngle, kTagMin, kTagMax);
+            g_tags[g_count++] = e;
+        }
+        if (!shadow && g_count < int(xr::kMaxTags) && OnslaughtLastEnemy(e.at, e.distance) && VrWorldToLocal(e.at, at[g_count])) {
             std::snprintf(e.name, sizeof e.name, "LAST ENEMY");
             e.health = -1, e.enemy = true;
             width[g_count] = std::clamp(e.distance * kTagAngle, kTagMin, kTagMax);

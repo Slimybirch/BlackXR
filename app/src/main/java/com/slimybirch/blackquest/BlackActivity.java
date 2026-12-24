@@ -249,6 +249,7 @@ public class BlackActivity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (!BuildConfig.ONDEVICE) com.slimybirch.blackquest.ondevice.HdBackground.start(this);
         askForGame();
         tellOfUpdate();
     }

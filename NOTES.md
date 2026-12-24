@@ -4809,6 +4809,173 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   context), the function's prologue (8 pushes + 0x38) putting its return at rsp+0x78 (RVA 0x93160), that caller's
   disassembly writing 0.001f to +0x2F0 (kCharHealth) before the call. llvm-objdump: the NDK's.
 
+## 2026-12-18: P90 magazine and magnum speed loader held as blackVR's
+- From blackVR's notes (its numbers are poses in its own frames): vr_reload.cpp VrHeldMagAxes, used by HeldMagOf (game
+  thread) and vr_gun.cpp VrHeldMag (drawn). The P90's magazine: its up (the face against the receiver) toward the palm
+  (-x of the left controller), its length along the fist's axis toward the thumb, its middle 1.9 cm to the palm's side;
+  the fingers close on a 2.8 cm cylinder. The speed loader: its up (the rounds' way) the controller's forward turned 18
+  degrees into the palm, its middle 2 cm ahead and 2 cm to the palm's side; the game's laid "MGN:mag" grip no longer
+  used (LayGrip skipped for the revolver; the hand pass's learned placement kept behind "&& false").
+- The speed loader fresh from the chest drawn with all six rounds (VrHandMagFresh) in the hand and going in (it showed
+  what the reserve could fill: user "fewer than 6"); the rounds that load stay min(size, reserve).
+- Simulator (P90, the reload script): taken, the fingers on 2.8 cm, seated ("magazine in, clip 100"). The magnum's not
+  scripted: untried.
+
+## 2026-12-20: the lighting switch
+
+`vr_lighting` (black.toml, default on): VR GRAPHICS, LIGHTING (PCVR only, `#ifndef __ANDROID__`) gates the screen-space sun/moon pass in vulkan.cpp beside the `dev_nolighting` marker. Onslaught's night tint is separate (OnslaughtNight).
+
+The player's wrong shadows (2026-12-21): the pass runs at the hud's first draw, after the gun's (kind 2), so the gun, hands and arms are in the depth and cast screen-space shadows that move with the head. The march now skips occluders within 1.1 m of the eye (`length(s) < 1.1`).
+
+## 2026-12-21: Onslaught: other missions' enemies, co-op's player two, and three crashes
+
+- **Classes.** A spawner's class is its descriptor's first word ([spawner desc +0]: 3 REG, 4 SOL, 5 SHK, 6 LRG, 7 SHD,
+  8 COM, 9 ELT; 0x1B2BC0 jumps by it, 0x1B3030 spawns); the character's type is 0x21 + class (+0x394; 0x29 is both COM's
+  and what TakeDamage gives the dead). MakeAs swaps it for one spawn. Their guns: [world+0x5B2C] +0x2C8 REG, +0x2D0 SOL,
+  +0x2D8 SHK, +0x2E0 SHD, +0x2E8 COM, +0x2F0 ELT (packed names, a level's own).
+- **Where they come from.** Level 8's StLevel.bin has SHK, SHD, COM and ELT: loaded like the body's package (coop_npcs.cpp
+  LoadPackage: 0xB6030 relocates, 0x1C4C30 fills the pool's types, +0x7A20, 0x40 each, 0x2C of them, definition +0x38).
+  dev_onslaught_ownclasses: not loaded. Each package takes one of 11 slots in both [0x2D45D8] +0xC64 (textures) and +0xC90
+  (models); given back when under two would be left for the game's streaming. The game's texture lookup (0x1FBCE0) passes
+  over dictionaries outside its heaps: weapons.cpp also looks in the packages' (PackageTextures).
+- 0x1C4C30 fills every type the level's own set lacks, over another package's: the body's (level 5), loaded when a partner
+  is first seen, replaced the commando, and the host made riflemen where player two saw commandos. Put back after it.
+- **Co-op.** Each spawn's kind goes in the snapshot (Entry.life = kind + 1), the puppet made as it. s.ons_over's bits: 1
+  over, 2 won, 4 a joining copy's shop open; protocol still 19. The allies are taken out on every copy. The shop opens on
+  every copy after each third wave, each spending its own cash (all of the team's points go to each); the host waits for
+  the others, 60 s at most.
+- **Crash 1 (the original's, in every release): two bodies on one spot.** 0x71770 lists the directions two shapes may be
+  parted in; upright capsules with one centre have none and it returns 0. 0x71CC0 takes the list's start from that: a
+  huge count, off the end of the stack (0x69930). 11 dumps. Overridden (cheats.cpp): given (1, 0, 0). Found by spawning
+  10 at a time; the released stand-in shotgunner did it too. Also ClearOfOthers: none is placed within 1.2 m of another.
+  dev_onslaught_stack leaves them on one spot: the guard ran, no crash.
+- **Crash 2: 0x18D7F0** (the top action's settings, ecx the brain) with nothing on the brain, from a spawn (0x194E8A).
+  One dump, guarded, not seen again (the guard hasn't fired in a test).
+- **Crash 3: 0xBB1A0** (a picture by name, esi the list) with no list: 0x148C21, [page +0x24C] 0, a restart straight
+  after a win. One dump, guarded, not reproduced since in 9 reloads (the guard hasn't fired in a test).
+- **Two copies on one PC:** BLACKXR_DIR sets the data folder (desktop); dev_coop_args "--coop host --coop-port N
+  --coop-control M" and "--coop join --join 127.0.0.1 ...". Control: "onslaught classes | spawn <kind> | pick <0-7> |
+  score | kill | end win|fail".
+
+## 2026-12-22: the hands, magazine sounds, and Onslaught's radio, door and moon (tested on the PC, no headset)
+
+- **Open hand and thumb** (vr_gun.cpp kFreeOpen, kFreeFist, kFreeSpread, kFreeThumb): the free off hand's bones are laid by
+  their ways in the hand's own axes (HandAxes), not bent on from the pistol's cupping grip, whose splay and flat thumb it kept.
+  Looked at from four sides in the simulator: dev_fakeleft_live ("roll yaw") and dev_curl are read again as it runs, and
+  dev_eyeshot writes one eye's frame to eyeshot.ppm.
+- **Magnum**: only its idle and draw clips play. Each time it came out, root, arms and muzzle were the game's for 1.5 s, its hand
+  jumping up to 0.9 m in the first 55 ms, before they were held. That rest is kept for the session (MagnumRest): held from
+  the second draw's first frame; the first draw still settles. Its gun hand has 3 finger chains (96, 105, 123), not 5: not ours.
+- **Magazine sounds** (vr_magsound.cpp): PckUpAm0 (levels\level_00\Level.awd) from the chest; WEAPONDROP12 / 22 (Collide.awd) on
+  landing. 16-bit mono PCM. A bank: +8 where samples begin; an entry 0x0043CDC0, rate +4, bytes +0xC, place +0x40, name +0x60.
+- **Radio talk**: a line of streamed speech, 5 s into mission 2's play in the campaign. All the disc's speech (Speech.ssh,
+  spch_EN.ssh) is 32000 Hz, no level's ambience is (32001 to 32059); a stream's buffer is 110336 bytes, looping. Muted in
+  Onslaught until wave 1 (Voice.hushed). It did not start by itself in Onslaught here: tested by firing every trigger of the
+  level (ctl "fire"), two lines muted. The one the user heard is taken to be this kind; not confirmed.
+  0x82550 updates every voice of the sound library, not only streams (+0x3C its sample).
+- **Museum door** (level 0): two props of kind 3, 90CD810C664E2800 (-79.6, -2.1, 22.9) and 90CD810C664D2E00 (-80.3, -2.1, 23.7).
+  coop::world::BreakProp changes their state (0x1E3DB0) and tells the partners; then the level's own blast, not with a player
+  within 9 m. At wave 3's end (or wave 4 on a joining copy). Walked from the street into the hall. ctl: "breakprop <id>".
+- **Moon** (vulkan.cpp, light 7's slots, w < 0): in the pixel shader of the sky's dome, the world's one unblended draw that
+  writes no depth (1344 indices on level 0; its depth test is on, unlike the 2026-12-16 note). World way (0.50, 0.60, 0.62), the
+  PCVR moonlight's too. Not on levels with their own night. ctl: "onslaught look 0|1|2", "onslaught wave N" for tests.
+- `Black.iso` is not in S:\BlackQuest's root; the copy in use is in the app's data folder.
+
+## 2026-12-22: magazines on the chest, guns taken by hand, enemies shared in co-op (tested on the PC, no headset)
+
+- **Chest row** (vr_chest.cpp; vulkan.cpp ChestCopy draws copies of the held gun's own magazine parts): copied 0.7 s after a
+  gun switch, 8 more looks for a fuller part (M16, M249, MP5 were first copied off the last gun's draw). RPG: none. dev_chest_view
+  "<ahead> <down>" holds the row up in view. Simulator: every gun's row seen, one taken by dev_reload leaves its place.
+- **Guns by hand** (vr_pickup.cpp round 0x1EC450): the pickup manager *0x2D0D64, 64 records of 0x160; used bytes +0x5804+i, the
+  models +0x5800, +0x5844 the type table (+8 rows of 0x18, type index +0x10), +0x5848 the pickup the player stands by, +0x584C its
+  distance squared. A record: +0xA0 place, +0x13B active, +0x140 kind (2 a weapon: 0x1EAF28 sends it to 0x1EAD69), +0x148 table
+  index, +0x150 rounds (word), +0x152 flags, +0x154 taken. 0x1EAF40 clears +0x5848 a tick, then tests touches; the controls
+  0x1EC450 take it by 0x1C9DD0 (edi the inventory) on the use button. 0x1E0EB0 (drop) takes a 4x4 matrix for its place.
+  ctl: "droppickup <CODE>", "devgrab <hand> <grip>". The ring is a quad layer: not seen in a picture yet.
+- **Enemies shared** (coop_npcs.cpp, protocol 20): the host's Elect picks each enemy's player 5 times a second: the nearest, under
+  0.7 of the owner's distance and 3 m less for 0.7 s, 2.5 s at least between changes, and only once it fights (controller +0x280
+  not -1; Onslaught's always). The owner is in the snapshot's bits (0x70). That copy runs the game's own think 0x1E5F70 and sends
+  kNpcOwn to the host 30 times a second; the host's is its puppet meanwhile and goes on to the others in its snapshot. Not heard
+  0.4 s: the host's AI runs it; 1.5 s: taken back, that player shut out of it 10 s. Player down, gone or paused: back to the host.
+  TakeOver: kinematic +0x3A7 off, the mover (0x18D4B0) sent to where it stands, 0x1BE350 alert. Harm, deaths, spawns and waves
+  the host's; the owner takes health and hit reactions from it. Rockets and grenades: sent by the copy that runs the shooter.
+  Onslaught's orders (Think) run on the owner's copy (OwnTick). dev_coop_hostai: all the host's, as before. ctl: "owners".
+  +0x398, thought to be the alert, read 0 on every enemy, fighting or not: the chosen target is what tells.
+  Runs: 40 changes of hands, 822 looks, the two copies 0.61 m apart at most, none fell; three players; an owner that quit
+  or died; mission 2's scripted enemies; the guest's kills scored, the guest hurt by the ones it runs; rockets once on each copy.
+
+## 2026-12-22: Onslaught's own enemy brain, stage 1 (ons_ai.cpp; PC only, no headset)
+
+- **An enemy's think** (0x1E5F70 -> 0x1E5EF0, read from its disassembly): 0x1E5DE0 perception, shooting (0x1A7D80) and the mover's
+  tick (0x195810, controller +0x820); 0x195A00 the brain (eax controller +0xED0); 0x1A0BA0 the motor (ebx controller +0x660),
+  which turns the wants into the controller's outputs. Only 0x195A00 is replaced, for the enemies given to it (Add): the
+  mover and motor stay the game's. Its event list (brain +0x710 the count) is emptied each turn: 0x1873A0 doesn't check its end.
+- **Motor wants** (+): 0x20 the aim's direction (a point 1000 m along it goes in weapon +0x10, 0x1C5FE0), 0x4C pitch (up is less),
+  0x50 and 0x54 aim and body yaw with 0x7F set, 0x68 torso with 0x81, 0x7D fire (stays till cleared), 0x7E reload, 0x8C busy.
+  Crouch: controller +0x40. Not automatic: weapon record +0x14's +0x10 is 0, +0x0C its gap. Barrel +0x1C: distance / 16 (0x1A7E6D).
+- **Mover**: 0x18D4B0 (ecx mover, eax &place16, stack straight, run): straight 1 is a line, 0 the pathfinder. State 3 to every goal:
+  controller +0xD70 bit 4 off (a spawner's guard told to hold), let go by mover +0x35. Getting up and turning takes 1.5 s.
+- **The walking graph** (CPathFinder; found through the mover's object vtable 0x28C270 and [AI 0x2D1988]+0x70, +4, vtable 0x28F574):
+  +0x0C points, +0x18 them (20 bytes, x y z at +4, 0.8 m over the floor), +0x28 links, +0x38 from, +0x3C to, +0x48 length. Links can
+  be one way (down a ledge). Level 0: 1277 points, 5329 links; level 3 1273, level 5 1906. No point in sight of the start or the
+  goal: state 2. Shut ways aren't in it (level 0 at -47.8 -3.6 61.7): found by getting stuck, kept clear of till the level loads again.
+- **Spawns, a bug for every kind**: SpawnOne's random spot was undone at once by Alert -> BringIn (nearest spawner in sight): five in one
+  place, at -21 2 31 with no way off. A placed one is no longer brought in; and the spot is a point of the graph with a way to the player.
+- **What it does**: hunt, fight, to cover, hide, peek, back, push (kStName). Cover: graph points within 18 m of walking, not seen at 1.05 m,
+  seen at 1.35 m (half) or from 1.3 m to a side (side). kSkill by difficulty: reaction, error, hiding time, burst, peeks.
+- **Compared** (5 riflemen, 25 s, three places, four runs each, the player still): shot at the player: new 36 of 60, old 12 of 60. In
+  the open street the old ones that do fire do as much harm. 2-5 us an enemy a frame on the PC. Co-op: 12 changes of hands, 0.50 m
+  apart at most, the guest runs the new brain too, by the host's switch (state byte onslaught bit 0x10). Waves with kills on levels 0, 3, 5.
+- Switch: Options::onslaught_ai (on), CO-OP row 21 on the difficulty page (not looked at in a picture). dev_onslaught_oldai and dev_onslaught_newai go over it.
+  ctl: "onslaught ai", "onslaught hurts" (0x1ED990, the player's TakeDamage, by attacker).
+
+## 2026-12-22: Onslaught's enemy brain, stages 2 to 4 and learning (ons_ai.cpp; PC only, no headset)
+
+Addresses read from the disassembly unless said otherwise.
+- **The stand-ins' guns, a bug**: the spawner's +0x40/+0x44 name never reached a class 3 soldier: rocketeers, snipers and machine
+  gunners all had the AK (seen by logging 0x1DA4F0's name argument). Set there now: 0x1DA4F0, the character's init, [ebp+0x1C] and
+  [ebp+0x20] the gun's name (vr_attachprobe.cpp, onslaught::SpawnGun), so the guest's copy too, and with the OLD AI as well.
+  0x14090 finds the name in *0x2D12D0's records (+0 count at byte 1, +4 them, 0x20 each), 0x1CEE10 makes the weapon.
+- **What a hit takes** of the player's 1200 (measured): a rifle 26, M249 44-70, SPAS up to 100, sniper 200, a rocket near 350, a
+  grenade 100-350. The same at every difficulty in the game; Harm scales the bullets x0.65, 1, 1.2, 1.4 (easy to black ops).
+- **Rockets**: 0x1E35F0 the maker (ecx [0x2D1998], edi side; &matrix, &velocity, fx lo, hi), from 0x1E8540 (a weapon's fire, ebx+4 the
+  weapon) and 0x1E7BB7. "enemy rocket" in the log (coop_world.cpp). Seen on both copies in co-op, hurting both.
+- **The player**: 0x1ED990 TakeDamage, the third argument (esp+0xC at entry) the damage, the sixth the attacker; 0x1ED2B0 in a blast
+  (vtable 0x28CFE0 +0x2C); 0x1E0970 every blast.
+- **Can it be walked**: 0x1ADE70, the game's sweep (edi &from, ecx &to; [AI 0x2D1988]+0xFA0, radius char+0x310, mask 0x23; al set:
+  blocked), as 0x1AF220 uses it for the pathfinder's first and last steps, points raised 1.1 m. It stops at what line of sight
+  (0x1DAFF0) goes through. Level 0: 49 shut links of 5329 (the line test found 8). 0x1AF430 the nearest point's search; graph +0x40
+  and +0x44 are the links' reverse pairs, not doors. Places they stick at are kept in ons_jams.txt once found twice.
+- **Squads** (SquadTick): 1 to 3 on the move at once by difficulty while the others fire, routes out of the player's sight coming in
+  55 deg or more from the others, none fires through a mate, pressing fire at where the player was last seen.
+- **Kinds** (kWay): distance, reaction, bursts, plans for each of the 8. Grenades at a player who stays put.
+- **Learning** (Learn, per level load): each plan's worth by hits and time alive (rifleman, commando, elite), time out of cover, the
+  distance, accuracy (up when a wave was easy for the player, down when it died), grenade gap, places many died at. Tested with
+  riflemen of one plan killed on sight for 45 s: that plan's chance 33% -> 5 to 10%, peeks 5.5 -> 3.3 s. "learnt by wave" in the log.
+- **Compared**: bot fights, squads come from more sides (2.0 against 1.7) and die as slowly or slower, but land fewer hits than without.
+  A still player in the open: easy lives 40 s, hard and black ops dead in 17 to 19 s. Co-op handovers 0.36 m apart at most.
+- Switches: dev_ons_nosquad, _nokinds, _nonades, _nolearn, _nolinks. ctl "onslaught list, killat, difficulty, learn, links, ai".
+
+## 2026-12-22: Onslaught's enemies read the player, decide, and their guns grow with the waves (PC only, no headset)
+
+- **Read** (ons_ai.cpp ReadPlayer, by this copy's own player, per level load): stays put, comes at them, kills from far or close, several
+  at once, each 0 to 1 over about 9 s of fighting; the share of a magazine left at a reload (soon: about to); the places it stops at by
+  8 m and where it goes from each (NextPlace). Counted by Sure(): what they've seen, the wave (0.5 + 0.1 a wave), the difficulty.
+  The player's facing: character +0x90/+0x98 (its matrix's third row, checked against the view's yaw); its magazine: weapon +0xF4, +0x18.
+- **Decide**: six options (hold, flank, push, back, ambush, press) scored by distance, health, sight, mates, the player's habits and what
+  each has brought (Reward: hits, health lost, death); one taken by chance, nearer the best the higher the difficulty. Every 7 s behind
+  cover, at a contact, and as the player reloads. New state wait (gun on where the player will come, up at its steps within 10 m); flankers
+  wait for each other out of sight and go together. Want(): the next kinds' weights against the habits.
+- **Compared** with bots of one habit, 6 riflemen, 50 s, two runs each, hits landed for each one killed, on against off (dev_ons_noread and
+  dev_ons_nolearn): camper 1.10 / 0.76, rusher 1.65 / 1.39, one walking a loop 0.92 / 0.69; on better in all six pairs.
+- **Guns** (kGuns): by wave AK1 and SMG 1, MP1 3 (missions that have it), ASR 4, P90 6, BNS (the M16 with the M203) 8, HVY 11; commandos and
+  elites from 10. The game's rounds take 26 from every one of them but the M249 (70), so power scales them 0.8 to 1.4. To the other
+  copies in Entry.life: kind + 1 in the low 4 bits, the gun's step in the high ones; the same gun on both copies in 16 of 16.
+- **World models**: a gun without one in the level falls back to the spawner's own, silently till now. Which Guns.bin has which (read off the disc):
+  every one SMG SHG ASR HVY RPG BNS; AK1 only 0 1 5; SNR not 3 4; P90 3; MP1 4 8; M16 4 7. (AK1 and SNR also 6.) An extra file takes one of 11
+  places (kTextureDicts, kModelDicts); 7 to 9 are used already and missions 4 and 7 load one more later. KeepSlots: AK first, the P90 if 3 stay free.
+- ctl "onslaught spawn <kind>:<gun>", "onslaught learn", "onslaught ai" (what they decided).
+
 ## 2026-12-22: Black.iso in any folder on the headset (built, not tried on the headset)
 
 - blackVR (6e6f829, MIT): Android's file picker (ACTION_OPEN_DOCUMENT), the uri and its lasting read permission kept, the game reading the
@@ -4818,6 +4985,29 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
 - The chosen image comes before the Black folders everywhere (Places.gameFolders, native ChosenDisc); gone, those are looked in again.
 - The launcher shows the disc it found, and neither builds, counts down nor plays without one. The HD pack is still looked for in Black.
 - disc_path.txt beside the desktop build's settings works too (BLACK_ISO first).
+
+## 2026-12-22: Onslaught's enemies quicker, with reflexes, and the player's shadow (PC only, no headset)
+
+- **Looks** (Sense): every 0.07-0.10 s with something going on (was 0.20-0.23 always), 0.17-0.20 at rest, by the real time passed. From out of sight
+  to a player put before them to seen, the median: 0.08-0.09 s (3 runs), before 0.15-0.17 (3 runs). To the first round after it 0.40-0.56 against
+  0.41-0.51: the same, that's the difficulty's `react`.
+- **Told**: with no sight of the player, the squad's last sighting is taken over 0.35 s late and 0.01 s a metre, within 60 m. Gone from sight, the
+  place it's thought to be runs on 0.8 s along its way, if nothing's between.
+- **Watched**: `marked` (seconds with the player's gun on it), `unwatched` (looking over 55 degrees away). Marked past Nerve() (0.9 / 0.55 / 0.35 s by the
+  difficulty, never on easy) ends a peek after its burst; unwatched leans to pushing and flanking; the player's gun on its peek place holds it down.
+- **Grenades**: the pool [0x2D1998], 32 slots of 0x120: in use +0x3700 + slot (0x1DD013), the place +0xA0 (0x1CE6C0 copies the matrix to +0x70, so its
+  row 3), the velocity +0xF0. Within 6.5 m they run (state dodge) after a moment; 35 / 55 / 70 / 85% see it by the difficulty. Let fall 2.5 m
+  off, 8 each: alive after 4 on easy, 5 on hard, 6 on black ops (before those chances were put in).
+- **Cost**: cover candidates sorted by the least they can score, the search ends once none can win (a search 0.02-0.08 s); no memory asked for in a
+  walk, plain roots, 14 lines a frame (was 24). Worst search 1000 -> about 250 us, a turn 3-10 us. A frame's worst still 0.2-0.8 ms on the PC, a
+  few times over 1 ms with three copies running: states and links. The worst of each part is in "onslaught ai". The Quest's not measured.
+- Each state is its own function (OnHunt ... OnBack).
+- **The shadow** (kind 8, kShadowKind): one each 5th wave once a third of it is made, counted in it, 1000 points, 3 x health, +25% for each life it has taken
+  (4 at most). Mirror(): kill distance, camping, charging, reload habit from g_read. Its gun: the one fought with most by the clock
+  (FavouriteGun, ShadowGun), or a kindred one, the ASR if that isn't loaded. SHG and SNR added to kGuns for it (steps 8, 9). In co-op it's the
+  host's habits, or those of whoever's copy runs it after a hand-over. Seen in real waves 5 (two levels) and 10; both copies the same gun.
+- Hits taken per kill against the old build, bots that aim: too noisy to tell (camp 0.7, 1.3 / 1.1, 4.0; loop 1.8 / 0.9, 1.8; rush 3.4 / 0.7).
+- ctl: "onslaught shadow", "onslaught spawn 8", "onslaught bomb <hex>" (a grenade by that one).
 
 ## 2026-12-23: the wrist hud, the reticle's colour, no stopping hints, the well, the HD pack's picker (PC simulator only, no headset)
 - **Wrist hud** (vr_wrist_hud, off by default; the way from blackVR, MIT, Daniele Pusceddu). The hud's components by vtable (list hud +0xA0): health
@@ -4844,3 +5034,147 @@ waves, then ENDLESS.md's lives and readout. Built, not run (no headset in this s
   isn't needed (ours loads and stores every time, clears as draws); its glow and blur targets (160x120, 80x60) stay the game's size on the Quest (ours grow
   with the render scale); multiview, both eyes in one pass (ours draws all twice). Both ask for performance levels. It has no foveation or space warp.
 - dev markers: dev_wristhud (both always shown), dev_reticlelog, dev_reload_look (the magazine before the eyes first).
+
+## 2026-12-23: The Quest's leaner frame
+- Asked: "best visuals and performance mix, smooth as butter and pretty". Before (the headset's log of 2026-12-17, Onslaught): 56-58 fps of 72 in fights at 70%,
+  the eye's 2061x1546 target begun 8 times an eye a frame, each a load and a store; about 8 passes an eye on the 515x386 glow targets.
+- vulkan.cpp Lean(letter), all on on the Quest, none on the PC; a file dev_lean holds the letters instead (empty: none), to compare one build with itself:
+  s the view's targets in the eye's shape (rows kept, 2061 -> 1476 columns by 1546 at 70%: 28% fewer pixels; ScaleAcross, scale_x_), g the view's targets under 640
+  wide (160x120, 80x60, 320x240) at the game's size (blackVR's way), c a whole clear waits on its Image and is the next rendering's load op (FlushClear if
+  something else touches it first), d the depth kept attached through draws without it (want_depth_: which of an eye's big renderings came to want it last frame),
+  t small targets made readable before the next big rendering, not in its middle, r the left eye's draws kept (Again) and replayed for the right with its own matrix
+  (not the gun list's, nor draws that read a render target; explosion light worked out again for the eye), v dynamic resolution by the measures.
+- In the simulator, the same scene: big renderings 15.4 -> 10.9 a frame, 98% of the right eye's draws reused, render thread 16 -> 9 ms, 42-47 -> 70 fps; average
+  colours the same to 1 of 255; the scope's picture the same.
+- The log's `perf:` line every 5 s: fps, gpu ms (timestamps: scene, post, small, headset), the render thread's cpu by eye, the game thread's cpu, draws, renderings.
+- dynamic_resolution.cpp by them: under rate with the gpu under 80% of a frame, the cpu is late: the resolution stays; else one step to what fits. Up only if it fits.
+- Ragdolls: not the cost. The headset's own log has their tick at 0.03-0.08 ms a frame of 13.9.
+- DUMP TEXTURES on (it was, in the user's Quest settings) scanned all guest memory every 8 s for good; now further apart (to 5 min) when nothing's new, at low priority.
+- dev_scopeshot: with dev_eyeshot, the scope's picture to scopeshot.ppm (PC).
+- **Measured on the Quest 3** (2026-12-23, dev_autostart, mission 1 by dev_mission 0, dev_lean "" against all; one run of each but the still scene, on twice):
+  - still scene, 85%, resolution fixed: 50 fps, gpu 19.5 ms (scene 7.9, post 2.0, small 4.8, headset 4.2) -> 72 fps, 12.8 (6.7, 1.0, 0.9, 3.5).
+  - Onslaught wave 1, the user's settings: 50 fps at 70%, then the eyes in turns -> 71-72 fps at 70%, both eyes every frame, gpu 12.3, render cpu 11.7, game 6.
+- Lean 'o', the last step (DrawFrame): the overlays' shader ran over the whole eye, 3.4 ms; now psbase, then that shader in the reticle's, scope's, silencer's
+  rectangles only: 2.4 ms. Off with hdr, fxaa, a vignette. dev_finalshot (PC) draws a frame both ways: 0 values differ (reticle, scope, silencer).
+- The governor's faults seen there: a load's hitch (gpu idle 64%) put the eyes in turns for a whole fight, and both eyes came back only if they fit at the
+  resolution in use. Now: neither gpu nor cpu late, nothing changes; turns only after 2 short seconds at the floor; back at the resolution that fits (Fit).
+- A dev file made by adb's touch is unreadable to the game (it exists, that's all): chmod 666 one with something in it, or it reads as if absent.
+- Left: the render thread (11.7 of 13.9 ms in a fight) is as near its limit as the gpu; bigger waves not measured.
+
+## 2026-12-23: hands, grips and gun switches smoothed; the shotgun's palm-down grip (PC simulator only, no headset)
+
+The user: after reloading and switching, the shotgun's grip "went palm down for a second, then it was locked in behind
+where the player grips the gun"; and smooth every animation, the shotguns first.
+
+**Palm down: cause found, reproduced, fixed.** VrPoseArms' WorkedGun snapshot (`rel[44]`, the arms as they were with the
+root at rest) took our own FREE hand while the hand was off the gun. The first grip after a switch that met the root off
+its rest (a shot, the idle sway over 1e-3) had that laid on the pump: turn (-.05 .01 .72 .69) for (.31 -.35 -.50 .72), 166
+degrees off. Scenario: switch away and back, some with a shot, grip, 8 times: before 7 of 8 grips wrong, 6.25 s of 18.7;
+after 0 of 8. Now the gripping hand is laid on a known hold per gun (`kHolds`: palm and turn on the root bone, read with
+dev_handlog; twins by GripCode), whatever the root or clip is doing. The skipped draw animation wasn't it. The sniper
+went through the same snapshot: before, it kept a mid-draw hold 9 cm too far forward (0.283 m, now the game's 0.191).
+**Locked in behind (likely, not proven):** the game's palm is at the pump's back edge (SPAS: palm 0.225, pump bone 111's
+box 0.212..0.454 on the root; remington: bone 117, 0.229..0.434); the user's log had the hand 4 to 11 cm ahead. The hand
+is now drawn where it took hold along the pump (`PumpAhead`: SPAS up to 18 cm, remington 16).
+
+**Fingers never found on some guns.** VrPoseArms was given the vertex stream's start, but base_vertex counts from the
+draw's first vertex (the SDK's vertex.cpp:305, `data + first_vertex * stride`): right only if the arms came first in the
+buffer. RPG, M249, M203, MAC-10 and both shotguns read 1 to 4 bones for 30 and kept the game's fingers (the shotguns borrowed
+another gun's). vulkan.cpp now passes `a.buffers[0].src`; the off hand's five are found on all 12 guns looked at. Some
+guns' right hands have 2 chains (the game's own mesh): left as they were. The MAC-10's right hand finds none by bone 72:
+its rig may differ (RigOf), not looked into.
+
+**A gun's draws carry its own name**: the render thread runs 1-2 frames behind, so the old gun's last frames were posed as
+the next one's. An id in the frame's flags (`CodeId`, `DrawsGun`; flags = 1 + 2 two-handed + 4 * id).
+
+**Eased by time, only the difference (EaseHand, EaseFingers)**: free, gun, handle, magazine, another gun: 0.09 to 0.15 s
+from the last hand drawn to the new place, in the hand's own space, so the controller's motion shows at once. Curl: a
+critically damped spring (35/s, the same 0.11 s to nine tenths). DrawnSlide: a part's drawn travel takes at least 40 ms.
+The chest's turn (62 ms) and the wall pull (15 in, 48 ms out) by time too, as they were at 72 Hz.
+
+Worst single-draw step of the off hand (against the gun hand when on the gun, its controller when free), before -> after:
+| | palm cm | turn deg |
+|---|---|---|
+| SPAS reload | 17.5 -> 6.1 | 156 -> 42 |
+| Remington reload | 26.9 -> 6.0 | 175 -> 39 |
+| AK reload | 15.9 -> 4.0 | 89 -> 26 |
+| M16 reload | 18.8 -> 5.9 | 103 -> 32 |
+| Pistol reload | 22.8 -> 3.6 | 146 -> 46 |
+| grips and switches, 8 guns (AK SPAS M16 PST RM1 MP5 GK1 P90) | 35.0 -> 4.9 | 109 -> 30 |
+| the same, 8 more (MGN GRL BNS RPG SMG SM3 HVY ASR) | 18.3 -> 5.4 | 110 -> 32 |
+(The M16's row and the 8-gun rows are from before the finger fix.) After a switch the gun was 15 to 56 cm off the hand for 0.12 to 1.2 s;
+now 0 to 1 frame at up to 7 cm on some guns. On the pump's stroke the hand rose 4.4 cm off it; now 0.0 off the barrel's line. Two handed
+aim (`offhand 15`, a set path): the same range and lag as before on the SPAS, AK, M16, MP5 and remington. Render cpu
+20.3 -> 20.4 ms on the PC (noise); not measured on the Quest.
+
+Tried and dropped: a one-frame wait on the game thread at a switch (the render thread's lag beat it); looking for the
+fingers again (it wasn't timing). Not checked: the silencer going on by hand (the holds stand aside for it: InvBusy 0x13,
+0x18), the magnum's and launchers' reloads (dev_reload does nothing on them), a grenade in the hand.
+The gripping arm (after the agent's round): it went straight along the hand's line, sideways on the long guns, its open shoulder end in
+view. The wrist now bends toward the arm's own way to the real shoulder, up to 55 degrees (kGraspWristMax; 17 to 54 seen, by gun), the grip
+unmoved. Held further out than the arm's 53 cm the sleeve's end still shows (the simulator's hands are). Checked again after: 8
+switches and grips on the SPAS, half with a shot: no twist (the 0.02 s first read was the log's gun root, a draw behind).
+The twist checked again (user 2026-12-23): SPAS and Remington shot, pumped open, a shell loaded, pumped, then switched away and back
+and gripped twice: 0 of 29.4 s twisted; 10 other guns gripped, 0 s (coop2 rl3.sh, twist.py). dev_reload's own steps 21 to 25 spin the
+gun (its hand is put at the drawn fore-grip, which the gun aims by): the test's fault, not the game's.
+
+The shotguns' hand low after a pump (user on the Quest 2026-12-23: "it would stay down lower than where I was holding it"; their log: the
+pump taken at -1.2 cm, the hand then up to 10 cm further on). The drawn hand's place along the pump was set at the grab alone: it now
+follows the hand along the pump once a stroke is over (still through it, 1.2 cm of slack; VrPoseArms). The two handed aim kept the
+grab's angle: now the hand's distance off the barrel's line (HandInCamera at_grab), so a hand further along doesn't tip the gun, and an
+open pump taken after loading goes by its own line, not the last hold's. A pump started and not worked runs forward again as the hand
+rests (g_rack_from, 0.35 s). Tests: offhand 6 (a pumping hand on its own path) and 7 (an open pump taken and shut), coop2 pumprun.sh:
+before, 7 to 11 cm behind and 0.8 degrees off after a pump; after, 0.1 to 0.5 (SPAS, Remington) and level. The Remington's grab point
+is some 8 cm ahead of its pump's front (seen, left).
+
+Dev: `dev_handlog` (handlog.csv, each arms draw; its gun root is the draw before's), `dev_reload_smooth` (the script's hand
+carried at 1.2 m/s); control channel `swap`, `offhand N` (1 rest, 2 fore-grip, 3 hip, 4 fore-grip + 8 cm, 5 swung; +10
+grip, +20 trigger, 0 gives it back).
+
+## 2026-12-23: the new HD textures not on the user's Quest
+- Their log: "hd textures: 834 in textures_hd, 0 in portingpete's list". textures_hd last changed 2026-12-03; no pp- file (551 expected), no fnv.txt or
+  ours.txt, last conversion 2026-12-09 (563 pairs). Cause: only the on-headset build's launcher (BuildActivity, UpdatedReceiver) and the Builder convert;
+  the apk with the game in it (built here, put in by adb) starts at BlackActivity, had no converter and no lists.
+- Two more, in the published one too: a file newer than its pack image counted as done whatever it was made from, so v0.8.3's two re-paired textures
+  (e25c81592f0d7900, 1c3fb8ab79e5d427) stayed old (and four upscaled ones on the user's: 49b60808d23a6318, c8845cdad3f102ac, e45cf49549946487,
+  2d9b7c32642a74e2); and a conversion cut short after the game's build was never taken up again (the launcher looked at the game alone; fnv.txt came last).
+- HdSync.java (plain java, HdJob runs it): textures_hd/made.txt, "file pack_file bytes" a line and "# lists <hash>" once all is done for those lists. A file
+  without a line is converted and compared, written only when it differs. The lists are written first. The Builder (HdPack.cs) keeps the same made.txt.
+- The normal apk carries the lists (stageHdLists) and the launcher's classes; HdBackground converts behind the game (2 threads, background priority) when
+  textures_hd has some, made.txt isn't for these lists and the pack is found. hd::List looks again when made.txt changes: the next level load takes them.
+- The launcher does what is due by itself once a run, then counts down; without a pack it says new ones wait for Choose the HD pack.
+- PC test: ondevice/scripts/HdSyncTest.java. Protection as before (hd_protect.txt, ours wins); a pp- name can't be one of ours.
+
+## 2026-12-23: the lighting pass: each level's sky light, flashes and blasts in it, the governor by gpu time (PC simulator only, no headset)
+- **The way to the light, per level** (vr_lights.cpp kSky; el up, az round from +z toward +x; way = cos el sin az, sin el, cos el cos az). Found by casting
+  shadows through one frame's world meshes (a dump of the left eye's draws, tool since removed) in every direction and correlating with the baked lightmaps
+  (world vs 0xe7404609: texture stage 1, brightness in its **alpha**; uv1 at +20, stride 28). Correlation, then the next best peak's:
+  level 0 10.8/54.1 (.252, .106); 1 31/315 (weak, .074 against .063; taken from its light shafts, az 312-324, el about 33, and probes 303-325);
+  5 26/286.2 (.296, .046); 3 39.5/281.1 (.317, .134; its sky's glow is about 20 deg further left); 4 26/191.9 (.159, .049; probes 210-228);
+  6 41.2/319.3 (.226, .089; the sky's own moon hangs there); 7 20.2/146.9 (.352, .056); 8 46.8/16.9 (.302, .029). Level 2 isn't on the disc; an unknown
+  level gets a soft near-white light. Probes: props' vs 0x5d3a9e1d, order-2 harmonics in c2-c4, hue in c5; the colours come from that hue, the strength
+  from how much the lightmaps brighten where the light reaches. The strengths are judged by eye, not measured against anything.
+- Onslaught: the same way, its own colours by time of day. Its drawn moon turned to the level's az (OnslaughtMoon, not Android), none on level 6 (it has one).
+- Indoors: 5 lines (0x1DAFF0, mask 1, 80 m) from the head toward the light, one each 60 ms, eased: none free, the light at 30% and the shade mostly gone.
+  The sky's light also fades out 50 to 200 m off (the haze there stood out from the sky). A surface in baked shadow still takes some of it (not known here).
+- **Point lights** (SceneLights, sampled once a frame, both eyes the same): 4 blasts, 10 flashes, the 4/3/2 strongest by quality. Inverse square past a core,
+  nothing at their reach, by how the surface faces them, with marched shadows (not the player's own flash). Blast: 60 ms white, then .38 s; flash: 25 ms, then
+  gone by 90. With the pass on, the old light on each draw (BlastLight) is off but for the scope's view; LIGHTING off, or the governor at 0: as before.
+- Where they fall, some of what the surface would give back well lit is added (Lit: the picture over its own brightness): near black, a flash times it was nothing.
+- Flashes from: 0x1DB860's override (audible.cpp; any character but the player; its matrix +0x70, forward row 2, checked in the log) and VrAimShot (the player's).
+  Weapon +0x108 is the silencer as a **byte**: +0x109 is 1 through a burst, so weapons::SuppressorHeld (32 bits) says 1 while an automatic fires. Not changed.
+- The shadow steps start by a 4x4 ordered pattern, undone by a 4x4 filter that keeps to the pixel's surface (depth and slope).
+- **Governor**: each second by gpu time (frames over 40 ms left out): under 92% of the rate and over 85% of the budget, a step down; room for 3 s, a step up,
+  waited longer after a failed one. Late by the cpu: it stays (the old one went to 0). 3 half size, 2 fewer steps, 1 a third, 0 off. Integrated gpus start at 1.
+- Cost (this PC, eyes about 1728x1296 to 1872x1404, mission 3): gpu 2.5 ms off, 3.2-3.3 the old pass, 3.3-3.5 step 3 (1.1 of it the pass), 3.1-3.2 step 2 (.90),
+  3.0 step 1 (.5), full size 3.9 (1.6). The perf line has "lighting".
+- Dev: dev_lightnogovern (a step 1-3 in it), dev_lightpoints, dev_lightfull, dev_lightingdebug, dev_nolighting; control: lighting 0|1, flash, lighthold; dev_eyeshot
+  writes both eyes of one frame (eyeshot2.ppm).
+- The gun arm black on the muzzle flash's frames (LIGHTING off too), fixed 2026-12-23: 0x2F3C44, set round the gun list (0xCAE4) for a shot's first 3 frames
+  (0x1EE976, 0x1EEB26; frames since the shot at 0x2D1990's +0x4E2B9), makes the probe setups 0x16EF20, 0x16F070 and 0x16F2D0 add x +0.5, z +1.25, xz +1.25 to
+  the harmonics (c4, c3; camera axes: left, up, forward), which takes as much from what faces the camera. Found by logging the arms' constants c0-c59 shot by shot.
+  Now sub_00164250 (the probe unpacked: arg c2, edi c3, esi c4), inside those three, puts k((1+n.d)/2)^2 there instead, d the shot's barrel (VrFlashWay). All builds.
+- The silencer's flag (weapon +0x108) is a byte: +0x109 is set through an automatic's burst, so the word read "silenced" while firing. Bytes everywhere in weapons.cpp.
+- Unverified: a headset; the Steam Frame (its 7 changed files compile for aarch64, not linked or run); the governor stepping down under a real gpu load; the
+  Onslaught sections off mission 1; co-op. Android: the pass is compiled in but never runs, the 7 files pass the ndk's compiler, no apk built.
+- Steam Frame: xr.cpp used XR_META_body_tracking_fidelity (5a536ca, v0.8.4), unknown to the Steam Runtime's OpenXR 1.1.47 headers: its build stopped. Declared by hand when missing. Link build-steamframe before every release.

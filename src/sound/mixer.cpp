@@ -549,7 +549,12 @@ void MixVoice(Voice& v, float* out, float* send, uint32_t frames) {
 // game's banks: short clicks, mono into the front pair. 0: the handle back against its stop (a light double
 // click), 1: run forward and locked (a heavier clack with a low thump)
 std::mutex g_cue_lock;
-std::vector<std::pair<std::vector<float>, size_t>> g_cues;  // samples, the next to play
+struct HostCue {
+    std::vector<float> s;  // samples
+    size_t at = 0;         // the next to play
+    float l = 1, r = 1;
+};
+std::vector<HostCue> g_cues;
 
 std::vector<float> MakeCue(int kind) {
     constexpr float kRateF = float(audio::kRate);
@@ -586,7 +591,7 @@ std::vector<float> MakeCue(int kind) {
 
 void Cue(int kind) {
     std::lock_guard lock(g_cue_lock);
-    g_cues.emplace_back(MakeCue(kind), 0);
+    g_cues.push_back({MakeCue(kind)});
 }
 
 // the game's own samples: where each Xbox ADPCM mono sample it played lives, by its length and rate (a gun's
@@ -663,10 +668,11 @@ void CueAdpcm(const uint8_t* p, uint32_t len, uint32_t rate, float gain) {
         out.push_back(gain * (pcm[i] + (pcm[i + 1] - pcm[i]) * f));
     }
     std::lock_guard lock(g_cue_lock);
-    g_cues.emplace_back(std::move(out), 0);
+    g_cues.push_back({std::move(out)});
 }
 // 16-bit mono PCM from host memory (a .dav read from the disc: the grenade's throw)
-void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain) {
+// (l, r: each front speaker's share)
+void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain, float l, float r) {
     if (!p || !rate || frames < 2) return;
     double step = double(rate) / audio::kRate;
     std::vector<float> out;
@@ -676,17 +682,17 @@ void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain) {
         out.push_back(gain * (p[i] + (p[i + 1] - p[i]) * f) / 32768.0f);
     }
     std::lock_guard lock(g_cue_lock);
-    g_cues.emplace_back(std::move(out), 0);
+    g_cues.push_back({std::move(out), 0, l, r});
 }
 
 void MixCues(float* out, uint32_t frames) {
     std::lock_guard lock(g_cue_lock);
-    for (auto& [s, at] : g_cues)
-        for (uint32_t f = 0; f < frames && at < s.size(); f++, at++) {
-            out[f * kOuts + audio::FrontLeft] += s[at];
-            out[f * kOuts + audio::FrontRight] += s[at];
+    for (HostCue& c : g_cues)
+        for (uint32_t f = 0; f < frames && c.at < c.s.size(); f++, c.at++) {
+            out[f * kOuts + audio::FrontLeft] += c.s[c.at] * c.l;
+            out[f * kOuts + audio::FrontRight] += c.s[c.at] * c.r;
         }
-    std::erase_if(g_cues, [](auto& c) { return c.second >= c.first.size(); });
+    std::erase_if(g_cues, [](const HostCue& c) { return c.at >= c.s.size(); });
 }
 
 extern std::atomic<float> g_game_gain;  // host_voice.cpp
@@ -702,6 +708,7 @@ void Render(float* out, uint32_t frames) {
         // the game's own under the room's gain (host_voice.cpp); its ramp smooths the change
         const float keep = v.volume;
         if (!v.host) v.volume *= g_game_gain.load(std::memory_order_relaxed);
+        if (v.hushed) v.volume = 0;
         MixVoice(v, out, send.data(), frames);
         v.volume = keep;
     }

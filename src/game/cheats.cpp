@@ -1,6 +1,7 @@
 // The cheats page's god mode, one-hit kill and infinite grenades. The rest live where the game
 // already has a hook: infinite ammo, rapid fire and no recoil with the weapon's, game speed with the frame time
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <string>
 
@@ -64,6 +65,51 @@ void Spare(const Doomed& kept) {
 bool g_invulnerable;  // the flag is ours, cleared when god mode goes off
 
 }  // namespace
+
+// the directions two bodies may be pushed apart in (arg 1 the list, args 2 and 3 the shapes; eax the list's end). Two
+// upright ones on the very same spot have none, and it returns 0: its caller (0x71CC0) takes the list's start from that
+// and counts 0xF.. of them, off the end of the stack (2026-12-21: enemies made on one spot, 10 dumps). Given one, sideways
+X86_EXTERN_FUNC(__imp__sub_00071770);
+X86_FUNC(sub_00071770) {
+    const uint32_t list = R32(ctx.esp + 4);
+    __imp__sub_00071770(ctx, base);
+    if (ctx.eax) return;
+    const float side[4] = {1, 0, 0, 0};
+    std::memcpy(HostPtr(list), side, 16);
+    ctx.eax = list + 16;
+    static int told = 0;
+    if (told++ < 5) LOGR("collision: two bodies on one spot, pushed apart sideways");
+}
+
+// the settings of the action on top of a brain (ecx the brain: its count at +0x4C0, 0x94 a slot from +0x20): read with
+// none there when a new enemy's first action ended as it began (2026-12-21, a null read from the spawn, 0x194E8A).
+// The first slot's then, as an empty brain is run without harm (0x187290)
+X86_EXTERN_FUNC(__imp__sub_0018D7F0);
+X86_FUNC(sub_0018D7F0) {
+    const uint32_t brain = ctx.ecx, n = R32(brain + 0x4C0);
+    if (n && R32(brain + n * 4 - 4) != 0x4A) {
+        __imp__sub_0018D7F0(ctx, base);
+        return;
+    }
+    static int told = 0;
+    if (told++ < 5) LOGR("brain %08X: nothing on it, its first slot's settings given", brain);
+    ctx.eax = brain + 0x2C;
+    ctx.esp += 4;
+}
+
+// a picture by name in a page's list (esi the list): with no list, none found. The end page of a won onslaught drew once
+// more after a restart had let its pictures go (2026-12-21, 0x148C21: [page +0x24C] 0); its callers take a 0
+X86_EXTERN_FUNC(__imp__sub_000BB1A0);
+X86_FUNC(sub_000BB1A0) {
+    if (ctx.esi) {
+        __imp__sub_000BB1A0(ctx, base);
+        return;
+    }
+    static int told = 0;
+    if (told++ < 5) LOGR("a page's picture asked of a list let go (from %08X)", R32(ctx.esp));
+    ctx.eax = 0;
+    ctx.esp += 8;  // (ret 4)
+}
 
 // The player's update, a frame (ecx the player, its class's own): god mode fills the health and holds the flag
 // its damage calls test

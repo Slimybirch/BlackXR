@@ -124,11 +124,11 @@ constexpr uint32_t kCardW = 768, kCardH = 432, kTipY = 448, kTipH = 112;
 // place in local space and width in metres, and EndFrame shows it there on a quad turned to the head
 constexpr uint32_t kTagX = 800, kTagW = 640, kTagH = 128, kTagStep = 144, kMaxTags = 7;
 void SetTags(const float (*at)[3], const float* width, int n);
-// the body's icons (vr_icons.cpp: ammo at the chest, grenades at the hip): icon i drawn by imgui into the same swapchain
+// the body's icons (vr_icons.cpp: ammo at the chest, grenades at the hip; the third a ring round a weapon in reach): icon i drawn by imgui into the same swapchain
 // at (kIconX[i], kIconY), kIconSize square, in the card's pass; SetIcons (render thread, before EndFrame) gives each
 // one's place in local space and its size in metres (0: not shown), and EndFrame shows it there turned to the head
-constexpr uint32_t kIconY = 600, kIconSize = 240, kIcons = 2;
-constexpr uint32_t kIconX[kIcons] = {0, 260};
+constexpr uint32_t kIconY = 600, kIconSize = 240, kIcons = 3;
+constexpr uint32_t kIconX[kIcons] = {0, 260, 520};
 void SetIcons(const float (*at)[3], const float* size);
 // onslaught's score (vr_totest.cpp): a strip drawn by imgui into the same swapchain at (0, kScoreY), kScoreW x kScoreH,
 // in the card's pass; EndFrame (score) shows it head-locked at the hud's top middle, between health and ammo

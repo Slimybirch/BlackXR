@@ -23,6 +23,7 @@
 #include "game/coop_npcs.h"
 #include "game/distant_shots.h"
 #include "game/layout.h"
+#include "game/vr_lights.h"
 #include "sound/host_voice.h"
 #include "xdk/hle.h"
 
@@ -151,6 +152,18 @@ X86_FUNC(sub_001DB860) {
     uint32_t world = R32(kWorld);
     uint32_t weapon = gun ? R32(gun + 4) : 0;
     uint32_t owner = weapon ? R32(weapon + 0xF0) : 0;
+#if !defined(__ANDROID__)
+    // the flash's light on what's round it (vr_lights.cpp), an enemy's or a squad mate's; the player's own from its shot
+    // (vr_gun.cpp VrAimShot). Its muzzle: about, by its body's matrix (+0x70, forward its third row, feet the last)
+    if (world && owner && owner != world + kWorldPlayer && !G<uint8_t>(weapon + 0x108)) {
+        const float* m = &G<float>(owner + 0x70);
+        const float at[3] = {m[12] + m[8] * 0.75f, m[13] + 1.4f, m[14] + m[10] * 0.75f};
+        ::game::MuzzleFlash(at, 1.0f, false);
+        static int told = 0;
+        if (told < 4)
+            told++, LOGR("light: a character's flash at %.1f %.1f %.1f, its forward %.2f %.2f %.2f", at[0], at[1], at[2], m[8], m[9], m[10]);
+    }
+#endif
     if (!world || !owner || owner == world + kWorldPlayer || coop::npcs::IsBody(owner)) return;
     const audible::Settings& cfg = audible::Cfg();
     float me[3];

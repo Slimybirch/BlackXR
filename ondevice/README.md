@@ -26,7 +26,7 @@ This folder holds two things:
 `/storage/emulated/0/Black`. Then tap **Convert HD textures** on the build screen. With *Also convert the HD textures*
 ticked, the first build converts them too when the pack is already there. Turn them on in the game with
 **VR SETTINGS > TEXTURES > HD PACK**. Converted files are skipped when you run it again, so a stopped run carries on
-where it left off.
+where it left off. The launcher also does this by itself when a run was cut short or an update brought new textures.
 
 The logs are in `Android/data/com.slimybirch.blackquest/files/logs`: `game-build-latest.log` and
 `hd-textures-latest.log`, plus one log per run. **Rebuild from scratch** throws away what an interrupted build left.

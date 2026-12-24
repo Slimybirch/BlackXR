@@ -212,14 +212,18 @@ public static class HdPack {
         if (dir == null) { log("HD textures: no SLUS-21376\\replacements folder in " + pack); return -1; }
         var pairs = ReadMap(map);
         int done = 0, missing = 0;
+        // what each was made from (made.txt, as the headset's HdSync.java keeps it): a list that pairs a texture anew
+        // left the old one there, newer than the pack
+        var made = ReadMade(dest);
         foreach (var pair in pairs) {
-            if (cancel()) return -1;
+            if (cancel()) { WriteMade(dest, made); return -1; }
             string src = Path.Combine(dir, pair.Value);
             string outFile = Path.Combine(dest, pair.Key + ".ktx2");
             if (!File.Exists(src)) { missing++; continue; }
-            if (File.Exists(outFile) && File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(src)) { done++; continue; }
+            if (Made(made, outFile, src)) { done++; continue; }
             try {
                 ConvertOne(src, outFile, cap);
+                made[pair.Key + ".ktx2"] = From(src);
                 done++;
                 if (done % 50 == 0) log("  " + done + " / " + pairs.Count);
             } catch (Exception e) {
@@ -239,11 +243,11 @@ public static class HdPack {
                 if (f.Length >= 3 && f[1].StartsWith("pp-")) jobs[f[1]] = f[2];
             }
             foreach (var job in jobs) {
-                if (cancel()) return -1;
+                if (cancel()) { WriteMade(dest, made); return -1; }
                 string src = Path.Combine(dir, job.Value), outFile = Path.Combine(dest, job.Key);
                 if (!File.Exists(src)) { missing++; continue; }
-                if (!(File.Exists(outFile) && File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(src))) {
-                    try { ConvertOne(src, outFile, cap); } catch (Exception e) { log("  " + job.Value + ": " + e.Message); continue; }
+                if (!Made(made, outFile, src)) {
+                    try { ConvertOne(src, outFile, cap); made[job.Key] = From(src); } catch (Exception e) { log("  " + job.Value + ": " + e.Message); continue; }
                 }
                 theirs++;
                 if (theirs % 50 == 0) log("  portingpete's: " + theirs + " / " + jobs.Count);
@@ -251,6 +255,7 @@ public static class HdPack {
             File.Copy(fnv, Path.Combine(dest, "fnv.txt"), true);
             if (File.Exists(oursList)) File.Copy(oursList, Path.Combine(dest, "ours.txt"), true);
         }
+        WriteMade(dest, made);
         // the upscaled ones beside it (out	extures_upscaled, <xbox hash>.png: Upscale.cs, the dump's textures the pack
         // has no match for), after the pack's: a pack image wins
         string up = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dest)), "textures_upscaled");
@@ -271,6 +276,27 @@ public static class HdPack {
         log("HD textures: " + done + " converted" + (theirs > 0 ? ", " + theirs + " more from portingpete's list" : "") + (missing > 0 ? ", " + missing + " pack images missing" : "") +
             (ups > 0 ? ", and " + ups + " upscaled" : ""));
         return done + ups;
+    }
+
+    static string From(string src) => Path.GetFileName(src) + " " + new FileInfo(src).Length;
+
+    static bool Made(Dictionary<string, string> made, string outFile, string src) =>
+        made.TryGetValue(Path.GetFileName(outFile), out string from) && from == From(src) && File.Exists(outFile) &&
+        File.GetLastWriteTimeUtc(outFile) >= File.GetLastWriteTimeUtc(src);
+
+    static Dictionary<string, string> ReadMade(string dest) {
+        var made = new Dictionary<string, string>();
+        string file = Path.Combine(dest, "made.txt");
+        if (!File.Exists(file)) return made;
+        foreach (string line in File.ReadAllLines(file)) {
+            int sp = line.IndexOf(' ');
+            if (sp > 0 && !line.StartsWith("#")) made[line.Substring(0, sp)] = line.Substring(sp + 1).Trim();
+        }
+        return made;
+    }
+
+    static void WriteMade(string dest, Dictionary<string, string> made) {
+        File.WriteAllLines(Path.Combine(dest, "made.txt"), made.OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => m.Key + " " + m.Value));
     }
 
     static void ConvertOne(string src, string outFile, int cap) {

@@ -296,6 +296,9 @@ final class HdConvert {
         File tmp = new File(out.getPath() + ".tmp");
         try (FileOutputStream o = new FileOutputStream(tmp)) {
             o.write(data);
+        } catch (IOException e) {
+            tmp.delete();
+            throw e;
         }
         if (!tmp.renameTo(out)) {
             out.delete();

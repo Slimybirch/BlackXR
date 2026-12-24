@@ -17,3 +17,7 @@ int AltEye();
 void SetAltFrame(bool on);
 
 }  // namespace stereo
+
+namespace perf {
+void TitleFrame();  // the game's thread, each present: its cpu time for the frame report (vulkan.cpp)
+}  // namespace perf

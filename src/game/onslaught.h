@@ -19,6 +19,11 @@ bool Available(int level);  // the levels it runs on: all (level 0 its own, the 
 bool Active();              // requested and that level loaded: any thread
 void Status(int& wave, int& left, int& lives, bool& over);  // for co-op's state (coop.cpp): any thread
 void Status2(int& score, int& kills);                       // and the team's score and kills
+uint8_t OverBits();                 // the state's ons_over: 1 over, 2 won, 4 a joining copy's shop is open
+// an enemy of kind `kind` (kKinds) made by spawner s: its class and gun in the spawner's place for the one call; kind -1
+// as the spawner is. Both copies make theirs through it: the host's waves, the joining copy's puppets
+bool SpawnAs(X86Context& ctx, uint32_t s, int kind);
+int KindOf(uint32_t ch);            // the kind of one of the waves' enemies here, -1 none
 
 // hooks in existing wrappers
 bool BlockSpawners();               // coop_npcs.cpp 0x1B3070: the level's spawners make nothing of their own

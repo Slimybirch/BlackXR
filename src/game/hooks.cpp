@@ -769,9 +769,11 @@ static bool AnimNum(uint32_t va, float& v, bool& is_int) {
     if (!(f >= 0 && f < 1e7f)) return false;
     return v = f, is_int = false, true;
 }
+char g_player_clip[16] = {};  // the player's clip now (dev_handlog, vr_gun.cpp: a log's word, not synchronised)
 static void SkipInspection(uint32_t ac) {
     if (!xr::Active()) return;
     const std::string name = ReadCString(ac + kAnimName, 13);
+    std::strncpy(g_player_clip, name.c_str(), 15);
     {
         static int names = 0;
         static std::set<std::string> seen;
@@ -1203,10 +1205,18 @@ struct HidePickup {
     }
 };
 }  // namespace
+namespace game {
+void VrPickupBefore();  // vr_pickup.cpp: a weapon by a hand is the one the player stands by
+void VrPickupAfter();
+}
 X86_EXTERN_FUNC(__imp__sub_001EC450);
 X86_FUNC(sub_001EC450) {
-    HidePickup hide;
-    __imp__sub_001EC450(ctx, base);
+    game::VrPickupBefore();
+    {
+        HidePickup hide;
+        __imp__sub_001EC450(ctx, base);
+    }
+    game::VrPickupAfter();
 }
 X86_EXTERN_FUNC(__imp__sub_001F0650);
 X86_FUNC(sub_001F0650) {

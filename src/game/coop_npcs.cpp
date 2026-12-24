@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -86,7 +87,7 @@ constexpr float kFollow = 15.0f;  // a second: how fast a puppet closes on the h
 #pragma pack(push, 1)
 struct Entry {
     uint32_t name_lo, name_hi;
-    uint8_t life, crouch, fire, bits;  // bits: 1 a melee swing
+    uint8_t life, crouch, fire, bits;  // bits: 1 a melee swing; 2-8 its alert (0-7); 0x70 the player whose copy runs it
     float pos[3];
     float angles[4];
     float move[3];
@@ -115,6 +116,28 @@ struct Hit {
 std::unordered_map<uint64_t, Hit> g_hits;
 
 bool g_host = false, g_puppets = false, g_bodies = false;
+
+// Each enemy run by one player's copy (user 2026-12-22): its AI, its walk and its shots. The host picks whose (Elect:
+// the player clearly nearest it, once it fights) and says so in its snapshot; that copy runs the game's own think and
+// sends what it does (kNpcOwn), the host's own then a puppet of it and, through the host's snapshot, everyone else's.
+// Harm, deaths, spawns and waves stay the host's
+struct Owner {
+    int player = 0, close = 0;       // whose it is; who has been clearly nearer, since close_at
+    uint64_t since = 0, close_at = 0;
+    int shut = -1;                   // a player whose copy never answered for it (its unit not there), until
+    uint64_t shut_until = 0;
+    bool driven = false;             // the owner's states play it here
+};
+std::unordered_map<uint64_t, Owner> g_owners;    // the host's
+std::unordered_map<uint64_t, uint64_t> g_mine;   // joining copy: the ones it runs, since
+constexpr uint64_t kOwnerFreshMs = 400;    // the owner's last state older: the host's own AI takes over
+constexpr uint64_t kOwnerAnswerMs = 1500;  // and unheard this long: the enemy is the host's again
+constexpr uint64_t kOwnerShutMs = 10000;
+constexpr uint64_t kOwnerHoldMs = 2500;    // no second change of hands sooner
+constexpr uint64_t kOwnerCloseMs = 700;    // nearer this long first
+constexpr float kOwnerRatio = 0.7f, kOwnerMargin = 3.0f;  // nearer: under 0.7 of the owner's distance and 3 m less
+constexpr uint32_t kCharAlert = 0x398, kControlTarget = 0x280;  // its alert; its chosen target, -1 none
+constexpr uint32_t kFightAlert = 3;
 bool g_attacker_fix = true;  // a partner's bullet's hit is its body's (the test channel turns it off to compare)
 
 // the partner's body: an ally made here (as the ally spawn 0x1B29D0 makes one, 0x1AF880) and driven from the
@@ -159,6 +182,7 @@ int BodyIndex(uint32_t character) {
     return -1;
 }
 std::unordered_map<uint64_t, Puppet> g_state;  // the host's, by spawner name
+std::unordered_map<uint64_t, Puppet> g_from_owner;  // on the host: what the owners' copies sent, by the same
 std::unordered_map<uint64_t, uint64_t> g_absent;  // this copy's enemies the host has not, since
 std::unordered_map<uint64_t, uint64_t> g_died;    // puppets died here, when: the host's older states still have them
 constexpr uint64_t kDeadHoldMs = 300;
@@ -246,52 +270,88 @@ void NoBody(const char* why) {
 // leaves the level's own soldiers as they are. Once a level; the dictionaries it registered go at the next level
 constexpr uint32_t kCaeType = 0x1F;
 constexpr uint32_t kResourceManager = 0x2D45D8;
-uint32_t g_cae_buf = 0, g_cae_cap = 0, g_cae_size = 0;
-int g_cae_level = -100;
-bool g_cae_ok = false;
+struct Package {
+    const char* what;
+    int from;  // the level it's read from
+    uint32_t buf = 0, cap = 0, size = 0;
+    uint32_t textures = 0;  // its TEXTURE dictionary (PackageTexture)
+    int level = -100;  // the level it was loaded for
+    bool in = false;
+    bool Holds(uint32_t va) const { return buf && va >= buf && va < buf + size; }
+};
+Package g_cae{"naszran body", 5};
+// onslaught's enemy classes (user 2026-12-21): SHK, SHD, COM and ELT, all four in level 8's package, the way the
+// body's is loaded. A spawner's class c (3 REG .. 9 ELT) is type 0x21 + c
+Package g_enemies{"enemy classes", 8};
 
-bool InCae(uint32_t va) { return g_cae_buf && va >= g_cae_buf && va < g_cae_buf + g_cae_size; }
-
-bool EnsureCae(X86Context& ctx, uint32_t pool) {
+// the package read, relocated and its types given to the pool where the level has none: once a level
+bool LoadPackage(X86Context& ctx, uint32_t pool, Package& p) {
     uint32_t world = R32(kWorld);
     int level = world ? G<int8_t>(world + 0x5AEC) : -1;
-    if (level == g_cae_level) return g_cae_ok;
-    g_cae_level = level, g_cae_ok = false;
+    if (level == p.level) return p.in;
+    p.level = level, p.in = false, p.textures = 0;
     uint32_t res = R32(kResourceManager);
-    if (!res || level < 0 || level == 5) return false;
+    if (!res || level < 0 || level == p.from) return false;
     // the last level's registrations, if the game hasn't cleared them
     for (uint32_t list : {0xC64u, 0xC90u})
         for (int i = 0; i < 11; i++)
-            if (InCae(R32(res + list + i * 4))) W32(res + list + i * 4, 0);
+            if (p.Holds(R32(res + list + i * 4))) W32(res + list + i * 4, 0);
     auto free_slots = [&](uint32_t list) { int n = 0; for (int i = 0; i < 11; i++) n += R32(res + list + i * 4) == 0; return n; };
-    if (free_slots(0xC64) < 4 || free_slots(0xC90) < 4) {
-        LOGR("coop: naszran body: no dictionary room (%d %d free)", free_slots(0xC64), free_slots(0xC90));
-        return false;
-    }
+    const int textures = free_slots(0xC64), models = free_slots(0xC90);
+    char path[64];
+    std::snprintf(path, sizeof path, "Levels\\Level_%02d\\Stg_0001\\StLevel.bin", p.from);
     std::vector<uint8_t> d;
-    if (!weapons::DiscFile("Levels\\Level_05\\Stg_0001\\StLevel.bin", d) || d.size() < 0x20) {
-        LOGR("coop: naszran body: level 5's StLevel.bin not read");
+    if (!weapons::DiscFile(path, d) || d.size() < 0x20) {
+        LOGR("coop: %s: level %d's StLevel.bin not read", p.what, p.from);
         return false;
     }
-    if (g_cae_cap < d.size()) {
-        g_cae_buf = mem::AllocContiguous(uint32_t(d.size()), 0, 0xFFFFFFFF, 0x1000);
-        g_cae_cap = g_cae_buf ? uint32_t(d.size()) : 0;
+    if (p.cap < d.size()) {
+        p.buf = mem::AllocContiguous(uint32_t(d.size()), 0, 0xFFFFFFFF, 0x1000);
+        p.cap = p.buf ? uint32_t(d.size()) : 0;
     }
-    if (!g_cae_buf) {
-        LOGR("coop: naszran body: no memory for %zu bytes", d.size());
+    if (!p.buf) {
+        LOGR("coop: %s: no memory for %zu bytes", p.what, d.size());
         return false;
     }
-    g_cae_size = uint32_t(d.size());
-    std::memcpy(HostPtr(g_cae_buf), d.data(), d.size());  // as on disc: relocated in place
+    p.size = uint32_t(d.size());
+    std::memcpy(HostPtr(p.buf), d.data(), d.size());  // as on disc: relocated in place
+    // known before the fix up: its models look their textures up while it runs (the set's own dictionary, relocated just
+    // before its models; the package's outer pair, +0x14/+0x18, is empty in these)
+    if (const uint32_t set = p.buf + R32(p.buf + 0x0C); !R32(p.buf + 0x14)) p.textures = set + R32(set + 0x1C);
     static constexpr hle::Map kFix = hle::Make({hle::ebx});
-    hle::Call(ctx, 0xB6030, kFix, {g_cae_buf});
+    hle::Call(ctx, 0xB6030, kFix, {p.buf});
     static constexpr hle::Map kTypes = hle::Make({hle::stack, hle::stack, hle::stack});
-    hle::Call(ctx, 0x1C4C30, kTypes, {pool, R32(g_cae_buf + 0x0C), 0});
+    // (the loader fills every type the level's own set lacks, ones the other package gave included: the body's, loaded
+    // when a partner is first seen, put level 5's commando over the enemies': theirs put back)
+    std::vector<uint8_t> had(0x2C * 0x40);
+    std::memcpy(had.data(), HostPtr(pool + kPoolTypes), had.size());
+    hle::Call(ctx, 0x1C4C30, kTypes, {pool, R32(p.buf + 0x0C), 0});
+    if (&p == &g_cae && g_enemies.in && g_enemies.level == level)
+        for (uint32_t t = 0; t < 0x2C; t++) {
+            uint32_t def;
+            std::memcpy(&def, had.data() + t * 0x40 + 0x38, 4);
+            if (g_enemies.Holds(def)) std::memcpy(HostPtr(pool + kPoolTypes + t * 0x40), had.data() + t * 0x40, 0x40);
+        }
+    p.in = true;
+    // a slot each is taken in the two lists of 11: given back when that leaves the game's own streaming under two (its
+    // types are in the pool by now, its textures found through PackageTexture)
+    if (free_slots(0xC64) < 2 || free_slots(0xC90) < 2)
+        for (uint32_t list : {0xC64u, 0xC90u})
+            for (int i = 0; i < 11; i++)
+                if (p.Holds(R32(res + list + i * 4))) W32(res + list + i * 4, 0);
+    LOGR("coop: %s: level %d's package loaded for level %d (%u bytes at %08X; dictionaries free %d %d, now %d %d)", p.what,
+         p.from, level, p.size, p.buf, textures, models, free_slots(0xC64), free_slots(0xC90));
+    return true;
+}
+
+bool EnsureCae(X86Context& ctx, uint32_t pool) {
+    const bool fresh = !g_cae.in;
+    if (!LoadPackage(ctx, pool, g_cae)) return false;
+    // (either package's: the enemies' one may hold it too, loaded after)
     const uint32_t t = pool + kPoolTypes + kCaeType * 0x40;
-    g_cae_ok = R32(t) && InCae(R32(t + 0x38));
-    LOGR("coop: naszran body: level 5's package loaded for level %d (%u bytes): CAE %s", level, g_cae_size,
-         g_cae_ok ? "ready" : "not found");
-    return g_cae_ok;
+    const bool ok = R32(t) && R32(t + 0x38);
+    if (fresh) LOGR("coop: naszran body: CAE %s", ok ? "ready" : "not found");
+    return ok;
 }
 
 void MakeBody(X86Context& ctx, const float feet[3]) {
@@ -546,6 +606,141 @@ Puppet* PuppetOf(uint32_t ch) {
     return it == g_state.end() ? nullptr : &it->second;
 }
 
+int OwnerOf(const Entry& e) { return (e.bits >> 4) & 7; }
+
+// joining copy: the host gave this one to this copy to run
+bool Mine(uint32_t ch) {
+    Puppet* pp = PuppetOf(ch);
+    return pp && OwnerOf(pp->e) == coop::LocalPlayer() && Fresh(NowMs());
+}
+
+// on the host: the owner's state of an enemy another copy runs, null when it is the host's to run
+Puppet* FromOwner(uint32_t ch) {
+    if (!g_host || !ch || IsBody(ch)) return nullptr;
+    const uint64_t name = NameOf(ch);
+    auto o = g_owners.find(name);
+    if (o == g_owners.end() || o->second.player == 0) return nullptr;
+    auto it = g_from_owner.find(name);
+    if (it == g_from_owner.end() || OwnerOf(it->second.e) != o->second.player ||
+        NowMs() - it->second.at > kOwnerFreshMs) return nullptr;
+    return &it->second;
+}
+
+// run by this copy's AI from here on: its body its own again, its mover from where it stands (it held a goal of
+// before), alert as it was where it came from
+void TakeOver(X86Context& ctx, uint32_t ch, uint32_t alert) {
+    const uint32_t ctl = R32(ch + kCharControl);
+    if (!ctl) return;
+    G<uint8_t>(ch + kCharKinematic) = 0;
+    static uint32_t at = 0;
+    if (!at) at = mem::AllocSystem(16, 16);
+    std::memcpy(HostPtr(at), HostPtr(ch + kCharPos), 12);
+    G<float>(at + 12) = 1.0f;
+    static constexpr hle::Map kMoveMap = hle::Make({hle::ecx, hle::eax, hle::stack, hle::stack});
+    hle::Call(ctx, 0x18D4B0, kMoveMap, {ctl + 0x820, at, 0, 0});
+    static constexpr hle::Map kAlertMap = hle::Make({hle::eax, hle::stack});
+    if (alert) hle::Call(ctx, 0x1BE350, kAlertMap, {ch, std::min(alert, 4u)});
+}
+
+Entry Pack(uint32_t ch) {
+    uint32_t ctl = R32(ch + kCharControl);
+    Entry e{};
+    e.name_lo = R32(ch + kCharName), e.name_hi = R32(ch + kCharName + 4);
+    e.life = uint8_t(onslaught::KindOf(ch) + 1);  // onslaught's kind and gun (4 bits each) + 1, 0 none
+    e.crouch = G<uint8_t>(ctl + kControlCrouch);
+    e.fire = G<uint8_t>(ctl + kControlFire);
+    uint32_t weapon = R32(ch + kCharWeapon);
+    uint32_t wstate = weapon ? R32(weapon + kWeaponState) : 0;
+    e.bits = (G<uint8_t>(ctl + kControlMelee) || (wstate >= 0x1B && wstate <= 0x1D)) ? 1 : 0;
+    e.bits |= uint8_t(std::min(R32(ch + kCharAlert), 7u) << 1);
+    if (auto h = g_hits.find(NameOf(ch)); h != g_hits.end())
+        e.hit_seq = h->second.seq, e.hit_code = h->second.code, e.hit_part = h->second.part,
+        e.hit_back = h->second.back;
+    std::memcpy(e.pos, HostPtr(ch + kCharPos), 12);
+    std::memcpy(e.angles, HostPtr(ctl + kControlAngles), 16);
+    std::memcpy(e.move, HostPtr(ctl + kControlMoveDir), 12);
+    e.rate = G<float>(ctl + kControlRate);
+    e.health = G<float>(ch + kCharHealth);
+    if (weapon) std::memcpy(e.aim, HostPtr(weapon + kWeaponAim), 12);
+    return e;
+}
+
+bool FiniteEntry(const Entry& e) {
+    for (float f : e.pos) if (!std::isfinite(f)) return false;
+    for (float f : e.angles) if (!std::isfinite(f)) return false;
+    for (float f : e.move) if (!std::isfinite(f)) return false;
+    for (float f : e.aim) if (!std::isfinite(f)) return false;
+    return std::isfinite(e.rate) && std::isfinite(e.health);
+}
+
+// the host's pick for each enemy, five times a second. Given away only once it fights (alert, or a target chosen):
+// the level's scripts still walk it about before that (onslaught's always hunt). Back to the host the moment its owner can't have it
+void Elect(X86Context& ctx, uint64_t now) {
+    // dev_coop_hostai: all of them the host's, as before
+    static const bool off = std::filesystem::exists(app::ExeDir() / "dev_coop_hostai");
+    static uint64_t at = 0;
+    if (off || now - at < 200) return;
+    at = now;
+    const uint32_t world = R32(kWorld);
+    if (!world) return;
+    float feet[coop::kMaxPlayers][3];
+    bool here[coop::kMaxPlayers] = {};
+    const uint32_t me = world + layout::kWorldPlayer;
+    here[0] = R32(me + kCharState) == 0;
+    std::memcpy(feet[0], HostPtr(me + kCharPos), 12);
+    for (int i = 1; i < coop::kMaxPlayers; i++) {
+        if (!coop::Connected(i)) continue;
+        coop::PartnerScope scope(i);
+        here[i] = BodyAlive() && !coop::PartnerDown() && coop::PartnerFeet(feet[i]);
+    }
+    std::unordered_map<uint64_t, Owner> next;
+    Living([&](uint32_t ch) {
+        if (IsBody(ch) || R32(ch + kCharTeam) == 0) return;
+        const uint64_t name = NameOf(ch);
+        Owner o;
+        if (auto it = g_owners.find(name); it != g_owners.end()) o = it->second;
+        const uint32_t ctl = R32(ch + kCharControl);
+        const float* p = &G<float>(ch + kCharPos);
+        auto dist = [&](int i) {
+            const float d[3] = {feet[i][0] - p[0], feet[i][1] - p[1], feet[i][2] - p[2]};
+            return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        };
+        auto give = [&](int to, const char* why) {
+            LOGR("npc: %016llX from player %d to %d: %s (%.0f m, alert %u)", (unsigned long long)name, o.player, to, why,
+                 double(dist(to)), R32(ch + kCharAlert));
+            o.player = to, o.since = now, o.close_at = 0;
+            g_from_owner.erase(name);
+            g_count.handed++;
+        };
+        if (o.player && !here[o.player]) give(0, "its player is gone");
+        else if (o.player) {
+            auto s = g_from_owner.find(name);
+            const uint64_t heard = s == g_from_owner.end() ? o.since : std::max(o.since, s->second.at);
+            if (now - heard > kOwnerAnswerMs) {
+                o.shut = o.player, o.shut_until = now + kOwnerShutMs;
+                give(0, "its player's copy is silent on it");
+            }
+        }
+        const bool fights = o.player || onslaught::Active() || R32(ch + kCharAlert) >= kFightAlert || R32(ctl + kControlTarget) != 0xFFFFFFFFu;
+        int best = -1;
+        for (int i = 0; i < coop::kMaxPlayers; i++)
+            if (here[i] && !(i == o.shut && now < o.shut_until) && (best < 0 || dist(i) < dist(best))) best = i;
+        const float mine = here[o.player] ? dist(o.player) : 1e9f;
+        if (fights && best >= 0 && best != o.player && dist(best) < mine * kOwnerRatio && dist(best) < mine - kOwnerMargin) {
+            if (o.close != best || !o.close_at) o.close = best, o.close_at = now;
+            if (now - o.close_at >= kOwnerCloseMs && (!o.since || now - o.since >= kOwnerHoldMs)) give(best, "nearer it");
+        } else o.close_at = 0;
+        // played here from its owner's states or run by this copy's AI: the change from one to the other
+        auto s = g_from_owner.find(name);
+        const bool driven = o.player && s != g_from_owner.end() && now - s->second.at <= kOwnerFreshMs;
+        if (o.driven && !driven) TakeOver(ctx, ch, std::max(R32(ch + kCharAlert), 4u));
+        o.driven = driven;
+        next[name] = o;
+    });
+    g_owners.swap(next);
+    std::erase_if(g_from_owner, [&](const auto& s) { return !g_owners.count(s.first); });
+}
+
 uint32_t Spawner(uint64_t name) {
     uint32_t mgr = R32(kLogic);
     if (!mgr) return 0;
@@ -571,7 +766,8 @@ void Stand(uint32_t ctl) {
 }
 
 // the host's think written for the puppet's body
-void Drive(X86Context& ctx, uint32_t ch, uint32_t ctl, Puppet& pp) {
+void PlayHit(X86Context& ctx, uint32_t ch, Puppet& pp);
+void Drive(X86Context& ctx, uint32_t ch, uint32_t ctl, Puppet& pp, bool host_says) {
     const Entry& e = pp.e;
     std::memcpy(HostPtr(ctl + kControlAngles), e.angles, 16);
     G<float>(ctl + kControlSpeed) = 0;  // no displacement of its own: its place is the host's
@@ -596,7 +792,17 @@ void Drive(X86Context& ctx, uint32_t ch, uint32_t ctl, Puppet& pp) {
             else G<uint8_t>(ctl + kControlMelee) = 1;
         }
     }
-    // the host's hit reaction, once each
+    if (host_says) {  // (an owner's state says nothing of harm: the host's own)
+        PlayHit(ctx, ch, pp);
+        G<float>(ch + kCharHealth) = e.health;
+    }
+    G<uint8_t>(ch + kCharKinematic) = 1;
+    g_count.driven++;
+}
+
+// the host's hit reaction, once each
+void PlayHit(X86Context& ctx, uint32_t ch, Puppet& pp) {
+    const Entry& e = pp.e;
     if (pp.hit_played != e.hit_seq) {
         pp.hit_played = e.hit_seq;
         static uint32_t request = 0;
@@ -608,10 +814,10 @@ void Drive(X86Context& ctx, uint32_t ch, uint32_t ctl, Puppet& pp) {
         G<uint8_t>(request + 0x10) = e.hit_back;
         static constexpr hle::Map kAnimMap = hle::Make({hle::ecx, hle::eax});
         if (R32(ch + kCharAnim)) hle::Call(ctx, kAnimRequest, kAnimMap, {R32(ch + kCharAnim), request});
+        // one this copy runs: hurt, it knows (TakeDamage tells its AI only on the host)
+        static constexpr hle::Map kAlertMap = hle::Make({hle::eax, hle::stack});
+        if (Mine(ch)) hle::Call(ctx, 0x1BE350, kAlertMap, {ch, 4});
     }
-    G<float>(ch + kCharHealth) = e.health;
-    G<uint8_t>(ch + kCharKinematic) = 1;
-    g_count.driven++;
 }
 
 }  // namespace
@@ -636,6 +842,38 @@ bool NearBody(const float* p, float r) {
 
 bool Puppets() { return Owning(); }
 
+// weapons.cpp's texture lookup (0x1FBCE0): the packages' dictionaries, which the game passes over (not in its heaps)
+int PackageTextures(uint32_t out[2]) {
+    int n = 0;
+    for (const Package* p : {&g_cae, &g_enemies})
+        if (p->textures) out[n++] = p->textures;
+    return n;
+}
+
+// a spawner's class (3-9) can be made here: its type is the level's own (the native loader's test, as MakeBody's) or
+// the enemies' package's
+bool ClassReady(uint32_t cls) {
+    const uint32_t pool = R32(kPool), resources = pool ? R32(pool + 0x8528) : 0, world = R32(kWorld);
+    if (cls < 3 || cls > 9 || !resources || !R32(resources + 0x24) || !world) return false;
+    const uint32_t type = 0x21 + cls, t = pool + kPoolTypes + type * 0x40, def = R32(t + 0x38);
+    if (!R32(t) || !def) return false;
+    if (g_enemies.in && g_enemies.level == G<int8_t>(world + 0x5AEC) && g_enemies.Holds(def)) return true;
+    // the level's own: its definition is in the level's table (sorted or not, looked through: +8 a count, +0xC rows of
+    // name, pointer)
+    const uint32_t dict = R32(resources + 0x24), n = R32(dict + 8), rows = R32(dict + 0xC);
+    for (uint32_t i = 0; rows && i < n && i < 4096; i++)
+        if (R32(rows + i * 0x10) == R32(0x288A10 + type * 8) && R32(rows + i * 0x10 + 4) == R32(0x288A14 + type * 8)) return true;
+    return false;
+}
+
+void EnsureEnemies(X86Context& ctx) {
+    static const bool off = std::filesystem::exists(app::ExeDir() / "dev_onslaught_ownclasses");
+    const uint32_t pool = R32(kPool);
+    if (off || !pool || (ClassReady(5) && ClassReady(7) && ClassReady(8) && ClassReady(9))) return;
+    LoadPackage(ctx, pool, g_enemies);
+    LOGR("onslaught: enemy classes here: SHK %d SHD %d COM %d ELT %d", ClassReady(5), ClassReady(7), ClassReady(8), ClassReady(9));
+}
+
 bool HostsEnemies() { return g_host; }
 
 void SetAttackerFix(bool on) { g_attacker_fix = on; }
@@ -654,6 +892,7 @@ void Stop(X86Context& ctx) {
         if (g_puppets && !IsBody(ch) && R32(ch + kCharTeam) != 0)
             G<uint8_t>(ch + kCharKinematic) = 0;
     });
+    if (g_host) Living([](uint32_t ch) { if (FromOwner(ch)) G<uint8_t>(ch + kCharKinematic) = 0; });
     for (int i = 0; i < coop::kMaxPlayers; i++) { coop::PartnerScope scope(i); ReleaseBody(ctx); }
     SetMode(false, false, false);
     LevelReset();
@@ -665,29 +904,94 @@ int Snapshot(uint8_t* out, int cap, int& bytes) {
     int n = 0;
     Living([&](uint32_t ch) {
         if (bytes + int(sizeof(Entry)) > cap || IsBody(ch) || R32(ch + kCharTeam) == 0) return;
-        uint32_t ctl = R32(ch + kCharControl);
-        Entry e{};
-        e.name_lo = R32(ch + kCharName), e.name_hi = R32(ch + kCharName + 4);
-        e.life = 0;
-        e.crouch = G<uint8_t>(ctl + kControlCrouch);
-        e.fire = G<uint8_t>(ctl + kControlFire);
-        uint32_t weapon = R32(ch + kCharWeapon);
-        uint32_t wstate = weapon ? R32(weapon + kWeaponState) : 0;
-        e.bits = (G<uint8_t>(ctl + kControlMelee) || (wstate >= 0x1B && wstate <= 0x1D)) ? 1 : 0;
-        if (auto h = g_hits.find(NameOf(ch)); h != g_hits.end())
-            e.hit_seq = h->second.seq, e.hit_code = h->second.code, e.hit_part = h->second.part,
-            e.hit_back = h->second.back;
-        std::memcpy(e.pos, HostPtr(ch + kCharPos), 12);
-        std::memcpy(e.angles, HostPtr(ctl + kControlAngles), 16);
-        std::memcpy(e.move, HostPtr(ctl + kControlMoveDir), 12);
-        e.rate = G<float>(ctl + kControlRate);
-        e.health = G<float>(ch + kCharHealth);
-        if (weapon) std::memcpy(e.aim, HostPtr(weapon + kWeaponAim), 12);
+        Entry e = Pack(ch);
+        if (auto o = g_owners.find(NameOf(ch)); o != g_owners.end()) e.bits |= uint8_t(o->second.player << 4);
         std::memcpy(out + bytes, &e, sizeof e);
         bytes += int(sizeof e);
         n++;
     });
     return n;
+}
+
+int OwnedSnapshot(uint8_t* out, int cap, int& bytes) {
+    bytes = 0;
+    if (!Owning() || !R32(kWorld)) return 0;
+    int n = 0;
+    Living([&](uint32_t ch) {
+        if (bytes + int(sizeof(Entry)) > cap || !Mine(ch) || !g_mine.count(NameOf(ch))) return;
+        Entry e = Pack(ch);
+        e.bits |= uint8_t(coop::LocalPlayer() << 4);
+        std::memcpy(out + bytes, &e, sizeof e);
+        bytes += int(sizeof e);
+        n++;
+    });
+    return n;
+}
+
+void OnOwned(const uint8_t* p, int bytes, int count, int8_t level, int player, uint64_t now) {
+    const uint32_t world = R32(kWorld);
+    if (!g_host || !world || level != G<int8_t>(world + kWorldLevel)) return;
+    for (int i = 0; i < count && (i + 1) * int(sizeof(Entry)) <= bytes; i++) {
+        Entry e;
+        std::memcpy(&e, p + i * sizeof(Entry), sizeof e);
+        const uint64_t name = Name(e.name_lo, e.name_hi);
+        auto o = g_owners.find(name);
+        if (!FiniteEntry(e) || OwnerOf(e) != player || o == g_owners.end() || o->second.player != player) continue;
+        Puppet& pp = g_from_owner[name];
+        pp.e = e, pp.at = now;
+        const bool swing = e.bits & 1;
+        if (swing && !pp.melee_was) pp.melee = true;
+        pp.melee_was = swing;
+    }
+}
+
+bool Elsewhere(uint32_t ch) { return FromOwner(ch) != nullptr; }
+
+int MineNow(uint32_t* chars, int* kinds, int cap) {
+    int n = 0;
+    if (!g_mine.empty()) Living([&](uint32_t ch) {
+        Puppet* pp = PuppetOf(ch);
+        if (n >= cap || !pp || !g_mine.count(NameOf(ch)) || !Mine(ch)) return;
+        chars[n] = ch, kinds[n] = int(pp->e.life) - 1, n++;
+    });
+    return n;
+}
+
+// whose copy runs each, for the test channel
+std::string OwnerLines() {
+    std::string s;
+    Living([&](uint32_t ch) {
+        if (IsBody(ch) || R32(ch + kCharTeam) == 0) return;
+        const uint64_t name = NameOf(ch);
+        int owner = 0;
+        if (g_host) { if (auto o = g_owners.find(name); o != g_owners.end()) owner = o->second.player; }
+        else if (Puppet* pp = PuppetOf(ch)) owner = OwnerOf(pp->e);
+        const uint32_t ctl = R32(ch + kCharControl), wc = R32(ch + kCharWeapon);
+        const float* p = &G<float>(ch + kCharPos);
+        char b[200];
+        std::snprintf(b, sizeof b, "%016llX owner=%d here=%s alert=%u target=%d hp=%.0f fire=%u ws=%u kin=%u at=%.1f,%.1f,%.1f\n",
+                      (unsigned long long)name, owner, g_host ? (FromOwner(ch) ? "played" : "runs") : (Mine(ch) ? "runs" : "played"),
+                      R32(ch + kCharAlert), int(R32(ctl + kControlTarget)), double(G<float>(ch + kCharHealth)),
+                      G<uint8_t>(ctl + kControlFire), wc ? R32(wc + kWeaponState) : 0, G<uint8_t>(ch + kCharKinematic),
+                      double(p[0]), double(p[1]), double(p[2]));
+        s += b;
+    });
+    return s.empty() ? "none" : s;
+}
+
+// a rocket or launched grenade of an enemy starting at `at`: its shooter, the nearest one, is run by this copy
+bool ShooterRunHere(const float* at) {
+    uint32_t best = 0;
+    float best_d = 16.0f;
+    Living([&](uint32_t ch) {
+        if (IsBody(ch) || R32(ch + kCharTeam) == 0) return;
+        const float* p = &G<float>(ch + kCharPos);
+        const float d[3] = {p[0] - at[0], p[1] + 1.4f - at[1], p[2] - at[2]};
+        const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (dd < best_d) best_d = dd, best = ch;
+    });
+    if (g_host) return !best || !FromOwner(best);
+    return best && Mine(best);
 }
 
 void OnSnapshot(const uint8_t* p, int bytes, int count, int8_t level, uint64_t now) {
@@ -699,10 +1003,7 @@ void OnSnapshot(const uint8_t* p, int bytes, int count, int8_t level, uint64_t n
     for (int i = 0; i < count && (i + 1) * int(sizeof(Entry)) <= bytes; i++) {
         Entry e;
         std::memcpy(&e, p + i * sizeof(Entry), sizeof e);
-        bool finite = true;
-        for (float f : e.pos) finite &= std::isfinite(f);
-        for (float f : e.angles) finite &= std::isfinite(f);
-        if (!finite) continue;
+        if (!FiniteEntry(e)) continue;
         uint64_t name = Name(e.name_lo, e.name_hi);
         if (auto d = g_died.find(name); d != g_died.end() && now - d->second < kDeadHoldMs) continue;
         Puppet pp{};
@@ -725,8 +1026,9 @@ void LogicTick(X86Context& ctx) {
         coop::PartnerScope scope(i);
         BodyTick(ctx);
     }
-    if (!g_puppets) return;
     uint64_t now = NowMs();
+    if (g_host) Elect(ctx, now);
+    if (!g_puppets) return;
     // the host not heard: its enemies here are this copy's own again, its spawners and AI theirs
     static bool owning = false;
     bool own = Owning();
@@ -737,6 +1039,7 @@ void LogicTick(X86Context& ctx) {
         g_state.clear();
         g_absent.clear();
         g_died.clear();
+        g_mine.clear();
         LOGR("npc: the host is not heard, its enemies are this copy's own again");
     } else if (!owning && own) {
         LOGR("npc: the host is heard, its enemies are its own");
@@ -745,8 +1048,17 @@ void LogicTick(X86Context& ctx) {
     if (!own || !Fresh(now)) return;
     uint32_t pool = R32(kPool);
     static constexpr hle::Map kReleaseMap = hle::Make({hle::stack, hle::stack});
+    // the ones the host gave this copy to run, and the ones it took back
+    for (auto& [name, pp] : g_state) {
+        const uint32_t ch = world::LiveCharacter(name);
+        const bool mine = ch && Mine(ch);
+        if (mine && g_mine.try_emplace(name, now).second) {
+            TakeOver(ctx, ch, (pp.e.bits >> 1) & 7);
+            LOGR("npc: %016llX run here now", (unsigned long long)name);
+        } else if (!mine && g_mine.erase(name)) LOGR("npc: %016llX no longer run here", (unsigned long long)name);
+    }
+    std::erase_if(g_mine, [](const auto& m) { return !g_state.count(m.first); });
     // the host's that are not here: their spawners make them
-    static constexpr hle::Map kSpawnMap = hle::Make({hle::esi});
     for (auto& [name, pp] : g_state) {
         if (world::LiveCharacter(name) || now - pp.tried < kSpawnRetryMs) continue;
         if (auto d = g_died.find(name); d != g_died.end()) {
@@ -783,10 +1095,10 @@ void LogicTick(X86Context& ctx) {
             if (R32(pool + kAliveList + 8) >= R32(pool + kAliveList + 4)) continue;
         }
         pp.tried = now;
-        hle::Call(ctx, kSpawn, kSpawnMap, {s});
-        if (world::LiveCharacter(name)) {
+        onslaught::SpawnAs(ctx, s, int(pp.e.life) - 1);  // (the host's class and gun, a plain spawn elsewhere)
+        if (const uint32_t made = world::LiveCharacter(name)) {
             g_count.made++;
-            LOGR("npc: puppet %016llX made by its spawner", (unsigned long long)name);
+            LOGR("npc: puppet %016llX made by its spawner (type %02X)", (unsigned long long)name, R32(made + 0x394));
         } else {
             g_count.refused++;
         }
@@ -826,6 +1138,9 @@ void LevelReset() {
         body.source = source; body.sub = sub;
     }
     g_state.clear();
+    g_owners.clear();
+    g_from_owner.clear();
+    g_mine.clear();
     g_absent.clear();
     g_died.clear();
     g_snap_at = 0;
@@ -866,10 +1181,23 @@ X86_FUNC(sub_001E5F70) {
         DriveBody(ctl);
         return Return(ctx, ctx.eax, 0);
     }
+    if (Mine(ch)) {
+        // this copy's to run: its own think, its health and hurts the host's
+        Puppet* pp = PuppetOf(ch);
+        G<float>(ch + kCharHealth) = pp->e.health;
+        PlayHit(ctx, ch, *pp);
+        ctx.ecx = ctl;
+        __imp__sub_001E5F70(ctx, base);
+        return;
+    }
+    if (Puppet* pp = FromOwner(ch)) {  // on the host: another copy runs it
+        Drive(ctx, ch, ctl, *pp, false);
+        return Return(ctx, ctx.eax, 0);
+    }
     if (HostOwned(ch)) {
         // the host's think, or none while the host has not sent it (it stands until it comes or is let go)
         Puppet* pp = PuppetOf(ch);
-        if (pp && Fresh(NowMs())) Drive(ctx, ch, ctl, *pp);
+        if (pp && Fresh(NowMs())) Drive(ctx, ch, ctl, *pp, true);
         else Stand(ctl);
         return Return(ctx, ctx.eax, 0);
     }
@@ -889,7 +1217,7 @@ X86_FUNC(sub_0017E280) {
     uint32_t controller = 0;
     float previous_speed = 0;
     uint8_t previous_gait = 0;
-    if ((player >= 0 && BodyAlive()) || HostOwned(ch)) {
+    if ((player >= 0 && BodyAlive()) || (HostOwned(ch) && !Mine(ch)) || FromOwner(ch)) {
         uint32_t ctl = R32(ch + kCharControl);
         float speed = ctl ? G<float>(ctl + kControlRate) : 0.0f;
         speed = std::isfinite(speed) ? std::clamp(speed, 0.0f, kBodyRun) : 0.0f;
@@ -937,10 +1265,12 @@ X86_FUNC(sub_001CCBB0) {
         }
     }
     }
-    if (!g_puppets || !Fresh(NowMs())) return;
-    for (auto& [name, pp] : g_state) {
+    if (!g_host && (!g_puppets || !Fresh(NowMs()))) return;
+    // (an owner's place is taken quicker: its player's shots, replayed here as they come, were aimed at it)
+    if (g_host) k = std::clamp(std::isfinite(dt) ? dt * kFollow * 2 : 1.0f, 0.0f, 1.0f);
+    for (auto& [name, pp] : g_host ? g_from_owner : g_state) {
         uint32_t ch = coop::world::LiveCharacter(name);
-        if (!ch) continue;
+        if (!ch || (g_host ? !FromOwner(ch) : Mine(ch))) continue;
         const float* now = &G<float>(ch + kCharPos);
         float d[3] = {pp.e.pos[0] - now[0], pp.e.pos[1] - now[1], pp.e.pos[2] - now[2]};
         float far = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -1004,7 +1334,7 @@ X86_FUNC(sub_001AD440) {
     uint32_t perception = R32(ctx.esp + 4);
     std::array<uint32_t, 4> original{};
     bool replaced = false;
-    if (g_host && g_bodies && ai) {
+    if ((g_host || Owning()) && g_bodies && ai) {
         std::vector<uint32_t> candidates;
         for (int i = 0; i < 4; i++) {
             original[i] = R32(ai + kAiSquad + uint32_t(i) * 4);
@@ -1033,7 +1363,7 @@ X86_FUNC(sub_001AD440) {
     __imp__sub_001AD440(ctx, base);
     // onslaught (user 2026-12-16): an enemy with a clear line to the player and no target of its own takes the player
     // (perception +4, the target its fight shoots at); it stayed unengaged at 25-35 m in sight (NOTES 2026-12-10)
-    if (perception && !(g_host && g_bodies && replaced && IsBody(R32(perception + 4)))) {
+    if (perception && !(g_bodies && replaced && IsBody(R32(perception + 4)))) {
         const uint32_t ctl = R32(perception), me = ctl ? R32(ctl + kControlChar) : 0;
         const uint32_t target = R32(perception + 4);
         if (const uint32_t player = onslaught::SeenTarget(me); player && target != player) {
