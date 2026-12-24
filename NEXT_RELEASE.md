@@ -38,3 +38,4 @@
 - All: your gun arm and the gun's stock no longer flicker black when you fire
 - All: an automatic is no longer taken for silenced while it's firing
 - Steam Frame: fixed the build stopping with an error, as it did from v0.8.4 to v0.8.8
+- Builder: a first start now finds your headset right away (its helper failed to download before any build)

@@ -315,6 +315,7 @@ public sealed class Pipeline {
         if (File.Exists(Adb)) return true;
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         Log("adb: downloading Android platform tools...");
+        Directory.CreateDirectory(Toolchain);  // (a first start asks for it before any build made the folder: no headset listed)
         string tmp = Path.Combine(Toolchain, "platform-tools-tmp");
         if (!FetchZip(kPlatformToolsUrl, tmp, false)) return false;
         Directory.CreateDirectory(Sdk);
