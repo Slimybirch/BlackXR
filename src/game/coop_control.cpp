@@ -60,6 +60,7 @@ bool DevSwap();                                           // weapons.cpp
 namespace game {
 void VrSpasDevSet(bool open);  // vr_spas.cpp
 void VrDevOffhand(int n);      // vr_reload.cpp
+void VrDevSwing(int hand);     // vr_body.cpp
 bool VrPlayerWorld(float* eye, float* fwd, float* floor_y);  // vr_gun.cpp
 bool VrWorldToLocal(const float* w, float* local);           // vr_gun.cpp
 bool VrPickupNear(int hand);                                 // vr_pickup.cpp
@@ -776,6 +777,10 @@ std::string Run(const std::string& line) {
         return "updating";
     }
     if (c == "swap") return weapons::DevSwap() ? "ok" : "error no level";  // swap: the other gun out, as the d-pad asks (tests)
+    if (c == "swing" && a.size() == 2) {  // swing <0 left | 1 right>: a melee swing, as vr_body.cpp's gesture asks for one
+        game::VrDevSwing(std::atoi(a[1].c_str()) != 0);
+        return "ok";
+    }
     if (c == "offhand" && a.size() == 2) {  // offhand <n>: dev_reload's off hand taken over (vr_reload.cpp), 0 given back
         ::game::VrDevOffhand(std::atoi(a[1].c_str()));
         return "ok";

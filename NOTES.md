@@ -5178,3 +5178,20 @@ grip, +20 trigger, 0 gives it back).
 - Unverified: a headset; the Steam Frame (its 7 changed files compile for aarch64, not linked or run); the governor stepping down under a real gpu load; the
   Onslaught sections off mission 1; co-op. Android: the pass is compiled in but never runs, the 7 files pass the ndk's compiler, no apk built.
 - Steam Frame: xr.cpp used XR_META_body_tracking_fidelity (5a536ca, v0.8.4), unknown to the Steam Runtime's OpenXR 1.1.47 headers: its build stopped. Declared by hand when missing. Link build-steamframe before every release.
+
+## 2026-12-23: the Remington's grab point, depth stores, the headset's sharpening
+- Remington: LeftHold took its grab point from the game's free off hand (Rest), which waits 16 cm ahead of the pump's middle on it (SPAS: on its pump). Now the pump's
+  middle as drawn (VrPumpAt, the rack zone's ends). The kHolds palm is 11 cm behind that middle: bone 117's z isn't the root's. pumprun.sh RM1: 3 pumps, within 2 cm.
+- Tried and removed: not storing the right eye's last big depth (nothing reads it; 1 skip a frame, 0 read after). Measured on the Quest, same scene, 626 draws, fixed
+  85%: gpu 11.8-11.9 ms without, 11.8-12.0 with (VrApi App 10.37 / 10.54). Not worth its bookkeeping. The left's isn't safe: 3 reads after in half a minute.
+- SHARPENING (VR GRAPHICS, Quest): XR_FB_composition_layer_settings on the eyes' layer, OFF by default, NORMAL, STRONG (the quality bit). Its cost is the compositor's (VrApi TW): 1.05 ms off, 1.16 NORMAL,
+  1.15 STRONG, 72 fps in all three (Quest, 2026-12-23).
+
+## 2026-12-23: melee that reaches, the M249's reload grips (user's PCVR log, 22:06; simulator)
+- Melee: 19 swings, 0 hits, 7 of them grenade throws. HandMelee tried once, as the hand reached 2.5 m/s, within 0.7 m of the hand; the enemies stood about 2 m off.
+  Now a swing lasts 350 ms, tried each frame along the line from the hand on (away from the eyes): 0.7 m on for the gun's hand, 0.35 the other, 0.65 m round the
+  enemy's middle, nothing of the level between (0x1DAFF0). A throw no longer counts. A miss logs how far off the nearest was. Hands: 0 the left, 1 the right (the log had them
+  swapped). Control "swing <0|1>". Test (coop2/mel.py, mission 0): kills from 1.9 and 1.6 m; none from 3.3.
+- M249 (kM249Due): the part the reload waits for (cover, belt, cover, handle) is taken from 13 cm (was 5), before any other; the box, once empty, from 8 (was 3.5); a loaded
+  box can't be pulled while another part is due (the log: reached for the belt, the box came out). A grip that takes nothing logs the distances. Test: "offhand" 8 / 9
+  (10.5 cm off the due part, then along its way), coop2/m249.sh: the whole reload.

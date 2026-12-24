@@ -1,0 +1,4 @@
+- All: the Remington's pump is gripped on the pump itself; before, its grab point was in the air ahead of it
+- Quest: SHARPENING in the VR graphics settings: the headset's own, OFF, NORMAL or STRONG
+- All: melee hits land: the whole swing counts, and it reaches as far as the gun does
+- All: the M249's cover, belt and charging handle are much easier to grab when it's their turn, and the box no longer comes out by accident

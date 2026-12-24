@@ -1594,6 +1594,7 @@ void PartnerTriggers(X86Context& ctx, uint32_t mgr) {
 namespace game {
 int VrTakeMelee();                                        // vr_body.cpp
 bool VrHandWorld(int hand, float* pos, float* vel);       // vr_gun.cpp
+bool VrPlayerWorld(float* eye, float* fwd, float* floor_y);  // vr_gun.cpp
 void TestEvent(const std::string& name);                // vr_totest.cpp
 }
 namespace weapons { bool DiscFile(const std::string& path, std::vector<uint8_t>& out); }  // weapons.cpp
@@ -1630,24 +1631,80 @@ void MeleeSound() {
     if (len) sound::CueAdpcm(awd.data() + at, len, rate, 0.9f);
 }
 
+// nothing of the static world between (the line test 0x1DAFF0, as onslaught.cpp's ClearLine)
+bool MeleeClear(X86Context& ctx, const float* from, const float* to) {
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(256, 16);
+    std::memset(HostPtr(buf), 0, 256);
+    std::memcpy(HostPtr(buf), from, 12);
+    std::memcpy(HostPtr(buf + 16), to, 12);
+    static constexpr hle::Map kMap =
+        hle::Make({hle::eax, hle::ecx, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack});
+    return !(hle::Call(ctx, 0x1DAFF0, kMap, {buf, buf + 16, R32(kWorld), 1, 0, 0, buf + 32}) & 0xFF);
+}
+
+// (user 2026-12-23: melee never hit. It was tried once, as the hand reached its speed, still by the body, and only within
+// 0.7 m of the hand; the enemies swung at stood 2 m off.) A swing now lasts kSwingMs, tried every frame: the enemy
+// nearest the line from the hand on by what it strikes with (away from the eyes: the gun, or the fist)
 void HandMelee(X86Context& ctx) {
-    int h = game::VrTakeMelee() - 1;
-    if (h < 0 || !R32(kWorld)) return;
-    float at[3], vel[3];
-    if (!game::VrHandWorld(h, at, vel)) return;
-    constexpr float kReach = 0.7f;
+    constexpr int64_t kSwingMs = 350;
+    constexpr float kGunOn = 0.7f, kFistOn = 0.35f, kBody = 0.65f;  // m past the hand; round the enemy's middle
+    static int h = -1;
+    static int64_t until = 0;
+    static float vel[3], near_d = 0, near_eye = 0;
+    static bool walled = false;
+    const int64_t now =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!R32(kWorld)) {
+        h = -1;
+        return;
+    }
+    float at[3], v[3], eye[3], fwd[3], floor_y;
+    if (const int took = game::VrTakeMelee() - 1; took >= 0 && game::VrHandWorld(took, at, v)) {
+        h = took, until = now + kSwingMs, near_d = near_eye = 1e9f, walled = false;
+        std::memcpy(vel, v, 12);
+    }
+    if (h < 0) return;
+    const char* which = h ? "right" : "left";
+    if (now > until) {
+        // how far off the nearest was, to fit the reach by
+        if (near_eye < 1e8f)
+            LOGR("vr melee: %s hand, nothing in reach (the nearest %.2f m off the swing, %.2f m from the eyes%s)", which,
+                 near_d, near_eye, walled ? ", a wall between" : "");
+        else LOGR("vr melee: %s hand, no enemy alive", which);
+        h = -1;
+        return;
+    }
+    if (!game::VrHandWorld(h, at, v) || !game::VrPlayerWorld(eye, fwd, &floor_y)) return;
+    float way[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]};
+    const float wl = std::sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+    if (wl > 1e-3f)
+        for (float& w : way) w /= wl;
+    const float on = h ? kGunOn : kFistOn;
     uint32_t best = 0;
-    float best_d = kReach * kReach;
+    float best_d = kBody;
     for (const Npc& n : g_npcs) {
         if (!n.alive || !n.ch || R32(n.ch + kCharState) != 0 || R32(n.ch + kCharTeam) == 0 || coop::npcs::IsBody(n.ch)) continue;
         const float* f = &G<float>(n.ch + kCharPos);
-        const float y = std::clamp(at[1], f[1], f[1] + 1.8f);
-        const float d[3] = {at[0] - f[0], at[1] - y, at[2] - f[2]};
-        const float dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-        if (dd < best_d) best_d = dd, best = n.ch;
+        float d = 1e9f;
+        for (int k = 0; k <= 7; k++) {
+            const float s = on * float(k) / 7, p[3] = {at[0] + way[0] * s, at[1] + way[1] * s, at[2] + way[2] * s};
+            const float q[3] = {p[0] - f[0], p[1] - std::clamp(p[1], f[1], f[1] + 1.8f), p[2] - f[2]};
+            d = std::min(d, std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]));
+        }
+        if (d < near_d) near_d = d, near_eye = std::hypot(f[0] - eye[0], f[2] - eye[2]);
+        if (d >= best_d) continue;
+        const float chest[3] = {f[0], f[1] + 1.3f, f[2]};
+        if (!MeleeClear(ctx, eye, chest)) {
+            walled = true;
+            continue;
+        }
+        best_d = d, best = n.ch;
     }
-    LOGR("vr melee: %s hand, %s", h ? "left" : "right", best ? "a hit" : "nothing in reach");
     if (!best) return;
+    LOGR("vr melee: %s hand, a hit (%.2f m off the swing, %lld ms into it)", which, best_d,
+         (long long)(now - (until - kSwingMs)));
+    h = -1;  // one enemy a swing
     float l = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
     float dir[4] = {l > 1e-3f ? vel[0] / l : 0, l > 1e-3f ? vel[1] / l : 0, l > 1e-3f ? vel[2] / l : 1, 0};
     if (!g_dir) g_dir = mem::AllocSystem(16, 16);

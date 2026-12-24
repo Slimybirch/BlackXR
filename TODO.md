@@ -616,7 +616,7 @@ CoD4 VR (jplakon/CallOfDuty4_VR) is GPL-3.0: design facts only, never its code.
 - [x] wrist hud, reticle, stopping hints, objective text, the magazine well, the HD pack's picker (built; TOTEST)
 - [x] Quest speed (user 2026-12-23 "smooth as butter and pretty"): eye-shaped targets, small glow targets, clears as load ops, fewer passes, the right eye's draws
       from the left's, a governor by measured times (built, seen in the simulator; NOTES "The Quest's leaner frame"); measured 2026-12-23: 50 -> 72 fps
-- [ ] Quest speed, medium: DONT_CARE stores where nothing's read; the headset's own sharpening (XR_FB_composition_layer_settings) if the measures leave room
+- [x] Quest speed: DONT_CARE stores measured, no gain, removed; the headset's own sharpening is in VR GRAPHICS, 0.1 ms (2026-12-23)
 - [ ] Quest speed, big: multiview, both eyes in one pass (the right eye's cpu is mostly saved already; the gpu's vertex work would halve)
 
 ## Seen during the lighting work (2026-12-23)

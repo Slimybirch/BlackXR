@@ -91,7 +91,7 @@ uint32_t g_screen_images = 0;  // the quad screen's, after both eyes' in g_image
 // last in g_images, from g_panel_first
 XrSwapchain g_panel = XR_NULL_HANDLE;
 bool g_refresh_ext = false;  // XR_FB_display_refresh_rate enabled
-bool g_perf_ext = false, g_thread_ext = false;  // XR_EXT_performance_settings, XR_KHR_android_thread_settings (Quest)
+bool g_perf_ext = false, g_thread_ext = false, g_layer_ext = false;  // XR_EXT_performance_settings, XR_KHR_android_thread_settings (Quest)
 size_t g_panel_first = SIZE_MAX;
 VkExtent2D g_eye_extent{};
 // the views the frame being drawn is drawn with (located a frame ahead: draws run before the present that waits
@@ -530,12 +530,12 @@ bool Init() {
     ai.applicationVM = vm;
     ai.applicationActivity = keep;
     // (and the display's refresh rate, when the runtime offers it: VR SETTINGS)
-    const char* exts[8] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char* exts[12] = {XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     uint32_t ext_count = 2;
     const void* next = &ai;
 #else
     // desktop: the system loader needs no init and the instance no activity
-    const char* exts[8] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    const char* exts[12] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
     uint32_t ext_count = 1;
     const void* next = nullptr;
 #endif
@@ -559,6 +559,8 @@ bool Init() {
                 exts[ext_count++] = XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME, g_perf_ext = true;
             else if (!std::strcmp(p.extensionName, XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME))
                 exts[ext_count++] = XR_KHR_ANDROID_THREAD_SETTINGS_EXTENSION_NAME, g_thread_ext = true;
+            else if (!std::strcmp(p.extensionName, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME))
+                exts[ext_count++] = XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME, g_layer_ext = true;
 #endif
     }
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO, next};
@@ -1534,6 +1536,15 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
                 lives.size = {};
             }
         }
+#ifdef __ANDROID__
+        // the headset's own sharpening as it puts the eyes on its lenses (VR GRAPHICS, user 2026-12-23)
+        XrCompositionLayerSettingsFB sharp{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+        if (const uint32_t how = game::Opt().vr_sharpening; g_layer_ext && how) {
+            sharp.layerFlags = how == 1 ? XR_COMPOSITION_LAYER_SETTINGS_NORMAL_SHARPENING_BIT_FB
+                                        : XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SHARPENING_BIT_FB;
+            proj.next = &sharp;
+        }
+#endif
         const XrCompositionLayerBaseHeader* layers[6 + kMaxTags + kIcons] = {
             reinterpret_cast<XrCompositionLayerBaseHeader*>(&proj), reinterpret_cast<XrCompositionLayerBaseHeader*>(&over)};
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};

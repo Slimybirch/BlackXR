@@ -12,6 +12,10 @@ fixed, its line here gets `retest N` in its parenthesis (e.g. `(confirm; retest 
 Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay one item each.
 
 ## Newest first (user 2026-12-01: reordered, most recent to oldest)
+- [ ] All: melee: swing the gun or fist at an enemy within a step or two: it lands; a grenade throw never does (auto: vr_hand_melee) (confirm)
+- [ ] All: M249 reload: cover, belt, cover, handle easy to grab without looking for the spot; the box stays in till it's empty (confirm)
+- [ ] All: Remington 870: grip it on the pump: it takes there, the hand where yours is; gripping the air ahead of the pump does nothing (confirm)
+- [ ] Quest: VR GRAPHICS > SHARPENING: OFF, NORMAL, STRONG: which looks best, still smooth (confirm)
 - [ ] All: fire any gun in the dark: your gun arm and the stock stay lit, no black flicker (confirm)
 - [ ] All: take the silencer off or put it on right after an automatic burst: it goes on and off as before (confirm)
 - [ ] PCVR: LIGHTING on, outdoors on any mission: the light falls the way the level's own shadows, sun or moon say (confirm)

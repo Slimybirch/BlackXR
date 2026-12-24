@@ -283,7 +283,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold, kAutoUpdate, kVrTurn, kVrGrip, kVrReload, kVrTotest, kVrGunstock, kVrGunAngle,
              kVrStockHeight, kVrTurnSpeed, kVrViewHeight, kVrHdTextures, kVrVignette, kVrSeated,
-             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause, kVrLighting,
+             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause, kVrLighting, kVrSharpening,
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
@@ -404,6 +404,8 @@ constexpr Row kVrGraphicsRows[] = {
 #ifndef __ANDROID__
     // pcvr / steam frame only: the quest draws no sun and moon lighting
     {Kind::Value, kVrLighting, "LIGHTING"},
+#else
+    {Kind::Value, kVrSharpening, "SHARPENING"},
 #endif
 };
 
@@ -796,6 +798,12 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             if (step) o.vr_lighting = !o.vr_lighting;
             std::snprintf(text, sizeof(text), o.vr_lighting ? "SUN AND MOON" : "ORIGINAL");
             return true;
+        case kVrSharpening: {
+            static const char* kSharp[] = {"OFF", "NORMAL", "STRONG"};
+            if (step) o.vr_sharpening = (o.vr_sharpening + 3 + uint32_t(step)) % 3;
+            std::snprintf(text, sizeof(text), "%s", kSharp[o.vr_sharpening % 3]);
+            return true;
+        }
         case kVrPause:
             std::snprintf(text, sizeof(text), "CLICK BOTH STICKS TOGETHER");
             return true;

@@ -48,6 +48,8 @@ bool VrDevModePress();  // vr_reload.cpp: dev_modeflip's press of the fire-mode 
 void TestEvent(const std::string& name);  // vr_totest.cpp: the test checklist
 bool VrM203TriggerTaken();  // vr_reload.cpp: the M203's trigger (the off hand's) kept from the game
 bool VrPickupNear(int hand);  // vr_pickup.cpp
+bool VrGrenadeInHand();   // vr_grenade.cpp
+int64_t VrThrownMs();     // vr_grenade.cpp
 bool VrGrenadeGrip(bool grip, bool grip_was, const xr::Hand* right, const xr::Hand* left, const float* head, float yaw,
                    bool crouched,
                    input::Pad& pad);  // vr_grenade.cpp
@@ -133,7 +135,8 @@ bool VrShoulderSwitching() {
 std::atomic<int> g_melee_hand{0};
 bool VrMeleeHidden() { return NowMs() < g.melee_hide_until; }
 
-// a hand's melee swing asked for (1 the right, 2 the left), taken once by the game thread
+// a hand's melee swing asked for (1 the left, 2 the right), taken once by the game thread
+void VrDevSwing(int hand) { g_melee_hand = hand + 1; }  // coop_control.cpp "swing"
 int VrTakeMelee() { return g_melee_hand.exchange(0, std::memory_order_relaxed); }
 void VrToggleGunFingers();  // vr_gun.cpp
 
@@ -286,6 +289,8 @@ void VrControls(input::Pad& pad) {
     // melee: a hand's speed away from the head
     for (int h = 0; h < 2 && poses && now >= g.melee_ready; h++) {
         if (!hand[h].ok) continue;
+        // (a grenade's throw isn't a swing: user's log 2026-12-23, 7 of 19)
+        if (VrGrenadeInHand() || now - VrThrownMs() < 500) continue;
         const float* v = hand[h].vel;
         float d[3] = {hand[h].pos[0] - head[0], hand[h].pos[1] - head[1], hand[h].pos[2] - head[2]};
         float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);

@@ -76,6 +76,8 @@ struct Options {
     bool vr_elbow_tracking = true;
     // vr (pcvr): the sun and moon lighting with its shadows (vulkan.cpp, user 2026-12-17), or the game's own (user 2026-12-20)
     bool vr_lighting = true;
+    // vr (the quest): the headset's own sharpening: 0 off, 1 normal, 2 quality (native/xr.cpp)
+    uint32_t vr_sharpening = 0;
     bool vr_ak_original = true;  // (user 2026-12-18: the game's by default)
     uint32_t vr_refresh = 0;    // vr: the display's refresh rate in Hz (0 the headset's own)  // vr: degrees a flick of the right stick turns the body; 0 turns smoothly (user)
     // the render resolution follows the frame rate (native/dynamic_resolution.cpp): down when it falls under the

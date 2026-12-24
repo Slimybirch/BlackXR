@@ -73,6 +73,7 @@ bool VrGunParts(int& mag, int& slide, float& travel, float* mid, float* up, bool
                 int& bullets);
 bool VrRacking();
 bool VrNearPump();  // vr_reload.cpp: the off hand at a shotgun's pump
+bool VrPumpAt(float* c);  // vr_reload.cpp: the middle of that pump (C)
 bool VrRackHeld();
 float VrMagnumHammer();  // vr_body.cpp: the magnum's hammer, 0 down .. 1 cocked, with the trigger
 float VrM249Cover(bool& down);  // vr_reload.cpp: the M249's top cover, 0 shut .. 1 open, on its shutting poses or not
@@ -5628,6 +5629,10 @@ void LeftHold(const Frame& f) {
             g_fore_at[i] -= rot[i * 3 + 2] * back;  // (the mesh's +z: along the barrel)
             gv[i] = hc[i] - g_fore_at[i];
         }
+        // the remington's: its pump's middle. The game's free off hand waits 16 cm ahead of there on it, and the
+        // grab point went there: gripping air took the pump, the hand drawn 11 cm behind (seen 2026-12-23)
+        if (float pump[3]; GripCode(HeldGunCode()) == "RM1" && VrPumpAt(pump))
+            for (int i = 0; i < 3; i++) g_fore_at[i] = pump[i], gv[i] = hc[i] - pump[i];
         // the AK's zone a little longer toward the muzzle, not moved (user 2026-11-27): a line from the point on
         // along the barrel, the hand measured from its nearest place on it
         // the M16's along its handguard (user 2026-12-01: grip it anywhere on it), an M4's long (18 cm, 7 in). "along"

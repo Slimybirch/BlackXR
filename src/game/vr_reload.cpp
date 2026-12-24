@@ -930,6 +930,7 @@ void WellPalm(float* c) {
     for (int i = 0; i < 3; i++) c[i] = g_well[i] + g_axis[i] * (g_mag_top - 0.03f) - (i == 1 ? g_mag_top : 0);
 }
 std::atomic<int> g_dev_offhand{0};  // (coop_control.cpp "offhand")
+namespace { bool M249DevPart(float* at, float* go); }  // the M249's due part and the way it goes (C)
 // dev_reload in the app folder (with dev_fakehands; a gun with a magazine, or a shotgun): the off hand's reload
 // played through the real code, the hands xr::SetDevHands gives (to the game's pad too): 6 s into the gun and every
 // 16 s, A drops the magazine, the left grip takes one at the chest and seats it in the well, the handle is gripped,
@@ -1170,13 +1171,12 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
                 if (u < e)
                     for (int i = 0; i < 3; i++) h[0].vel[i] = -stroke_way[i] * 1.2f;
             }
-            if (code == "RM1") at -= 0.17f;  // (its grab point is ahead of its pump)
             for (int i = 0; i < 3; i++) h[0].pos[i] = there[i] + stroke_way[i] * at;
         }
         // (7: an open pump taken as after loading, 3 cm higher than the hold before, and run forward 12 cm after 1.5 s)
         if (place == 7) {
             const float s = std::chrono::duration<float>(now - stroke_from).count();
-            const float at = (code == "RM1" ? -0.29f : -0.12f) + 0.12f * std::clamp((s - 1.5f) / 0.15f, 0.0f, 1.0f);
+            const float at = -0.12f + 0.12f * std::clamp((s - 1.5f) / 0.15f, 0.0f, 1.0f);
             for (int i = 0; i < 3; i++) h[0].pos[i] = there[i] + stroke_way[i] * at;
             h[0].pos[1] += 0.03f;
         }
@@ -1189,6 +1189,25 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
             h[0].pos[0] = there[0] + 0.08f * std::sin(swing * 6.0f);
             h[0].pos[1] = there[1] + 0.05f * std::sin(swing * 9.0f);
             h[0].pos[2] = there[2];
+        }
+        // (8: 10.5 cm off to the left of the M249's part that's due; 9: from there along its way, 0.6 s)
+        if (place == 8 || place == 9) {
+            static float off[3], go[3];
+            static int was = 0;
+            if (place != was) {
+                float at[3], g[3];
+                if (place == 8 && M249DevPart(at, g)) {
+                    at[0] -= 0.105f;
+                    const float to[3] = {at[0] + g[0], at[1] + g[1], at[2] + g[2]};
+                    to_local(at, off), to_local(to, go);
+                }
+                stroke_from = now;
+            }
+            const float s = place == 9 ? std::min(std::chrono::duration<float>(now - stroke_from).count() / 0.6f, 1.0f) : 0;
+            for (int i = 0; i < 3; i++) h[0].pos[i] = off[i] + (go[i] - off[i]) * s;
+            was = place;
+        } else {
+            place = by_ctl % 10;
         }
         if (by_ctl % 10 == 3) ahead(-0.30f, -0.50f, -0.20f, h[0].pos);
     }
@@ -1230,7 +1249,10 @@ void DevReloadScript(const std::string& code, int state, float yaw, float pitch,
 // points back each draw: VrM249At), scrubbed by the hand, not played by time. A seated box's rounds, and those in the
 // gun when the cover opens, wait (pending) until the cover's shut on a laid belt and the handle's racked
 namespace {
-constexpr float kM249Reach = 0.05f;    // a grip point within this of the off hand's grip takes its part
+constexpr float kM249Reach = 0.06f;    // a grip point within this of the off hand's grip takes its part
+// (user 2026-12-23: the reload's grips easier to take) the one the reload waits for is taken from this far, before any other
+constexpr float kM249Due = 0.13f, kM249BoxDue = 0.08f;  // (the box: round its middle line)
+enum M249Step { kM249None, kM249Cover, kM249Belt, kM249Handle, kM249Box };
 constexpr float kM249Open = 0.15f;     // the cover's open (its rounds off the tray) past this much of its swing
 constexpr float kM249Falls = 0.35f;    // let go of under this it falls shut, over it it swings open the rest
 constexpr float kM249BeltGain = 2.0f;  // the hand goes this much further than the belt (its 4 cm lift a hand's 8)
@@ -1273,7 +1295,8 @@ float Dist3(const float* a, const float* b) {
 // game thread, each tick of a gun reloaded by hand (hc: the off hand's grip in C): the M249's cover and belt. true:
 // it took the off hand's grip (nothing else may); near: the hand at one of its grip points
 bool M249Work(const std::string& code, int state, const float* hc, bool grip, bool grip_edge, uint16_t& clip,
-              bool& near) {
+              bool& near, M249Step& due) {
+    due = kM249None;
     static std::string was;
     static float cover = 0, belt = 1, u_from = 0, from[3] = {};
     static float cover_to = 0, belt_to = 1;  // where a part let go of goes
@@ -1331,7 +1354,21 @@ bool M249Work(const std::string& code, int state, const float* hc, bool grip, bo
     const bool belt_ok = bt.n >= 2 && state == 0 && open && cover > 0.9f && belt < 1;
     if (cover_ok) LineAt(cl, cover, pc), dc = Dist3(hc, pc);
     if (belt_ok) LineAt(bt, belt, pb), db = Dist3(hc, pb);
-    near = (cover_ok && dc < kM249Reach) || (belt_ok && db < kM249Reach);
+    // what the reload waits for: an empty box to come out; the cover up, the belt laid, the cover down, the handle
+    if (state == 0 && poses && !playing) {
+        if (clip == 0 && g_pending == 0) due = kM249Box;
+        else if (belt < 1) due = open && cover > 0.9f ? kM249Belt : kM249Cover;
+        else if (open) due = kM249Cover;
+        else if (g_pending > 0) due = kM249Handle;
+    }
+    const float rc = due == kM249Cover ? kM249Due : kM249Reach, rb = due == kM249Belt ? kM249Due : kM249Reach;
+    near = (cover_ok && dc < rc) || (belt_ok && db < rb);
+    {
+        // a grip that took nothing though a part was due: how far off, to fit the reach by
+        if (grip_edge && !held && !near && due != kM249None && due != kM249Handle && (dc < 0.3f || db < 0.3f))
+            LOGR("vr reload: %s grip took nothing: %s due, cover %.3f, belt %.3f m off", code.c_str(),
+                 due == kM249Belt ? "belt" : due == kM249Box ? "box" : "cover", dc, db);
+    }
     {
         static bool near_was = false;
         if (near && !near_was && !held) xr::Pulse(0, 0.12f, 0.015f);  // fingers finding it (user: touch)
@@ -1339,8 +1376,11 @@ bool M249Work(const std::string& code, int state, const float* hc, bool grip, bo
     }
     bool took = false;
     if (!held && grip_edge && near) {
-        // the belt over the cover when both are in reach (it lies under the open cover's back)
-        held = belt_ok && db < kM249Reach && (!cover_ok || db <= dc + 0.01f) ? 2 : 1;
+        // the one that's due; else the belt over the cover when both are in reach (it lies under the open cover's back)
+        held = due == kM249Belt && db < rb                                       ? 2
+               : due == kM249Cover && cover_ok && dc < rc                        ? 1
+               : belt_ok && db < rb && (!cover_ok || dc >= rc || db <= dc + 0.01f) ? 2
+                                                                                 : 1;
         // (the cover on the poses it's on mid-swing; at either end the ones for where it goes)
         if (held == 1 && (cover < 0.02f || cover > 0.98f)) down = cover >= 0.5f;
         u_from = held == 1 ? cover : belt;
@@ -1420,6 +1460,27 @@ bool M249Work(const std::string& code, int state, const float* hc, bool grip, bo
     // (user 2026-12-10: the game's own pose of an unfed gun's belt is far under it; ours on the tray till fed)
     g_m249_wait = state == 0 && belt >= 1 && (open || (clip == 0 && g_pending > 0));
     return took;
+}
+std::atomic<int> g_m249_due{0};
+bool M249DevPart(float* at, float* go) {
+    std::lock_guard lock(g_lock);
+    const int due = g_m249_due.load();
+    if (due == kM249Handle || due == kM249Box) {
+        const float s = due == kM249Handle ? -0.1f : -0.15f;
+        for (int i = 0; i < 3; i++) at[i] = due == kM249Handle ? g_rack_at[i] : g_well[i];
+        for (int i = 0; i < 3; i++) go[i] = s * (due == kM249Handle ? g_rack_fwd[i] : g_axis[i]);
+        return true;
+    }
+    if (due == kM249None) return false;
+    const M249Line& l = due == kM249Belt ? g_m249_line[2] : g_m249_line[g_m249_down.load() ? 1 : 0];
+    if (l.n < 2) return false;
+    const float u = due == kM249Belt ? 0.0f : g_m249_cover.load();
+    float to[3];
+    LineAt(l, u, at), LineAt(l, 1, to);
+    if (due == kM249Cover && g_m249_down.load()) LineAt(l, 0, to);
+    for (int i = 0; i < 3; i++) go[i] = to[i] - at[i];
+    if (due == kM249Belt) go[0] = go[2] = 0, go[1] = 0.05f;
+    return true;
 }
 // the rounds may go from the box into the gun: not an M249, or its cover shut on a laid belt
 bool M249Fed(const std::string& code) {
@@ -1871,8 +1932,28 @@ void VrReloadTick() {
     }
     // the M249's top cover and belt: a grip it takes is theirs alone
     bool m249_near = false;
-    if (M249Work(code, state, hc, grip, grip_edge && !g_racking && !VrLeftOnGun(), clip, m249_near))
+    M249Step m249_due = kM249None;
+    if (M249Work(code, state, hc, grip, grip_edge && !g_racking && !VrLeftOnGun(), clip, m249_near, m249_due))
         grip_edge = grab_edge = false;
+    g_m249_due = m249_due;
+    if (m249_due == kM249Handle || m249_due == kM249Box) {
+        std::lock_guard lock(g_lock);
+        const float *at = m249_due == kM249Box ? g_well : g_rack_at;
+        float line[3], v[3], aa = 0, av = 0, d2 = 0;
+        for (int i = 0; i < 3; i++) {
+            line[i] = m249_due == kM249Box ? -g_axis[i] * kPullDown : g_rack_to[i] - g_rack_at[i];
+            v[i] = hc[i] - at[i], aa += line[i] * line[i], av += line[i] * v[i];
+        }
+        const float t = aa > 1e-8f ? std::clamp(av / aa, 0.0f, 1.0f) : 0.0f;
+        for (int i = 0; i < 3; i++) d2 += (v[i] - line[i] * t) * (v[i] - line[i] * t);
+        const bool free = state == 0 && !VrLeftOnGun();
+        if (m249_due == kM249Handle && g_rack_ok && free) near_rack = near_rack || d2 < kM249Due * kM249Due;
+        if (m249_due == kM249Box && g_well_ok && free && VrLeftFore() > 0.10f)
+            near_mag = near_mag || d2 < kM249BoxDue * kM249BoxDue;
+    }
+    // (reaching for the belt, the cover or the handle pulled the box out again: user's log 2026-12-23)
+    if (m249_due == kM249Belt || m249_due == kM249Cover || m249_due == kM249Handle) near_mag = false;
+    if (m249_due == kM249Box && near_mag) near_rack = false;
     if (!g_racking && near_rack && grip_edge) {
         g_racking = true;
         g_rack_from = along;
@@ -2658,6 +2739,13 @@ bool VrGunParts(int& mag, int& slide, float& travel, float* mid, float* up, bool
 // the off hand is racking, or at a part or the chest (its grip is the reload's, not the fore-grip's)
 bool VrRacking() { return g_near_rack.load(std::memory_order_relaxed); }
 bool VrNearPump() { return g_near_pump.load(std::memory_order_relaxed); }
+// the middle of the held shotgun's pump as last drawn (C); false without one
+bool VrPumpAt(float* c) {
+    std::lock_guard lock(g_lock);
+    if (!g_rack_ok || !g_parts.shells || g_parts.launcher) return false;
+    for (int i = 0; i < 3; i++) c[i] = 0.5f * (g_rack_at[i] + g_rack_to[i]);
+    return true;
+}
 // the off hand holds the slide or handle (its fingers close on it)
 bool VrRackHeld() { return g_rack_held.load(std::memory_order_relaxed); }
 // game thread: the slide or handle in the off hand (not a pump or tube: those are worked from the fore-grip)
