@@ -2,6 +2,7 @@
 // stereo yet, the runtime composites the quad in an empty dark space and handles head tracking, reprojection and
 // recentering itself. Everything here runs on the Vulkan render thread except ApplyPad (game thread), Shutdown
 // (sdl's thread) and the watch thread, which reads the runtime's events while the game is paused and draws nothing.
+#include "perf_frame.h"
 #include "xr.h"
 #include "room.h"
 
@@ -113,8 +114,7 @@ VkFormat g_view_format = VK_FORMAT_R8G8B8A8_UNORM;
 XrSessionState g_state = XR_SESSION_STATE_UNKNOWN;
 std::atomic<uint32_t> g_no_render{0};  // frames the runtime said not to render (FrameReport)
 std::atomic<int64_t> g_period_ns{0};
-std::atomic<uint64_t> g_share_wait_us{0};  // xrWaitFrame's holds since the last TakeWaitShare
-std::atomic<uint32_t> g_share_n{0};
+std::atomic<int64_t> g_short_until{0};  // steady clock ns: Short()
 int g_eyes_drawn = 3;  // render thread: the eyes drawn this frame (1 left, 2 right), SetEyesDrawn
 XrView g_shown_views[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};  // each eye's picture: the views it was drawn from
 bool g_shown_ok[2] = {};  // the display's frame period, from xrWaitFrame (dynamic resolution's target)
@@ -604,6 +604,7 @@ bool Init() {
 }
 
 bool Active() { return g_instance != XR_NULL_HANDLE && g_system != XR_NULL_SYSTEM_ID; }
+bool Focused() { return g_state == XR_SESSION_STATE_FOCUSED; }
 
 bool CreateVkInstance(const VkInstanceCreateInfo& ci, VkInstance& out) {
     XrVulkanInstanceCreateInfoKHR xi{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
@@ -1102,8 +1103,17 @@ bool RenderEye(int eye, EyeView& out) {
     return true;
 }
 
+// (timed: a few of SteamVR's tenths of a ms, 8 ms and more in the simulator, which waits for the gpu in it)
+static XrResult EndTimed(const XrFrameEndInfo& ei) {
+    perf::Scope timed(perf::kEndFrame);
+    return xrEndFrame(g_session, &ei);
+}
+
 void ApplyRefreshRate();  // (below)
 void ApplyPerformance();  // (below)
+
+std::atomic<uint32_t> g_missed{0};
+uint32_t MissedFrames() { return g_missed.exchange(0); }
 
 bool BeginFrame() {
     g_frame_begun = false;
@@ -1120,17 +1130,28 @@ bool BeginFrame() {
     }
     XrFrameState fs{XR_TYPE_FRAME_STATE};
     auto wait_from = std::chrono::steady_clock::now();
-    XrResult r = xrWaitFrame(g_session, nullptr, &fs);
+    XrResult r;
+    {
+        perf::Scope timed(perf::kWaitFrame);
+        r = xrWaitFrame(g_session, nullptr, &fs);
+    }
     {
         // how long the runtime held us (headroom: near the period when we're fast, near 0 when we're the bottleneck)
         auto t = std::chrono::steady_clock::now();
         g_wait_us.fetch_add(uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(t - wait_from).count()),
                             std::memory_order_relaxed);
-        g_share_wait_us.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(t - wait_from).count()),
-                                  std::memory_order_relaxed);
-        g_share_n.fetch_add(1, std::memory_order_relaxed);
+        // the wait's running average under a sixth of a frame: short of time, for 10 s from the last such frame
+        static float held = 14000;
+        const float us = float(std::chrono::duration_cast<std::chrono::microseconds>(t - wait_from).count());
+        held += (us - held) / 8;
+        const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+        const int64_t period_ns = g_period_ns.load(std::memory_order_relaxed);
         static auto prev = t;
         uint32_t gap = uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(t - prev).count());
+        // (or a late frame, not a load's: a runtime that holds a late one to its next period waits long all the same)
+        const int64_t gap_ns = int64_t(gap) * 1000;
+        const bool late = gap_ns > period_ns * 3 / 2 && gap_ns < 250'000'000;
+        if (period_ns > 0 && (late || held * 1000 < float(period_ns) / 6)) g_short_until.store(now_ns + 10'000'000'000, std::memory_order_relaxed);
         prev = t;
         uint32_t worst = g_worst_us.load(std::memory_order_relaxed);
         if (gap > worst) g_worst_us.store(gap, std::memory_order_relaxed);
@@ -1142,6 +1163,11 @@ bool BeginFrame() {
     }
     if (XR_FAILED(xrBeginFrame(g_session, nullptr))) return false;
     g_frame_begun = true;
+    // the headset's frames between the last one's and this one's: none drawn for them
+    if (g_display_time > 0 && fs.predictedDisplayPeriod > 0) {
+        const int64_t n = (fs.predictedDisplayTime - g_display_time + fs.predictedDisplayPeriod / 2) / fs.predictedDisplayPeriod;
+        if (n > 1 && n < 100) g_missed.fetch_add(uint32_t(n - 1), std::memory_order_relaxed);
+    }
     g_display_time = fs.predictedDisplayTime;
     if (fs.predictedDisplayPeriod > 0) g_period_ns.store(int64_t(fs.predictedDisplayPeriod), std::memory_order_relaxed);
     if (Stereo()) {
@@ -1253,6 +1279,16 @@ void ApplyRefreshRate() {
 void ApplyPerformance() {
 #ifdef __ANDROID__
     static XrSession done = XR_NULL_HANDLE;
+    // the game's own thread too, once it has presented: as long as the renderer's in a fight, and unmarked it may be put on
+    // a slow core or behind another
+    static XrSession title_done = XR_NULL_HANDLE;
+    static int title = 0;
+    if (const int tid = perf::TitleThread(); g_session && g_thread_ext && tid && perf::Threads() && (title_done != g_session || title != tid)) {
+        title_done = g_session, title = tid;
+        PFN_xrSetAndroidApplicationThreadKHR set = nullptr;
+        xrGetInstanceProcAddr(g_instance, "xrSetAndroidApplicationThreadKHR", reinterpret_cast<PFN_xrVoidFunction*>(&set));
+        if (set) LOGR("xr: game thread %d marked: %s", tid, ResultName(set(g_session, XR_ANDROID_THREAD_TYPE_APPLICATION_MAIN_KHR, uint32_t(tid))));
+    }
     if (!g_session || done == g_session) return;
     done = g_session;
     if (g_perf_ext) {
@@ -1283,6 +1319,7 @@ XrSwapchain Chain(int eye) {
 bool AcquireScreen(int eye, uint32_t& index) {
     XrSwapchain chain = Chain(eye);
     if (!chain || (eye == kPanel && g_panel_first == SIZE_MAX)) return false;
+    perf::Scope timed(perf::kSwapchain);
     if (!g_frame_begun || XR_FAILED(xrAcquireSwapchainImage(chain, nullptr, &index))) return false;
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wi.timeout = XR_INFINITE_DURATION;
@@ -1373,7 +1410,7 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
         XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                                   {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
         for (int e = 0; e < 2; e++) {
-            // (an eye not drawn this frame, the eyes in turns: its last picture, from the views it was drawn with)
+            // (an eye not drawn this frame: its last picture, from the views it was drawn with)
             if ((g_eyes_drawn & (1 << e)) || !g_shown_ok[e]) g_shown_views[e] = g_render_views[e], g_shown_ok[e] = true;
             pv[e].pose = g_shown_views[e].pose;
             // (dev view: the compositor told the headset's own look, so it doesn't turn the picture back to it)
@@ -1571,7 +1608,7 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
             layers[ei.layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&lives);
         ei.layers = layers;
         FrameReport(ei.layerCount);
-        XrResult r = xrEndFrame(g_session, &ei);
+        XrResult r = EndTimed(ei);
         if (XR_FAILED(r)) LOG_FIRST(4, "xr: xrEndFrame failed (%s)", ResultName(r));
         g_render_views[0] = g_next_views[0];
         g_render_views[1] = g_next_views[1];
@@ -1620,7 +1657,7 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
         ei.layerCount = drawn ? n : 0;
         ei.layers = rl;
         FrameReport(ei.layerCount);
-        XrResult r = xrEndFrame(g_session, &ei);
+        XrResult r = EndTimed(ei);
         if (XR_FAILED(r)) LOG_FIRST(4, "xr: xrEndFrame failed (%s)", ResultName(r));
         g_render_views[0] = g_next_views[0];
         g_render_views[1] = g_next_views[1];
@@ -1671,7 +1708,7 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
     ei.layerCount = drawn ? (panel && g_views_valid ? 2 : 1) : 0;
     ei.layers = layers;
     FrameReport(ei.layerCount);
-    XrResult r = xrEndFrame(g_session, &ei);
+    XrResult r = EndTimed(ei);
     if (XR_FAILED(r)) LOG_FIRST(4, "xr: xrEndFrame failed (%s)", ResultName(r));
     g_render_views[0] = g_next_views[0];
     g_render_views[1] = g_next_views[1];
@@ -1805,6 +1842,10 @@ void Shutdown() {
 
 namespace xr {
 // the headset's frame rate (its display period from xrWaitFrame), 72 before the first frame
+bool Short() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() <
+           g_short_until.load(std::memory_order_relaxed);
+}
 float DisplayHz() {
     const int64_t p = g_period_ns.load(std::memory_order_relaxed);
     return p > 0 ? 1e9f / float(p) : 72.0f;
@@ -1814,11 +1855,4 @@ float DisplayHz() {
 namespace xr {
 // render thread, before EndFrame: the eyes drawn this frame (1 left, 2 right; 3 both)
 void SetEyesDrawn(int mask) { g_eyes_drawn = mask; }
-// the headset's wait (xrWaitFrame's hold) over its frame period, on average since the last call: headroom
-float TakeWaitShare() {
-    const uint64_t us = g_share_wait_us.exchange(0);
-    const uint32_t n = g_share_n.exchange(0);
-    const int64_t p = g_period_ns.load(std::memory_order_relaxed);
-    return n && p > 0 ? float(us) * 1000.0f / float(n) / float(p) : 0.0f;
-}
 }  // namespace xr

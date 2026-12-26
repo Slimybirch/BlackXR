@@ -54,22 +54,26 @@ bool Asset(const char* name, const unsigned char*& data, size_t& size) {
 #include "gpu/texture.h"
 #include "gpu/vertex.h"
 #include "host.h"
+#include "perf_frame.h"
 namespace stereo {
-extern std::atomic<int> g_alt_eye;  // below: the eye the next frame draws, the eyes in turns
 }  // namespace stereo
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "vk_shader.h"
 #include "game/vr_chest.h"
 #include "game/vr_lights.h"
+#include "game/range_models.h"
+#include "game/range_extra.h"
+#include "game/range_objects.h"
 #include "xr.h"
 
 #ifdef _WIN32
 // (declared here: windows.h's macros clash with the names below)
 extern "C" __declspec(dllimport) void* __stdcall GetCurrentThread();
-extern "C" __declspec(dllimport) int __stdcall GetThreadTimes(void*, uint64_t*, uint64_t*, uint64_t*, uint64_t*);
+extern "C" __declspec(dllimport) int __stdcall QueryThreadCycleTime(void*, unsigned long long*);
 #else
 #include <sys/resource.h>
+#include <unistd.h>
 #include <time.h>
 #endif
 
@@ -110,7 +114,8 @@ bool VrDotColour(float* rgb);            // hud.cpp: the game's crosshair colour
 bool VrSilencerPose(float* rear, float* front, float* radius);  // vr_silencer.cpp: our silencer, local space
 int VrSilencerIcon();  // vr_silencer.cpp: -1 hidden, 0 dark (none in the inventory), 1 bright (one carried)
 // the held gun's stock texture painted from its own on a thread (start once a key; take: 0 baking, 1 done, -1 none)
-uint64_t VrStockKey(uint32_t address);  // vr_gun.cpp: a stock bake's key, the texture's address and the held gun
+uint64_t VrStockKey(uint64_t content);  // vr_gun.cpp: a stock bake's key, the texture's content and the held gun
+bool VrStockFromPack();  // it's painted from the texture as it's drawn, the HD pack's too
 void VrStockBakeStart(uint64_t key, std::vector<uint8_t> tex, uint32_t pitch, uint32_t tw, uint32_t th);
 int VrStockBakeTake(uint64_t key, std::vector<uint8_t>& out, uint32_t& w, uint32_t& h);
 void VrHudWanted(bool& card, bool& tip);
@@ -122,7 +127,6 @@ void VrTotestCardPass(bool on);   // the imgui frame being drawn is the card's
 bool VrStockShell();  // the extra mesh is the held shotgun's shell (drawn in the hand too)
 bool VrGrenadeInHand();  // vr_grenade.cpp: a hand grenade held (the extra mesh is it)
 int64_t VrThrownMs();    // vr_grenade.cpp: steady ms of the last throw (dev_drawdiff)
-int64_t VrShotMs();      // vr_gun.cpp: steady ms of the player's last shot
 bool VrM67World(const uint8_t*& verts, uint32_t& bytes, const uint16_t*& idx, uint32_t& count);  // vr_gun.cpp
 bool VrOwnTexture(int id, std::vector<uint8_t>& px, uint32_t& w, uint32_t& h);
 bool VrDropAkRounds(uint32_t id, const uint8_t*& verts, uint32_t& vbytes, const uint16_t*& idx, uint32_t& count);  // vr_gun.cpp  // vr_gun.cpp: 1 M67, 2 M433
@@ -945,7 +949,9 @@ struct Image {
 // compare: s the eyes' targets in the eye's shape, g the glow's small targets at the game's size, c whole clears as load
 // ops, d the depth kept attached through draws without it, t small targets made readable between passes, r the right
 // eye's draws from the left's preparation, v the resolution's governor by the measured gpu and cpu times,
-// o the frame's last step plain but where the reticle, icon, scope or silencer are. On the Quest all; elsewhere none. A file dev_lean holds the letters instead
+// o the frame's last step plain but where the reticle, icon, scope or silencer are, q the game a frame further ahead of
+// the gpu while the headset hardly waits on us (TitleAhead), w a new resolution without a wait for the gpu,
+// m the game's thread marked for the headset's scheduler and the loaders behind it. On the Quest all, a pc r and v. A file dev_lean holds the letters instead
 bool Lean(char part) {
     static const std::string on = [] {
         std::string v;
@@ -956,7 +962,13 @@ bool Lean(char part) {
             return v;
         }
 #ifdef __ANDROID__
-        v = "sgcdtrvo";
+        v = "sgcdtrvoqwm";
+#elif defined(__linux__) && defined(__aarch64__)
+        v = "sgcdtrvo";  // (the steam frame too: a standalone's tiled gpu and arm cpu. Not measured there yet)
+#else
+        // (a pc: r, the renderer's own time per frame 10.2 -> 6.2 ms in mission 1's fight, and v, so a late cpu doesn't
+        // lower the resolution for nothing. The rest gained nothing on a desktop gpu: 2026-12-24, simulator)
+        v = "rv";
 #endif
         return v;
     }();
@@ -966,8 +978,19 @@ bool Lean(char part) {
 // this thread's cpu time so far, ms (waits aren't in it)
 double ThreadCpuMs() {
 #ifdef _WIN32
-    uint64_t made, ended, kernel, user;  // FILETIMEs, 100 ns
-    return GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user) ? double(kernel + user) * 1e-4 : 0;
+    // (its cycles: GetThreadTimes counts whole 15.6 ms ticks, a frame then 0 or two. They run at the clock's own rate,
+    // found once the first quarter second has passed)
+    static const auto t0 = std::chrono::steady_clock::now();
+    static const uint64_t c0 = __rdtsc();
+    static std::atomic<double> per_ms{0};
+    double rate = per_ms;
+    if (!rate) {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (ms < 250) return 0;
+        per_ms = rate = double(__rdtsc() - c0) / ms;
+    }
+    unsigned long long cycles = 0;
+    return QueryThreadCycleTime(GetCurrentThread(), &cycles) ? double(cycles) / rate : 0;
 #else
     timespec ts{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -975,6 +998,13 @@ double ThreadCpuMs() {
 #endif
 }
 std::atomic<uint64_t> g_title_us{0};  // the game thread's cpu time since the last report (perf::TitleFrame)
+std::atomic<uint64_t> g_title_gpu_us{0};  // its wait for the gpu since the last report, and the frames it went ahead (TitleAhead)
+std::atomic<uint32_t> g_title_ahead{0};
+uint32_t g_resizes = 0;  // resolutions changed since the last report, the longest's ms (render thread)
+double g_resize_worst = 0;
+// the upload ring's fullest frame since the last report, and the times it ran over: each a wait for the gpu mid frame
+uint64_t g_ring_peak = 0;
+uint32_t g_ring_over = 0;
 
 // the frame's measures since the last report, and since dynres last asked (render thread)
 struct PerfSum {
@@ -1027,9 +1057,9 @@ struct PsoKey {
     uint32_t zen, zwrite, zfunc;
     uint32_t sten, sfunc, smask, swmask, sfail, szfail, spass;
     uint32_t cull, ccw, fill;
-    int32_t zbias;
-    float zslope;
+    uint32_t zbias;  // on
     uint32_t rtfmt;
+    uint32_t pad;  // (hashed whole)
 };
 
 struct BlitOptions {
@@ -1604,11 +1634,7 @@ bool HudMatrix(int eye, float aspect, float* out, int place = 0, float* clip = n
 // hooks.cpp) is the shake; C (d3d rows: the shaken view space into the unshaken) blended from identity by how much is
 // taken off (SCREEN SHAKE: 12%, or all). The player's camera read either way round (rows as they are, or its x
 // mirrored, RenderWare's): the one nearer the render camera. Nothing done for a gap too big to be a shake (a scripted
-// camera). g_shake_ms: when a shake was last seen (the eyes drawn both while it lasts: stereo::AltEye)
-std::atomic<int64_t> g_shake_ms{0};
-// g_burst_ms: when a burst of effect draws (an explosion's fire, smoke, sparks) was last seen: the eyes drawn both
-// while it lasts too (user 2026-12-08: explosions looked off with the eyes in turns, each eye's fire a frame apart)
-std::atomic<int64_t> g_burst_ms{0};
+// camera).
 bool ShakeCorrection(const State& s, float* ccol) {
     if (s.transforms[5][15] != 1.0f) return false;
     const float* vg = s.transforms[kTsView].data();
@@ -1654,7 +1680,6 @@ bool ShakeCorrection(const State& s, float* ccol) {
         static int64_t next = 0;
         const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch()).count();
-        if (ang > 0.0015f || move > 0.004f * kUnitsPerMetre) g_shake_ms.store(now, std::memory_order_relaxed);
         if (told < 40 && now >= next && (ang > 0.0015f || move > 0.004f)) {
             told++, next = now + 500;
             LOGR("vr shake: the game's camera off the player's by %.2f deg, %.3f m (taken off %s)", ang * 57.2958f, move,
@@ -2026,6 +2051,9 @@ private:
     void PassTime(bool begin, int kind);
     void PassEnded();
     void PerfReport();
+    void FrameSpread();
+    perf::Spread spread_[3];  // the frames since the last report: all of each, the renderer's own part, the game's
+    uint32_t spread_late_ = 0, spread_told_ = 0;
     int pass_time_ = -1;  // the rendering being timed, in the frame's passes
     double cpu_mark_ = 0, cpu_eye_mark_ = 0;
     void FlushClear(Image& im);
@@ -2046,6 +2074,7 @@ private:
         bool ok = false;
         uint64_t gen = 0;
         VkPipeline pipe = VK_NULL_HANDLE;
+        float bias[2] = {};
         VkDescriptorSet set = VK_NULL_HANDLE;
         VkDeviceSize vc = 0, dc = 0;
         VkBuffer vb[16];
@@ -2079,6 +2108,16 @@ private:
     VkShaderModule Module(const std::string& src, const char* entry, vkshader::Stage stage, uint64_t& hash);
     VkPipeline FullScreenPipeline(const char* hlsl, const char* ps_entry, VkFormat color, VkFormat depth, bool over);
     VkPipeline EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkShaderModule ps);
+    VkPipeline MakePipeline(const PsoKey& k, VkShaderModule vs, VkShaderModule ps, VkRenderPass pass);
+    VkRenderPass PassOf(const PsoKey& k);
+    void WarmPipelines();
+    float bias_[2] = {};  // the draw's depth bias: constant, slope
+    // made ahead on a thread (WarmPipelines), taken as they're first drawn with
+    std::mutex warm_mu_;
+    std::unordered_map<uint64_t, VkPipeline> warm_;
+    std::unordered_map<uint64_t, VkShaderModule> warm_modules_;
+    std::vector<PsoKey> warm_keys_, used_keys_;  // the earlier runs' (read only once warming), this run's
+    std::atomic<bool> saving_{false};
     VkSampler Sampler(const VkSamplerCreateInfo& ci);
     VkSampler StageSampler(const State& s, int i, const DrawTextures& stages, bool clamp);
 
@@ -2143,6 +2182,14 @@ private:
     bool RoomPipeline(VkFormat color);
     bool DrawRoom(uint32_t index, int eye);
     void RoomCapture(Target* t);
+    // the shooting range's objects in the world (range_draw.inc)
+    struct RangeGpu;
+    RangeGpu* range_ = nullptr;
+    uint32_t range_draws_ = 0;
+    bool RangeLoad(VkFormat color);
+    void RangeSolid(const float* eye_m, const State& s, GuestExtent size, Target* rt, Target* ds);
+    void RangeGlass(Target* rt, Target* ds);
+    void RangeEmit(int group);
     void RenderUi();
     void UploadGammaRamp();
     void UploadSkin();
@@ -2156,9 +2203,7 @@ private:
     bool stereo_ = false;
     int eye_ = 0;
     bool final_whole_ = false;  // (dev_finalshot)
-    bool alt_frame_ = false;  // this frame's replay was one eye's alone (render thread: SetAltFrame)
   public:
-    void SetAltFrame(bool on) { alt_frame_ = on; }
   private:
     std::unordered_map<uint64_t, Target> other_targets_;
     // the scope's view (stereo::kScopeEye): its targets, or the right eye's while it replays; its last picture
@@ -2177,8 +2222,6 @@ private:
     bool scene_proj_ok_[2] = {};
     bool last_theater_ = true;  // the last present went to the theater screen: no hud plane
     uint32_t frame_world_ = 0;
-    uint32_t frame_effect_ = 0;  // effect draws this frame (the one eye counted): a burst marks an explosion
-    float effect_avg_ = 0;       // their running average
     std::set<std::array<uint32_t, 3>> dev_kinds_;  // dev_drawdiff: this frame's world draws' kinds  // world draws since the last present: none puts the frame on the theater screen
     bool panel_ = false;        // DrawFrame is drawing the settings panel's quad: cleared transparent
     float stat_proj_[16] = {};
@@ -2245,7 +2288,7 @@ private:
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipelineCache cache_ = VK_NULL_HANDLE;
-    size_t cache_saved_ = 0;
+    size_t cache_saved_ = 0;  // how many of used_keys_ the files have
     VkSemaphore timeline_ = VK_NULL_HANDLE;
     std::atomic<uint64_t> value_{0};
     Frame frames_[kFrames];
@@ -2682,7 +2725,7 @@ bool VulkanBackend::CreateLayouts() {
         ci.initialDataSize = 0;
         VK_CHECK(vkCreatePipelineCache(dev_, &ci, nullptr, &cache_));
     }
-    cache_saved_ = blob.size();
+    WarmPipelines();
     return true;
 }
 
@@ -2878,6 +2921,7 @@ VulkanBackend::Alloc VulkanBackend::Upload(VkDeviceSize size, VkDeviceSize align
     Frame* f = &CurrentFrame();
     VkDeviceSize o = (f->used + align - 1) / align * align;
     if (o + size > kUploadSize) {
+        g_ring_over++;
         Submit(true, false);
         f = &CurrentFrame();
         o = 0;
@@ -2961,7 +3005,10 @@ void VulkanBackend::WaitValue(uint64_t v) {
 
 // the frame's garbage freed and its pools reset, once the GPU is past it
 void VulkanBackend::ResetFrame(Frame& f) {
-    WaitValue(f.value);
+    {
+        perf::Scope timed(perf::kGpu);
+        WaitValue(f.value);
+    }
     upload_gen_++;
     for (Image& im : f.images) Destroy(im);
     for (Buffer& b : f.buffers) Destroy(b);
@@ -3088,6 +3135,40 @@ void VulkanBackend::FrameTimesTake(Frame& f) {
     if (all < 40) gov_gpu_ += all, gov_light_ += kind[4], gov_n_++;  // (a longer one's a load or a hitch, not the scene)
 }
 
+// each present: the frame's length, and what it went to where it was long
+void VulkanBackend::FrameSpread() {
+    const auto now = perf::Clock::now();
+    const double cpu_now = ThreadCpuMs();
+    static auto last = now;
+    static double cpu_last = cpu_now;
+    const double ms = perf::Ms(now - last), cpu = cpu_now - cpu_last;
+    last = now, cpu_last = cpu_now;
+    const double period = xr::DisplayHz() > 0 ? 1000.0 / xr::DisplayHz() : 1000.0 / 72;
+    const double* c = perf::g_cause;
+    // (menus, loads and pauses aren't play's frames)
+    if (xr_ && !last_theater_ && ms < 1000) {
+        const double own = ms - c[perf::kGame] - c[perf::kGpu] - c[perf::kWaitFrame] - c[perf::kEndFrame] - c[perf::kSwapchain];
+        spread_[0].v.push_back(float(ms));
+        spread_[1].v.push_back(float(own));
+        const uint32_t all = perf::g_title_all, wait = perf::g_title_wait;
+        spread_[2].v.push_back(float(all - std::min(all, wait)) / 1000);
+        if (ms > period * 1.5) {
+            spread_late_++;
+            if (spread_told_++ < 8) {
+                std::string what;
+                char b[64];
+                for (int i = 0; i < perf::kCauses; i++)
+                    if (c[i] >= 0.3) std::snprintf(b, sizeof b, ", %s %.1f (%u)", perf::kCauseName[i], c[i], perf::g_cause_n[i]), what += b;
+                LOGR("hitch: %.1f ms%s; %llu KB of textures; the renderer's own %.1f, its cpu %.1f; the game's frame %.1f, its cpu %.1f, "
+                     "waiting for the renderer %.1f", ms, what.c_str(), (unsigned long long)perf::g_upload_bytes >> 10, own, cpu,
+                     all / 1000.0, perf::g_title_cpu / 1000.0, wait / 1000.0);
+            }
+        }
+    }
+    for (int i = 0; i < perf::kCauses; i++) perf::g_cause[i] = 0, perf::g_cause_n[i] = 0;
+    perf::g_upload_bytes = 0;
+}
+
 // each present: this thread's cpu time over the frame, and every 5 s the measures in the log
 void VulkanBackend::PerfReport() {
     const double cpu = ThreadCpuMs();
@@ -3101,14 +3182,32 @@ void VulkanBackend::PerfReport() {
     since = now;
     const PerfSum& s = g_perf_sum;
     const double n = s.frames, g = std::max(s.gpu_n, 1u);
-    LOGR("perf: %.1f fps, eyes %ux%u at %u%%%s; gpu %.1f ms (worst %.1f): scene %.1f, post %.1f, small %.1f, headset %.1f, lighting %.2f; "
+    LOGR("perf: %.1f fps, eyes %ux%u at %u%%; gpu %.1f ms (worst %.1f): scene %.1f, post %.1f, small %.1f, headset %.1f, lighting %.2f; "
          "render cpu %.1f ms (left %.1f, right %.1f), game cpu %.1f; draws %.0f, %.0f from the left's; renderings %.1f big, "
          "%.1f small, %.1f clears loaded",
          n / el, uint32_t(std::lround(guest_w_ * scale_x_)), uint32_t(std::lround(guest_h_ * scale_)), dynres::Percent(),
-         alt_frame_ ? ", in turns" : "", s.gpu / g, s.gpu_worst, s.kind[0] / g, s.kind[1] / g, s.kind[2] / g, s.kind[3] / g, s.kind[4] / g,
+         s.gpu / g, s.gpu_worst, s.kind[0] / g, s.kind[1] / g, s.kind[2] / g, s.kind[3] / g, s.kind[4] / g,
          s.cpu / n, s.eye[0] / n, s.eye[1] / n, double(g_title_us.exchange(0)) / 1000.0 / n, s.draws / n, s.again / n, s.big / n,
          s.small / n, s.cleared / n);
+    // what the threads waited on each other for: the game for the gpu and for this thread's last frame, and its read-backs
+    LOGR("sync: game waited gpu %.1f ms, render %.1f, read-backs %.2f, busy %.2f; a frame further ahead %.0f%% of frames; "
+         "resolution changed %u times (worst %.1f ms); upload ring %.1f of %u MB at most, run over %u times",
+         double(g_title_gpu_us.exchange(0)) / 1000.0 / n, double(g_perf_wait_kind_ns[5].exchange(0)) * 1e-6 / n,
+         double(g_perf_wait_kind_ns[0].exchange(0)) * 1e-6 / n,
+         double(g_perf_wait_kind_ns[1].exchange(0) + g_perf_wait_kind_ns[2].exchange(0)) * 1e-6 / n,
+         100.0 * g_title_ahead.exchange(0) / n, g_resizes, g_resize_worst, double(g_ring_peak) / 1048576.0,
+         uint32_t(kUploadSize >> 20), g_ring_over);
+    g_resizes = 0, g_resize_worst = 0;
+    g_ring_peak = 0, g_ring_over = 0;
     g_perf_sum = {};
+    if (!spread_[0].v.empty()) {
+        char b[3][64];
+        for (int i = 0; i < 3; i++) std::snprintf(b[i], sizeof b[i], "%.1f %.1f %.1f %.1f", spread_[i].At(.5), spread_[i].At(.95), spread_[i].At(.99), spread_[i].At(1));
+        LOGR("frames: %u, ms at 50 95 99 100%%: %s; the renderer's own %s; the game's own %s; %u over 1.5 periods, %u of the headset's missed",
+             uint32_t(spread_[0].v.size()), b[0], b[1], b[2], spread_late_, xr::MissedFrames());
+    }
+    for (auto& v : spread_) v.v.clear();
+    spread_late_ = spread_told_ = 0;
 }
 
 void VulkanBackend::Transition(Image& im, VkImageLayout to) {
@@ -3436,6 +3535,11 @@ VkShaderModule VulkanBackend::Module(const std::string& src, const char* entry, 
     uint64_t seed = Hash(entry, std::strlen(entry), stage == vkshader::Stage::Vertex ? 1 : 2);
     hash = Hash(src.data(), src.size(), seed);
     if (auto it = modules_.find(hash); it != modules_.end()) return it->second;
+    {
+        std::lock_guard<std::mutex> lock(warm_mu_);
+        if (auto it = warm_modules_.find(hash); it != warm_modules_.end()) return modules_[hash] = it->second;
+    }
+    perf::Scope timed(perf::kShader);
     std::vector<uint32_t> spirv;
     VkShaderModule m = VK_NULL_HANDLE;
     if (vkshader::Compile(src, entry, stage, hash, spirv)) {
@@ -3524,6 +3628,73 @@ VkPipeline VulkanBackend::FullScreenPipeline(const char* hlsl, const char* ps_en
 VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkShaderModule ps) {
     uint64_t h = Hash(&k, sizeof(k));
     if (auto it = pipelines_.find(h); it != pipelines_.end()) return it->second;
+    used_keys_.push_back(k);
+    {
+        std::lock_guard<std::mutex> lock(warm_mu_);
+        if (auto it = warm_.find(h); it != warm_.end()) return pipelines_[h] = it->second;
+    }
+    perf::Scope timed(perf::kPipeline);
+    return pipelines_[h] = MakePipeline(k, vs, ps, PassOf(k));
+}
+
+VkRenderPass VulkanBackend::PassOf(const PsoKey& k) {
+    if (dynamic_) return VK_NULL_HANDLE;
+    return Pass(k.has_rt ? VkFormat(k.rtfmt) : VK_FORMAT_UNDEFINED, k.has_ds ? depth_fmt_ : VK_FORMAT_UNDEFINED);
+}
+
+// the pipelines earlier runs drew with, made on a thread while the game starts: each made as it was first drawn with
+// held a frame up. Their keys are in shadercache/pipelines.keys, their shaders in the cache by the keys' hashes
+constexpr uint32_t kKeysMagic = 0x31595350;  // "PSY1"
+void VulkanBackend::WarmPipelines() {
+    if (std::filesystem::exists(app::ExeDir() / "dev_nowarm")) return;
+    std::ifstream f(app::ExeDir() / "shadercache" / "pipelines.keys", std::ios::binary);
+    uint32_t head[4] = {};
+    if (!f.read(reinterpret_cast<char*>(head), sizeof(head)) || head[0] != kKeysMagic || head[1] != sizeof(PsoKey) ||
+        head[2] != uint32_t(depth_fmt_) || head[3] > 8192)
+        return;
+    warm_keys_.resize(head[3]);
+    if (!f.read(reinterpret_cast<char*>(warm_keys_.data()), std::streamsize(head[3] * sizeof(PsoKey)))) {
+        warm_keys_.clear();
+        return;
+    }
+    std::vector<VkRenderPass> passes;  // (made here: the passes' map is this thread's)
+    for (const PsoKey& k : warm_keys_) passes.push_back(PassOf(k));
+    std::thread([this, passes = std::move(passes)] {
+        const auto t0 = std::chrono::steady_clock::now();
+        uint32_t made = 0, gone = 0;
+        auto module = [&](uint64_t hash) {
+            {
+                std::lock_guard<std::mutex> lock(warm_mu_);
+                if (auto it = warm_modules_.find(hash); it != warm_modules_.end()) return it->second;
+            }
+            std::vector<uint32_t> spirv;
+            VkShaderModule m = VK_NULL_HANDLE;
+            if (!vkshader::Load(hash, spirv)) return m;
+            VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+            ci.codeSize = spirv.size() * 4;
+            ci.pCode = spirv.data();
+            if (vkCreateShaderModule(dev_, &ci, nullptr, &m) != VK_SUCCESS) return VkShaderModule(VK_NULL_HANDLE);
+            std::lock_guard<std::mutex> lock(warm_mu_);
+            return warm_modules_[hash] = m;
+        };
+        for (size_t i = 0; i < warm_keys_.size(); i++) {
+            const PsoKey& k = warm_keys_[i];
+            VkShaderModule vs = module(k.vs), ps = module(k.ps);
+            VkPipeline p = vs && ps ? MakePipeline(k, vs, ps, passes[i]) : VK_NULL_HANDLE;
+            if (!p) {
+                gone++;
+                continue;
+            }
+            made++;
+            std::lock_guard<std::mutex> lock(warm_mu_);
+            warm_[Hash(&k, sizeof(k))] = p;
+        }
+        LOGR("vulkan: %u pipelines made ahead in %.0f ms, %u no longer there", made,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), gone);
+    }).detach();
+}
+
+VkPipeline VulkanBackend::MakePipeline(const PsoKey& k, VkShaderModule vs, VkShaderModule ps, VkRenderPass pass) {
     VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -3560,9 +3731,7 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
     rs.polygonMode = k.fill == kFillWireframe && feats_.fillModeNonSolid ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     rs.cullMode = k.cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     rs.frontFace = k.ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
-    rs.depthBiasEnable = k.zbias != 0 || k.zslope != 0;
-    rs.depthBiasConstantFactor = float(k.zbias);
-    rs.depthBiasSlopeFactor = k.zslope;
+    rs.depthBiasEnable = k.zbias;  // (how much: SetBias)
     rs.lineWidth = 1;
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -3585,10 +3754,10 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = k.has_rt ? 1 : 0;
     cb.pAttachments = &ba;
-    VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                             VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+    VkDynamicState dyn[5] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+                             VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS};
     VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dy.dynamicStateCount = 4;
+    dy.dynamicStateCount = 5;
     dy.pDynamicStates = dyn;
     VkFormat color = VkFormat(k.rtfmt);
     VkPipelineRenderingCreateInfoKHR rinfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
@@ -3597,7 +3766,7 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
     rinfo.depthAttachmentFormat = k.has_ds ? depth_fmt_ : VK_FORMAT_UNDEFINED;
     rinfo.stencilAttachmentFormat = k.has_ds && HasStencil(depth_fmt_) ? depth_fmt_ : VK_FORMAT_UNDEFINED;
     VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, dynamic_ ? &rinfo : nullptr};
-    if (!dynamic_) pi.renderPass = Pass(k.has_rt ? color : VK_FORMAT_UNDEFINED, k.has_ds ? depth_fmt_ : VK_FORMAT_UNDEFINED);
+    pi.renderPass = pass;
     pi.stageCount = 2;
     pi.pStages = st;
     pi.pVertexInputState = &vi;
@@ -3610,11 +3779,11 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
     pi.pDynamicState = &dy;
     pi.layout = layout_;
     VkPipeline pipe = VK_NULL_HANDLE;
+    perf::Scope timed(perf::kPipeline);
     if (vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &pipe) != VK_SUCCESS) {
         LOGE("vulkan: pipeline creation failed");
         pipe = VK_NULL_HANDLE;
     }
-    pipelines_[h] = pipe;
     return pipe;
 }
 
@@ -3850,6 +4019,9 @@ void VulkanBackend::LightKeep(const float* eye_m, const State& s, GuestExtent si
     light_rt_[e] = rt, light_ds_[e] = ds;
     light_pending_[e] = true;
 }
+
+// the game's blended world draws that leave the depth alone (smoke, light shafts): the range's glass goes before them
+static bool RangeAfter(const State& s) { return SimpleState(s, kMBlendEnable) && !SimpleState(s, kMZWriteEnable); }
 
 void VulkanBackend::LightPass(int e) {
     if (!light_pending_[e]) return;
@@ -4095,6 +4267,7 @@ Image* VulkanBackend::CopySource(Target& t, Image& down) {
 
 // a copy source to the CPU, rows packed; waits for the GPU
 bool VulkanBackend::ReadBack(Image& im, uint32_t w, uint32_t h, std::vector<uint8_t>& out) {
+    perf::Scope timed(perf::kReadBack);  // (its wait counts as the fence's too)
     Buffer rb;
     if (!CreateBuffer(rb, VkDeviceSize(w) * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) return false;
     VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
@@ -4625,6 +4798,7 @@ void Request(uint64_t hash) {
     static std::once_flag started;
     std::call_once(started, [] {
         std::thread([] {
+            perf::Background();
             for (;;) {
                 uint64_t hash;
                 {
@@ -4662,6 +4836,7 @@ const Image* VulkanBackend::HdFor(uint64_t hash) {
             hd::g_ready.pop_front();
             hd::g_cv.notify_one();
         }
+        perf::Scope timed(perf::kHd);
         hd_frame_bytes_ += d.bytes;
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(pd_, d.fmt, &fp);
@@ -4721,6 +4896,8 @@ const Image* VulkanBackend::HdFor(uint64_t hash) {
 
 void VulkanBackend::UploadTexture(Tex& tx, const TextureDesc& d, const FormatInfo& fi, const uint8_t* p,
                                   const uint32_t* colours) {
+    perf::Scope timed(perf::kTexture);
+    perf::g_upload_bytes += TotalSize(d);
     tx.uploads++;
     static const bool dev_dump = std::filesystem::exists(app::ExeDir() / "dev_texdump");  // (the setting, for tests)
     if ((game::Opt().vr_dump_textures || dev_dump) && !d.cube && d.depth == 1 && !fi.depth && tx.uploads <= 2 && d.width >= 4 &&
@@ -4869,8 +5046,11 @@ void VulkanBackend::KeyDepthStencil(const State& s, const Assembled& a, PsoKey& 
         k.spass = SimpleState(s, kMStencilPass);
     }
     if (a.topology == Topology::Triangles && SimpleState(s, kMSolidOffsetEnable)) {
-        k.zbias = int32_t(std::lround(Bits(SimpleState(s, kMDepthOffset)) * kDepth24Max / s.zscale));
-        k.zslope = Bits(SimpleState(s, kMSlopeScale)) * (draw_ds_ ? float(draw_ds_->w) / draw_ds_->gw : 1.0f);
+        // (set as the draw's made, not part of its pipeline: the slope goes with the resolution, and each change of it
+        // had made every such pipeline again, in play)
+        bias_[0] = float(std::lround(Bits(SimpleState(s, kMDepthOffset)) * kDepth24Max / s.zscale));
+        bias_[1] = Bits(SimpleState(s, kMSlopeScale)) * (draw_ds_ ? float(draw_ds_->w) / draw_ds_->gw : 1.0f);
+        k.zbias = bias_[0] != 0 || bias_[1] != 0;
     }
 }
 
@@ -4919,7 +5099,7 @@ bool VulkanBackend::GlowComposite(const State& s, const DrawTextures& stages) co
 // batches twice), with its own matrix; what can't be shared is drawn in full
 void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices) {
     g_perf_sum.draws++;
-    if (stereo_ && !alt_frame_ && Lean('r')) {
+    if (stereo_ && Lean('r')) {
         if (eye_ == 0) {
             Again keep;
             DrawFull(s, prim, start, count, indices, &keep);
@@ -5036,7 +5216,9 @@ bool VulkanBackend::DrawAgain(const State& s, const Again& r) {
     NoteDrawn(ds && !r.kept_ds);
     if (rt) rt->drawn = true;
     if (ds && !r.kept_ds) ds->drawn = true;
+    if (range::Drawing() && RangeAfter(s)) RangeGlass(rt, ds);
     vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipe);
+    vkCmdSetDepthBias(Cb(), r.bias[0], 0, r.bias[1]);
     const Target& bt = rt ? *rt : *ds;
     DrawState(s, size, float(bt.w), float(bt.h));
     // the camera, as DrawFull tells them apart
@@ -5088,6 +5270,7 @@ bool VulkanBackend::DrawAgain(const State& s, const Again& r) {
     } else {
         vkCmdDraw(Cb(), r.draw_count, 1, 0, 0);
     }
+    if (world && listed) RangeSolid(eye_m, s, size, rt, ds);
     return true;
 }
 
@@ -5153,7 +5336,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     VkPipeline pipe = EnsurePipeline(k, sh.vs, sh.ps);
     if (!pipe) return;
 
-    // the M249's right side, its left mirrored (vr_gun.cpp): the draw's vertices and indices swapped for ours below,
+    // a gun mirrored or mended (vr_gun.cpp: the AK, the M249's and WA2000's right sides, ...): the draw's vertices and indices swapped for ours below,
     // after the posing (which reads the game's)
     const uint8_t* mirror_v = nullptr;
     const void* mirror_i = nullptr;
@@ -5237,7 +5420,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     if (mirror) need += mirror_vbytes + VkDeviceSize(mirror_icount) * 4;
     for (uint32_t i = 0; i < a.buffer_count; i++) need += a.buffers[i].bytes + 16;
     need += VkDeviceSize(a.index_count) * 4 + 16;
-    if (need < kUploadSize / 4 && CurrentFrame().used + need > kUploadSize) Submit(true, false);
+    if (need < kUploadSize / 4 && CurrentFrame().used + need > kUploadSize) g_ring_over++, Submit(true, false);
     GuestExtent size;
     SurfaceSize(draw_rt_ ? s.rt : s.zs, size.w, size.h);
     DrawConstants c{};
@@ -5251,7 +5434,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     }
     // own hands: the arms' bones posed by vr_gun.cpp, the game's own left as they are elsewhere
     Alloc vc;
-    std::array<std::array<float, 4>, 192> hand_mag{};  // the extra draw's constants (VrHandMag)
+    static std::array<std::array<float, 4>, 192> hand_mag;  // the extra draw's constants (VrHandMag)
     bool hand_mag_on = false, drop_gun = false, stock_on = false;
     bool gun_away = false;  // the gun list's own draw not drawn (its rigid parts, the game's silencer, aren't collapsed)
     const uint8_t* stock_v = nullptr;
@@ -5274,7 +5457,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
         }
         return v;
     }();
-    State hidden_state;
+    static State hidden_state;  // (46 KB: not cleared for every draw)
     const State* sp = &s;
     if (!hide_bones.empty() && s.transforms[4][0] == 2.0f) {
         hidden_state = s;
@@ -5292,7 +5475,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     // crash switching to the WA2000, its right side a big extra mesh). Room made here, before anything's bound
     // (every draw, not the gun list's alone: the world's grenade swapped for the M67 uploads after its binds too; the
     // same crash in vkCmdDrawIndexed, user 2026-12-01, Draw's main emit)
-    if (stereo_ && CurrentFrame().used + kDrawHeadroom > kUploadSize) Submit(true, false);
+    if (stereo_ && CurrentFrame().used + kDrawHeadroom > kUploadSize) g_ring_over++, Submit(true, false);
     if (stereo_ && s.transforms[4][0] == 2.0f && s.transforms[4][4] == 1.0f && IsArms(a.index_count)) {
         auto posed = sv.vsc;
         // (the draw's own first vertex, which base_vertex counts from: the stream's start was another mesh's vertices
@@ -5423,14 +5606,62 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
             stock_on = false;
         }
     } else if (stock_on) {
-        static std::map<uint64_t, Image> stock_tex;
-        static std::set<uint64_t> started;
+        struct StockTex {
+            Image im;
+            bool asked = false, done = false;
+            Buffer rb;  // the pack's texture on its way back from the GPU, there once `at` is past
+            uint64_t at = 0;
+            uint32_t w = 0, h = 0;
+        };
+        static std::map<uint64_t, StockTex> stock_tex;
+        static std::map<uint64_t, uint64_t> shown;  // a gun: its last one made, worn while another's in the making
+        const uint64_t gun_id = ::game::VrStockKey(0);
+        bool none = false;
         TextureDesc d;
         if (s.textures[0] && Describe(s.textures[0], d) && !d.cube && d.depth == 1) {
-            const uint64_t key = ::game::VrStockKey(d.data);
-            auto it = stock_tex.find(key);
-            if (it == stock_tex.end()) {
-                if (started.insert(key).second) {
+            const bool ours = ::game::VrStockFromPack(), pack = ours && stages.hd[0];
+            // the texture's content (once a frame): it loads at any address, other guns' at the same
+            static uint32_t sig_of = 0;
+            static uint64_t sig = 0, sig_frame = ~0ull;
+            if (sig_of != d.data || sig_frame != presents_)
+                sig = MemSig(d.data, LevelSize(d, 0)), sig_of = d.data, sig_frame = presents_;
+            const uint64_t key = ::game::VrStockKey(pack ? sig ^ 0x4844ull : sig);
+            // asked for once the gun and the texture have been the same a while: the code changes a few frames before
+            // the gun drawn does (one gun's stock was painted from the other's texture), and the pack's is still loading
+            static uint64_t now_key = 0;
+            static std::chrono::steady_clock::time_point since;
+            const auto now = std::chrono::steady_clock::now();
+            if (now_key != key) now_key = key, since = now;
+            const bool loading = ours && !pack && hd::On() && stages.hash[0] && hd::g_avail.count(stages.hash[0]);
+            const bool settled = now - since > std::chrono::milliseconds(loading ? 3000 : 150);
+            StockTex& st = stock_tex[key];
+            if (!st.asked && settled) {
+                st.asked = true;
+                auto hit = pack ? hd_.find(stages.hash[0]) : hd_.end();
+                if (hit != hd_.end()) {
+                    // the pack's (BC or ASTC): drawn small into an image of ours and copied back, no wait for it
+                    Image small;
+                    st.w = std::min(hit->second.img.w, d.width * 2), st.h = st.w * d.height / d.width;
+                    if (CreateImage(small, kBgra, st.w, st.h, 1, 1, 1,
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D) &&
+                        CreateBuffer(st.rb, VkDeviceSize(st.w) * st.h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) {
+                        const float all[4] = {0, 0, 1, 1};
+                        Blit(small, {{0, 0}, {st.w, st.h}}, hit->second.img, all, {.alpha = true});
+                        EndRender("stock source");
+                        Transition(small, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                        VkBufferImageCopy bc{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {st.w, st.h, 1}};
+                        vkCmdCopyImageToBuffer(Cb(), small.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, st.rb.buf, 1, &bc);
+                        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+                        vkCmdPipelineBarrier(Cb(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0,
+                                             nullptr, 0, nullptr);
+                        st.at = value_ + 1;  // the next Submit carries it
+                    }
+                    Retire(small);
+                }
+                if (!st.at) {
                     std::vector<uint8_t> px;
                     uint32_t pitch = 0;
                     DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
@@ -5444,31 +5675,33 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
                     if (px.size() >= size_t(pitch) * d.height)
                         ::game::VrStockBakeStart(key, std::move(px), pitch, d.width, d.height);
                 }
+            }
+            if (st.rb.buf && st.at && st.at <= Completed()) {
+                const uint8_t* p = reinterpret_cast<const uint8_t*>(st.rb.mem.map);
+                ::game::VrStockBakeStart(key, std::vector<uint8_t>(p, p + size_t(st.w) * st.h * 4), st.w * 4, st.w, st.h);
+                Retire(st.rb);
+                st.at = 0;
+            }
+            if (st.asked && !st.done && !st.at) {
                 std::vector<uint8_t> baked;
                 uint32_t bw = 0, bh = 0;
-                int st = ::game::VrStockBakeTake(key, baked, bw, bh);
-                if (st != 0) {
-                    Image im;
-                    if (st == 1) {
-                        EndRender("stock bake");  // the copy goes outside a pass
-                        if (!PixelImage(im, baked, bw * 4, bw, bh)) im = {};
-                    }
-                    it = stock_tex.emplace(key, im).first;  // made or not, once
+                const int got = ::game::VrStockBakeTake(key, baked, bw, bh);
+                if (got == 1) {
+                    EndRender("stock bake");  // the copy goes outside a pass
+                    if (!PixelImage(st.im, baked, bw * 4, bw, bh)) st.im = {};
                 }
+                if (got != 0) st.done = true;  // made or not, once
             }
-            if (it != stock_tex.end() && it->second.view) {
-                VkImageView views[4];
-                for (int i = 0; i < 4; i++) views[i] = stages.view[i];
-                views[0] = it->second.view;
-                stock_set = Set(views, samplers);
-            }
+            if (st.done && st.im.view) shown[gun_id] = key;
+            none = st.done && !st.im.view;
         }
-        bool own_none = false;
-        if (TextureDesc dd; s.textures[0] && Describe(s.textures[0], dd)) {
-            auto it = stock_tex.find(::game::VrStockKey(dd.data));
-            own_none = it != stock_tex.end() && !it->second.view;
+        if (auto it = shown.find(gun_id); it != shown.end()) {
+            VkImageView views[4];
+            for (int i = 0; i < 4; i++) views[i] = stages.view[i];
+            views[0] = stock_tex[it->second].im.view;
+            stock_set = Set(views, samplers);
         }
-        if (!stock_set && !own_none) stock_on = false;
+        if (!stock_set && !none) stock_on = false;
     }
     // dropped magazines (vr_gun.cpp keeps them in the world till every player's 15 m off): each copied once from its
     // gun's draw, only its own triangles (their top weighted bone one of its bones) and vertices, re-indexed, and its
@@ -5605,7 +5838,9 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     NoteDrawn(draw_ds_ && !kept_ds);
     if (draw_rt_) draw_rt_->drawn = true;
     if (draw_ds_ && !kept_ds) draw_ds_->drawn = true;
+    if (range::Drawing() && RangeAfter(s)) RangeGlass(draw_rt_, draw_ds_);
     vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    vkCmdSetDepthBias(Cb(), bias_[0], 0, bias_[1]);
     BindSet(set, vc.off, dc.off);
     Target& bt = draw_rt_ ? *draw_rt_ : *draw_ds_;
     float W = float(bt.w), H = float(bt.h);
@@ -5705,10 +5940,8 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     if (gun) stat_gun_++;
     if (hud) stat_hud_++;
     if (a.pretransformed && depth && !overlay) stat_flat_z_++;
-    // (once a frame: the left eye's pass, or the one eye a frame draws when they take turns; counted for the left alone,
-    // every right-eye frame in turns read as a menu and went to the theater screen: user 2026-12-08, the right eye flashed)
-    if ((world || gun) && (eye_ == 0 || alt_frame_)) frame_world_++;
-    if (world && !listed && (eye_ == 0 || alt_frame_)) frame_effect_++;
+    // (once a frame: the left eye's pass)
+    if ((world || gun) && eye_ == 0) frame_world_++;
     // dev_drawdiff: the world draws' kinds (stride, vertex bytes, indices) each frame, to find what a throw adds
     static const bool drawdiff = std::filesystem::exists(app::ExeDir() / "dev_drawdiff");
     if (drawdiff && world && eye_ == 0 && a.buffer_count)
@@ -5787,6 +6020,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
     if (keep && mark != 2 && !m67_set && !moon && !stages.rt[0] && !stages.rt[1] && !stages.rt[2] && !stages.rt[3]) {
         keep->ok = true, keep->gen = upload_gen_;
         keep->pipe = pipe, keep->set = set;
+        keep->bias[0] = bias_[0], keep->bias[1] = bias_[1];
         keep->vc = vc.off, keep->dc = dc.off;
         keep->buffers = a.buffer_count;
         std::copy(vbufs, vbufs + a.buffer_count, keep->vb);
@@ -5797,6 +6031,7 @@ void VulkanBackend::DrawFull(const State& s, uint32_t prim, uint32_t start, uint
         keep->pretransformed = a.pretransformed;
         if (blast) keep->lit = int32_t(again_c_.size()), again_c_.push_back(c);
     }
+    if (stereo_ && world && listed) RangeSolid(eye_m, s, size, draw_rt_, draw_ds_);
     // the extra mesh's buffers, kept for the hand pass (a shotgun's shell is drawn in the hand too)
     Alloc stock_vb{}, stock_ib{};
     uint32_t stock_draw_count = 0;
@@ -6308,6 +6543,12 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     // dev_scopeview (by name): the glass large in the middle of each eye, as with the eye up to the eyepiece, for test
     // shots through the scope (with dev_scope_any, test hands)
     static const bool scope_view = std::filesystem::exists(app::ExeDir() / "dev_scopeview");
+    // dev_scopeshot: where the glass goes, for the eye's picture is taken before it (eyeshot.ppm)
+    static const bool scope_told = std::filesystem::exists(app::ExeDir() / "dev_scopeshot");
+    if (static uint64_t at[2]; scoped && scope_told && now_ms - at[xr::ImageEye(index) & 1] > 1000) {
+        at[xr::ImageEye(index) & 1] = now_ms;
+        LOGR("vr scope: eye %d the glass at %.4f %.4f, radius %.4f %.4f", xr::ImageEye(index), lens[0], lens[1], lens[2], lens[3]);
+    }
     if (scoped && scope_view) lens[0] = 0.5f, lens[1] = 0.5f, lens[2] = 0.32f, lens[3] = 0.32f * 4 / 3, lens[4] = 0;
     // the barrel's reticle (the game's crosshair hidden: hud.cpp)
     float ret[4] = {};
@@ -6693,7 +6934,10 @@ float VulkanBackend::ScaleAcross(float scale) const {
 void VulkanBackend::ApplySettings() {
     float want = app::RenderScale(guest_h_);
     if (std::fabs(want - scale_) <= 1e-4f) return;
-    Submit(true, false);
+    perf::Scope timed(perf::kRemake);
+    const auto from = std::chrono::steady_clock::now();
+    // (the old targets go with this frame's garbage, once the gpu is past it: nothing here needs it idle)
+    if (!Lean('w')) Submit(true, false);
     for (auto* map : {&targets_, &other_targets_, &scope_targets_}) {
         for (auto& [key, t] : *map) {
             Retire(t.img);
@@ -6705,22 +6949,45 @@ void VulkanBackend::ApplySettings() {
     scale_ = want;
     scale_x_ = ScaleAcross(scale_);
     LOGI("vulkan: render scale %.3f, %.3f across", scale_, scale_x_);
+    g_resizes++;
+    g_resize_worst = std::max(g_resize_worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
 }
 
+// the driver's cache and this run's keys to disk, on a thread: megabytes, written in play, held a frame up
 void VulkanBackend::SavePipelineCache() {
-    size_t size = 0;
-    if (vkGetPipelineCacheData(dev_, cache_, &size, nullptr) != VK_SUCCESS || size == cache_saved_) return;
-    std::vector<char> blob(size);
-    if (vkGetPipelineCacheData(dev_, cache_, &size, blob.data()) != VK_SUCCESS) return;
-    std::filesystem::path p = app::ExeDir() / "shadercache" / "pipelines.bin", tmp = p;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary);
-        f.write(blob.data(), std::streamsize(size));
-    }
-    std::error_code ec;
-    std::filesystem::rename(tmp, p, ec);
-    cache_saved_ = size;
+    if (used_keys_.size() == cache_saved_ || saving_.exchange(true)) return;
+    cache_saved_ = used_keys_.size();
+    // this run's first, then the earlier ones not drawn with yet: the oldest fall off
+    std::vector<PsoKey> keys = used_keys_;
+    std::set<uint64_t> have;
+    for (const PsoKey& k : keys) have.insert(Hash(&k, sizeof(k)));
+    for (const PsoKey& k : warm_keys_)
+        if (keys.size() < 3000 && have.insert(Hash(&k, sizeof(k))).second) keys.push_back(k);
+    std::thread([this, keys = std::move(keys)] {
+        const std::filesystem::path dir = app::ExeDir() / "shadercache";
+        auto write = [&](const char* name, const void* head, size_t head_size, const void* data, size_t size) {
+            std::filesystem::path p = dir / name, tmp = p;
+            tmp += ".tmp";
+            {
+                std::ofstream f(tmp, std::ios::binary);
+                f.write(static_cast<const char*>(head), std::streamsize(head_size));
+                f.write(static_cast<const char*>(data), std::streamsize(size));
+                if (!f) return;
+            }
+            std::error_code ec;
+            std::filesystem::rename(tmp, p, ec);
+        };
+        size_t size = 0;
+        std::vector<char> blob;
+        if (vkGetPipelineCacheData(dev_, cache_, &size, nullptr) == VK_SUCCESS) {
+            blob.resize(size);
+            if (vkGetPipelineCacheData(dev_, cache_, &size, blob.data()) == VK_SUCCESS)
+                write("pipelines.bin", nullptr, 0, blob.data(), size);
+        }
+        const uint32_t head[4] = {kKeysMagic, uint32_t(sizeof(PsoKey)), uint32_t(depth_fmt_), uint32_t(keys.size())};
+        write("pipelines.keys", head, sizeof(head), keys.data(), keys.size() * sizeof(PsoKey));
+        saving_ = false;
+    }).detach();
 }
 
 void VulkanBackend::Present(const Surface& front) {
@@ -6775,6 +7042,28 @@ void VulkanBackend::Present(const Surface& front) {
         std::error_code ec;
         std::filesystem::remove(app::ExeDir() / "dev_eyeshot", ec);
     }
+    // dev_eyefilm there at the start: while a folder eyefilm is there too, the middle of every other frame of this eye goes
+    // into it as <unix ms>.ppm (a picture for native/audio.cpp's dev_recsound)
+    static const bool film = std::filesystem::exists(app::ExeDir() / "dev_eyefilm");
+    if (static int frame = 0; film && stereo_ && t && t->img && ++frame % 2 == 0 && std::filesystem::exists(app::ExeDir() / "eyefilm")) {
+        using namespace std::chrono;
+        const long long now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        EndRender("eyefilm");
+        Transition(t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        std::vector<uint8_t> px;
+        if (ReadBack(t->img, t->w, t->h, px) && px.size() >= size_t(t->w) * t->h * 4) {
+            const uint32_t w = t->w * 3 / 5 & ~1u, h = t->h * 3 / 5 & ~1u, x0 = (t->w - w) / 2, y0 = (t->h - h) / 2;
+            std::vector<uint8_t> rgb(size_t(w) * h * 3);
+            for (uint32_t y = 0; y < h; y++)
+                for (uint32_t x = 0; x < w; x++)
+                    for (uint32_t c = 0; c < 3; c++) rgb[(size_t(y) * w + x) * 3 + c] = px[(size_t(y + y0) * t->w + x + x0) * 4 + 2 - c];
+            if (FILE* f = std::fopen((app::ExeDir() / "eyefilm" / (std::to_string(now) + ".ppm")).string().c_str(), "wb")) {
+                std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+                std::fwrite(rgb.data(), 1, rgb.size(), f);
+                std::fclose(f);
+            }
+        }
+    }
 #endif
     if (ramp_dirty_) UploadGammaRamp();
     if (!skin_tried_) UploadSkin();
@@ -6791,21 +7080,6 @@ void VulkanBackend::Present(const Surface& front) {
         // no world this frame (menus, films, loading): the left eye's frame on the theater screen instead
         bool theater = frame_world_ == 0;
         frame_world_ = 0;
-        {
-            // an explosion: the effect draws jump well over their running average (a gunfight's sparks and smoke
-            // don't); both eyes drawn for a while after (stereo::AltEye)
-            float n = float(frame_effect_);
-            frame_effect_ = 0;
-            // (user 2026-12-09: explosions with the eyes in turns still looked crossed: a smaller burst counts)
-            if (!theater && n > std::max(15.0f, 1.3f * effect_avg_ + 6.0f)) {
-                int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  std::chrono::steady_clock::now().time_since_epoch()).count();
-                if (now - gpu::g_burst_ms.load(std::memory_order_relaxed) > 1500)
-                    LOGR("stereo: effect burst %.0f draws (average %.1f): both eyes", n, effect_avg_);
-                gpu::g_burst_ms.store(now, std::memory_order_relaxed);
-            }
-            effect_avg_ += (n - effect_avg_) * (theater ? 0.0f : 0.02f);
-        }
         {
             // dev_drawdiff: the kinds a throw added (seen within 2 s after it, not in the frame before it), once each
             static std::set<std::array<uint32_t, 3>> before, told;
@@ -6847,10 +7121,7 @@ void VulkanBackend::Present(const Surface& front) {
             }
         } else {
             room::Leave();
-            // (the eyes in turns: this frame's eye alone, the other keeps its last picture)
-            const bool alt = alt_frame_;
             for (int e = 0; e < 2; e++) {
-                if (alt && e != eye_) continue;
                 got[e] = begun && xr::AcquireScreen(e, idx[e]);
                 if (got[e]) DrawFrame(eyes[e], idx[e]);
             }
@@ -6895,10 +7166,8 @@ void VulkanBackend::Present(const Surface& front) {
             if (got[e]) xr::ReleaseScreen(e);
         if (room_eyes) xr::ReleaseScreen(0), xr::ReleaseScreen(1);
         xr::SetRoomEyes(room_eyes);
-        xr::EndFrame(alt_frame_ && !theater ? (got[0] || got[1]) : got[0] && got[1], theater, panel, card && want_card,
+        xr::EndFrame(got[0] && got[1], theater, panel, card && want_card,
                      card && want_tip, card && want_score);
-        // the next frame's eye, in turns
-        if (alt_frame_) stereo::g_alt_eye.store(1 - eye_, std::memory_order_relaxed);
         if (presents_ % 360 == 0) {
             const float* p = stat_proj_;
             // flat z: pretransformed depth-tested draws off the 2d layer (cpu-projected effects would show here)
@@ -6923,6 +7192,7 @@ void VulkanBackend::Present(const Surface& front) {
         DrawFrame(t, index);
     }
     if (!xr_) Submit(false, shown);
+    g_ring_peak = std::max<uint64_t>(g_ring_peak, CurrentFrame().used);
     present_value_[presents_ % (kFrames + 1)].store(value_);
     if (shown) {
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -6944,6 +7214,7 @@ void VulkanBackend::Present(const Surface& front) {
     vkResetCommandPool(dev_, next.pool, 0);
     Begin();
     FrameTimesBegin();
+    FrameSpread();
     again_.clear(), again_c_.clear();
     again_at_ = 0;
     big_no_ = 0;
@@ -6957,7 +7228,10 @@ void VulkanBackend::Present(const Surface& front) {
         fps_n_ = 0;
         fps_t_ = now;
     }
-    if (presents_ % 600 == 0) SavePipelineCache();
+    if (presents_ % 600 == 0) {
+        perf::Scope timed(perf::kSaveCache);
+        SavePipelineCache();
+    }
     dynres::Frame();
     ApplySettings();
 }
@@ -7028,18 +7302,32 @@ void WaitGpuFrame(uint64_t n) {
     if (g_vulkan) g_vulkan->WaitGpuFrame(n);
 }
 
+// the game may start its next frame with the gpu one frame behind, or two while the headset's wait runs short (the Quest's
+// fights, 2026-12-23: the game held till the gpu was through tied its 6 ms and the render thread's 11 to the gpu's 12, and
+// 72 fps slipped to 63-70 with none of them over its own 13.9). Not always: it's a frame more from the trigger to the picture
+uint32_t TitleAhead() {
+    if (!Lean('q') || !xr::Short()) return 1;
+    g_title_ahead++;
+    return 2;
+}
+void TitleWaited(uint64_t us) { g_title_gpu_us += us, g_perf_wait_ns += us * 1000; }
+
 #include "room_draw.inc"
+#include "range_draw.inc"
 
 }  // namespace gpu
 
 namespace perf {
-std::atomic<uint32_t> g_frames_seen{0}, g_frames_one{0};  // all of them, and those with one eye drawn (in turns)
-// the eyes drawn a frame since the last call, 1 to 2 (in turns, a shot or an explosion still draws both)
-float EyesDrawn() {
-    const uint32_t all = g_frames_seen.exchange(0), one = g_frames_one.exchange(0);
-    return all ? 2.0f - float(std::min(one, all)) / float(all) : 2.0f;
-}
+static std::atomic<int> g_title_tid{0};  // the game's thread (Android)
 bool Governed() { return gpu::Lean('v'); }
+bool Threads() { return gpu::Lean('m'); }
+int TitleThread() { return g_title_tid.load(std::memory_order_relaxed); }
+// a loader's or converter's own thread, as it starts: behind the game's
+void Background() {
+#ifdef __ANDROID__
+    if (Threads()) setpriority(PRIO_PROCESS, 0, 10);  // (this thread's alone)
+#endif
+}
 // the last frames' averages since the last call: the gpu's, and the render thread's cpu, ms a frame
 bool Take(float& gpu, float& cpu) {
     gpu::PerfSum& s = gpu::g_perf_ask;
@@ -7049,8 +7337,18 @@ bool Take(float& gpu, float& cpu) {
     return ok;
 }
 void TitleFrame() {
+#ifdef __ANDROID__
+    g_title_tid.store(int(gettid()), std::memory_order_relaxed);
+#endif
     static double last = 0;
     const double now = gpu::ThreadCpuMs();
+    static auto wall = Clock::now();
+    static uint64_t waited = 0;
+    const auto t = Clock::now();
+    const uint64_t w = gpu::g_perf_wait_ns;
+    g_title_all = uint32_t(std::min(Ms(t - wall), 4000.0) * 1000), g_title_wait = uint32_t((w - waited) / 1000);
+    g_title_cpu = uint32_t(std::max(now - last, 0.0) * 1000);
+    wall = t, waited = w;
     if (last > 0 && now > last) gpu::g_title_us += uint64_t((now - last) * 1000);
     last = now;
 }
@@ -7059,29 +7357,6 @@ void TitleFrame() {
 namespace stereo {
 int Eyes() { return gpu::g_vulkan && gpu::g_vulkan->Stereo() ? 2 : 1; }
 bool Scope() { return Eyes() == 2 && ::game::VrScopeWanted(); }
-// the eyes in turns (Black-VR's way): each frame one eye's replay alone, the other shown from its last picture;
-// flipped at each present. Not with a scope up (its own replay follows the right eye's)
-std::atomic<int> g_alt_eye{0};
-int AltEye() {
-    if (Eyes() != 2 || !dynres::AltEyes() || Scope()) return -1;
-    // (a screen shake under way: both eyes, so they shake alike: user 2026-12-08, in turns it looked odd)
-    {
-        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now().time_since_epoch()).count();
-        // (both held 3 s, user 2026-12-09: the eyes still crossed at explosions)
-        if (now - gpu::g_shake_ms.load(std::memory_order_relaxed) < 3000) return -1;
-        // (an explosion's effects: both eyes too, user 2026-12-08)
-        if (now - gpu::g_burst_ms.load(std::memory_order_relaxed) < 3000) return -1;
-        // (a shot's muzzle flash: a frame or two, drawn in one eye alone in turns, user 2026-12-09: it played weird.
-        // Both eyes while firing and a little after)
-        if (now - ::game::VrShotMs() < 400) return -1;
-    }
-    return g_alt_eye.load(std::memory_order_relaxed);
-}
-void SetAltFrame(bool on) {
-    perf::g_frames_seen++, perf::g_frames_one += on;
-    if (gpu::g_vulkan) gpu::g_vulkan->SetAltFrame(on);
-}
 void BeginEye(int eye) {
     if (gpu::g_vulkan) gpu::g_vulkan->BeginEye(eye);
 }

@@ -194,7 +194,7 @@ To build the Builder: `dotnet build builder -c Release`. To pack a release zip: 
   *BLACK HD Reimagined* file replaces which Xbox texture (`tools/hd_map_portingpete.map`, its licence in
   `tools/hd_map_portingpete.LICENSE`), about twice the textures of ours, and the way its key is computed.
 - *BLACK HD Reimagined* by HD REIMAGINED: the texture pack (not included).
-- [Black-VR](https://github.com/Bassquake/Black-VR) by Bassquake (MIT): the eyes drawn in turns and the dynamic
+- [Black-VR](https://github.com/Bassquake/Black-VR) by Bassquake (MIT): the dynamic
   resolution's ideas, its step-up ceiling.
 - [blackVR](https://github.com/dpusceddu/blackVR) by dpusceddu (MIT): the AK-47 drawn mirrored (its handle on the right),
   the silencer appearing in the hand, the rack owed after an empty reload, and the arms (the elbow's way, the gun

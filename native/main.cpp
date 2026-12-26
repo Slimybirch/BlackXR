@@ -125,6 +125,11 @@ void WaitForeground() {
     g_foreground_cv.wait(lock, [] { return g_foreground.load(); });
 }
 
+bool WaitForeground(uint32_t ms) {
+    std::unique_lock lock(g_foreground_lock);
+    return g_foreground_cv.wait_for(lock, std::chrono::milliseconds(ms), [] { return g_foreground.load(); });
+}
+
 void WindowPixels(int& w, int& h) {
     w = h = 0;
     if (g_window) SDL_GetWindowSizeInPixels(g_window, &w, &h);

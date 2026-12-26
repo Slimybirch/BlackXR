@@ -12,6 +12,9 @@
 
 #include <SDL3/SDL.h>
 
+#include "game/coop.h"
+#include "game/onslaught.h"
+#include "game/range.h"
 #include "app/app.h"
 #include "common/translations.h"
 #include "core/log.h"
@@ -67,6 +70,9 @@ constexpr char kOptionsPage[] = "OptionsMenuXbox";
 constexpr char kCoopName[] = "CoopButton";
 constexpr char kCoopDepth[] = "102";
 constexpr char kCoopText[] = "$RC_COOP";
+constexpr char kRangeName[] = "RangeButton";
+constexpr char kRangeDepth[] = "104";
+constexpr char kRangeText[] = "$RC_RANGE";  // the shooting range (user 2026-12-24), under CO-OP
 constexpr char kCheatsName[] = "CheatsButton";
 constexpr char kCheatsDepth[] = "103";
 constexpr char kCheatsText[] = "$RC_CHEATS";
@@ -212,7 +218,7 @@ struct Title {
     uint32_t first_clip = 0;            // the first stock button's clip: another means the page loaded again
     std::vector<uint32_t> stock;        // the stock button objects, top to bottom
     std::string label;                  // the first's own text binding (CONTINUE MISSION or NEW GAME)
-    uint32_t coop = 0, cheats = 0, credits = 0, quit = 0;
+    uint32_t coop = 0, range = 0, cheats = 0, credits = 0, quit = 0;
     bool sub = false;                   // SINGLEPLAYER opened: only the stock first shows
     bool ready = false;
 };
@@ -236,7 +242,7 @@ void SetLabel(X86Context& ctx, uint32_t clip, const char* binding) {
 void Relink(X86Context& ctx) {
     Title& t = g_title;
     if (t.sub) return flash::Link(ctx, t.stock[0], t.stock[0]);
-    std::vector<uint32_t> ring = {t.stock[0], t.coop};
+    std::vector<uint32_t> ring = {t.stock[0], t.coop, t.range};
     ring.insert(ring.end(), t.stock.begin() + 1, t.stock.end());
     ring.insert(ring.end(), {t.credits, t.cheats, t.quit});
     for (size_t i = 0; i < ring.size(); i++) flash::Link(ctx, ring[i], ring[(i + 1) % ring.size()]);
@@ -276,6 +282,7 @@ void UpdateButton(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_t
         // a new load of the page: its stock buttons in their ring's order, read before ours change it
         t = {};
         t.first_clip = first_clip;
+        if (range::Asked()) onslaught::SetRequested(false);  // (back from the range: CONTINUE MISSION is the mission again)
         uint32_t last = Member(ctx, root, title.last);
         for (uint32_t b = first; b && t.stock.size() < 8; b = Member(ctx, b, "buttonDown")) {
             t.stock.push_back(b);
@@ -292,9 +299,10 @@ void UpdateButton(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_t
         if (!failed && t.quit) {
             t.credits = AddCopy(ctx, title, root, holder, kCreditsName, kCreditsDepth, kCreditsText, kOptionsPage);
             t.coop = AddCopy(ctx, title, root, holder, kCoopName, kCoopDepth, kCoopText, kOptionsPage);
+            t.range = AddCopy(ctx, title, root, holder, kRangeName, kRangeDepth, kRangeText, title.page);
             t.cheats = AddCopy(ctx, title, root, holder, kCheatsName, kCheatsDepth, kCheatsText, kOptionsPage);
         }
-        if (failed || !t.quit || !t.credits || !t.coop || !t.cheats || t.stock.empty()) {
+        if (failed || !t.quit || !t.credits || !t.coop || !t.range || !t.cheats || t.stock.empty()) {
             ReportOnce(title.page, failed ? failed : "the title buttons");
             return;
         }
@@ -307,10 +315,11 @@ void UpdateButton(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_t
     // the places, each tick (the page fades its clips in)
     const int n = int(t.stock.size());
     Place(t.coop, first_clip, 1, t.sub);
-    for (int k = 1; k < n; k++) Place(ClipOf(ctx, t.stock[size_t(k)]), first_clip, k + 1, t.sub);
-    Place(t.credits, first_clip, n + 1, t.sub);
-    Place(t.cheats, first_clip, n + 2, t.sub);
-    Place(t.quit, first_clip, n + 3, t.sub);
+    Place(t.range, first_clip, 2, t.sub);
+    for (int k = 1; k < n; k++) Place(ClipOf(ctx, t.stock[size_t(k)]), first_clip, k + 2, t.sub);
+    Place(t.credits, first_clip, n + 2, t.sub);
+    Place(t.cheats, first_clip, n + 3, t.sub);
+    Place(t.quit, first_clip, n + 4, t.sub);
 }
 
 // SINGLEPLAYER opens in place (only the stock first, its own text and action), back closes it; CO-OP, CHEATS and
@@ -338,6 +347,13 @@ void UpdateCredits(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_
         return;
     }
     if (id != kInputConfirm) return;
+    if (focus == t.range) {
+        // no page of its own: straight to its level
+        W32(ui + kMenuInput, 0);
+        onslaught::SetRange();
+        LOGR("menus: SHOOTING RANGE%s", coop::LoadMission(ctx, range::Level(), 1) ? "" : " refused (the game busy)");
+        return;
+    }
     if (focus == t.credits) game::OpenCredits(title.page);
     if (focus == t.coop) game::OpenTitlePage(title.page, kCoopMode);
     if (focus == t.cheats) game::OpenTitlePage(title.page, kCheatsMode);
@@ -456,7 +472,7 @@ namespace game {
 uint32_t MenuText(uint32_t id) {
     // CREDITS and the front end plan's buttons (user 2026-12-09)
     static const struct { const char* binding; const char* text; } kTexts[] = {
-        {kCreditsText, "CREDITS"}, {kSingleText, "SINGLEPLAYER"}, {kCoopText, "CO-OP"}, {kCheatsText, "CHEATS"}};
+        {kCreditsText, "CREDITS"}, {kSingleText, "SINGLEPLAYER"}, {kCoopText, "CO-OP"}, {kCheatsText, "CHEATS"}, {kRangeText, "SHOOTING RANGE"}};
     static uint32_t made[std::size(kTexts)] = {};
     for (size_t i = 0; i < std::size(kTexts); i++) {
         if (id != flash::StringId(kTexts[i].binding + 1)) continue;

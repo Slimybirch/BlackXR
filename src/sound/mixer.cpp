@@ -705,12 +705,16 @@ void Render(float* out, uint32_t frames) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
         if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        // let go: down to nothing over its last blocks (each ramps from the one before), no click
+        const bool last = v.fade == 1;
+        if (v.fade > 0) v.volume *= float(v.fade - 1) / float(v.fade), v.fade--;
         // the game's own under the room's gain (host_voice.cpp); its ramp smooths the change
         const float keep = v.volume;
         if (!v.host) v.volume *= g_game_gain.load(std::memory_order_relaxed);
         if (v.hushed) v.volume = 0;
         MixVoice(v, out, send.data(), frames);
         v.volume = keep;
+        if (last) v.playing = false;
     }
     g_reverb.Run(send.data(), out, frames);
     MixCues(out, frames);

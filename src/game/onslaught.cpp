@@ -11,6 +11,7 @@
 //   mission's, health packs or grenades), the next wave waiting for the choice
 // - 3 lives: a death with one left is held (as co-op's down) and the player revived at the level's start
 // - night: the renderer darkens the world's draws (vulkan.cpp, OnslaughtNight); the caption's time a night one
+#include "game/range.h"
 #include "game/onslaught.h"
 
 #include <imgui.h>
@@ -64,6 +65,8 @@ namespace game {
 void TestEvent(const std::string& name);  // vr_totest.cpp
 }
 
+namespace game { void VrFace(float yaw); }  // vr_body.cpp
+namespace onslaught { bool Range(); }  // below: the shooting range asked for
 namespace onslaught {
 namespace {
 
@@ -1232,7 +1235,8 @@ void DropAllies(X86Context& ctx) {
     const uint32_t mine = R32(p + kCharTeam);
     for (int i = 0; i < 32; i++) {
         const uint32_t ch = pool + 0xA0 + uint32_t(i) * 0x3C0;
-        if (ch == p || R32(ch + kCharState) != 0 || !R32(ch + 0x394) || R32(ch + kCharTeam) != mine ||
+        // (the shooting range: nobody else at all, the mission starts with two of the enemy's, who shot at the player)
+        if (ch == p || R32(ch + kCharState) != 0 || !R32(ch + 0x394) || (R32(ch + kCharTeam) != mine && !range::Active()) ||
             coop::npcs::IsBody(ch))
             continue;
         // (headset 2026-12-10: a released ally stayed in the player's squad, the AI manager (*0x2D1988) +0x22900, its
@@ -1245,7 +1249,7 @@ void DropAllies(X86Context& ctx) {
                     if (R32(ai + squad + o) == ch) W32(ai + squad + o, 0), slots++;
         static constexpr hle::Map kReleaseMap = hle::Make({hle::stack, hle::stack});
         hle::Call(ctx, kRelease, kReleaseMap, {pool, ch});
-        LOGR("onslaught: the level's ally %08X (type %u) taken out (%d squad slots emptied)", ch, R32(ch + 0x394), slots);
+        LOGR("onslaught: the level's own %08X (type %u) taken out (%d squad slots emptied)", ch, R32(ch + 0x394), slots);
     }
 }
 
@@ -1764,6 +1768,19 @@ void ArenaTick(uint64_t now) {
 }
 
 // the first frame of play: where the mission starts
+// the player to the firing line, the rack and the targets out
+void OpenRange(X86Context& ctx) {
+    float feet[3], yaw;
+    if (range::Feet(feet, yaw)) {
+        std::memcpy(g_start, feet, 12), std::memcpy(g_center, feet, 12);
+        g_look_pending = true;
+        TeleportTo(feet);
+        G<float>(R32(kWorld) + kWorldController + kControllerYaw) = yaw;
+        if (xr::Stereo()) game::VrFace(yaw);
+    }
+    range::Begin(ctx, g_start, G<float>(R32(kWorld) + kWorldController + kControllerYaw));
+}
+
 void Start(X86Context& ctx) {
     uint32_t world = R32(kWorld), p = Player();
     std::memcpy(g_start, &G<float>(p + kCharPos), 12);
@@ -1788,6 +1805,15 @@ void Start(X86Context& ctx) {
     game::TestEvent("onslaught_start");
     // (user 2026-12-16: the border crossing's "day" was a lighter night: its sky stays night) night levels: night
     if (NightLevel(Level()) && RunsWaves()) g_look = 0, g_look_now = 0;
+    if (Range()) {
+        g_look = 2, g_look_now = 2;  // (the afternoon: light to shoot by)
+        g_hints.clear();
+        g_anywhere = false, g_unit_target = 0;
+        const uint32_t unit = world ? R32(world + 0x5AF0) : 0;
+        if (range::Section() > 1 && unit) g_unit_target = unit + uint32_t(range::Section() - 1), g_unit_since = NowMs();
+        else OpenRange(ctx);
+        return;
+    }
     coop::npcs::EnsureEnemies(ctx);  // (now, not in the middle of a wave: a few MB read)
     // (the riflemen's: missions 3, 4, 7 and 8 have no AK of their own. One place is kept for what the level loads later:
     // 4 and 7 do, and with none kept all 11 were taken)
@@ -2039,6 +2065,7 @@ uint64_t SpawnGun() { return g_spawn_gun; }
 int Look() { return g_look.load(); }
 std::atomic<int> g_section{1};
 int Section() {
+    if (Range()) return range::Section();
     // dev_onslaught_section_<n>: that section, for tests without the menu
     static const int dev = [] {
         std::error_code ec;
@@ -2116,15 +2143,27 @@ void ShutSection(int level, int s) {
 
 void SetRequested(bool on) {
     g_requested = on;
+    range::Ask(false);  // (the range's ask comes after: SetRange)
     LOGR("onslaught: %s for the next load", on ? "asked" : "off");
 }
+
+// the shooting range (range.h): onslaught's quiet on its level (no script, triggers, spawners or allies), no waves
+void SetRange() {
+    SetRequested(true);
+    range::Ask(true);
+}
+bool Range() {
+    static const bool dev = Dev("dev_range");
+    return (range::Asked() || dev) && !coop::Networked();
+}
+void RangeHint(const std::string& text) { Hint(text); }
 
 bool Requested() {
     static const bool dev = Dev("dev_onslaught");
     // the ragdoll test build (its files folder named so, as ragdoll.cpp's Enabled): mission 1 is always onslaught's
     static const bool test_build = app::ExeDir().string().find("blackquest.ragdoll") != std::string::npos &&
                                    !Dev("dev_onslaught_off");  // (the test build's mission 1 as it is)
-    return g_requested || dev || test_build;
+    return g_requested || dev || test_build || Range();
 }
 
 bool Available(int level) { return level >= 0 && level < 16; }
@@ -2419,8 +2458,23 @@ void Tick(X86Context& ctx) {
         if (there || (now > g_unit_since && now - g_unit_since > 40000)) {
             if (!there) LOGR("onslaught: section: unit %u not reached in 40 s, the arena where it got", g_unit_target);
             g_unit_target = 0;
-            PickArena(ctx);
+            if (Range()) OpenRange(ctx);
+            else PickArena(ctx);
             g_play_at = now;
+        }
+        return;
+    }
+    if (range::Active()) {
+        if (!g_hints.empty() && ShowHint(g_hints.front())) g_hints.pop_front();
+        range::Tick(ctx);
+        // (the street's floor ends behind the line, and there's nothing past the last plate: back to the line)
+        const uint32_t me = Player();
+        if (!me) return;
+        const float* at = &G<float>(me + kCharPos);
+        const float along = at[2] - g_start[2];
+        if (along < -9 || along > 60 || std::fabs(at[0] - g_start[0]) > 14 || at[1] < g_start[1] - 6) {
+            LOGR("range: the player off it at %.1f %.1f %.1f: back to the line", double(at[0]), double(at[1]), double(at[2]));
+            TeleportTo(g_start);
         }
         return;
     }
@@ -2511,6 +2565,7 @@ void Tick(X86Context& ctx) {
 }
 
 void LevelReset() {
+    range::End();
     {
         static std::mt19937 rng{std::random_device{}()};
         g_look = int(rng() % 3), g_look_now = g_look.load();
@@ -2560,11 +2615,13 @@ uint32_t Text(uint32_t id, uint32_t original) {
         if (asked.size() < 60 && asked.insert(id).second)
             LOGR("onslaught: loading text %08X asked: \"%.60s\"", id, original ? static_cast<const char*>(HostPtr(original)) : "");
         if (original && std::strncmp(static_cast<const char*>(HostPtr(original)), "black intel", 11) == 0) {
-            static uint32_t tip = 0;
+            static uint32_t tips[2] = {};
+            uint32_t& tip = tips[Range()];
             if (!tip) {
+                static const char kRange[] = "shooting range: every gun is on the rack. take one by hand and reload it as you would the real one";
                 static const char kTip[] = "onslaught: survive the waves. after every 3rd wave, the shop: change your loadout or heal";
                 tip = mem::AllocSystem(128);
-                if (tip) std::memset(HostPtr(tip), 0, 128), std::memcpy(HostPtr(tip), kTip, sizeof kTip - 1);
+                if (tip) std::memset(HostPtr(tip), 0, 128), std::memcpy(HostPtr(tip), Range() ? kRange : kTip, Range() ? sizeof kRange - 1 : sizeof kTip - 1);
             }
             if (tip) return tip;
         }
@@ -2601,9 +2658,9 @@ uint32_t Text(uint32_t id, uint32_t original) {
     };
     // the levels' names in the caption (veblensk's kept: "4 days earlier" is its first line)
     static const std::set<uint32_t> kPlaces = {0xB84D4A47, 0xBF208E5E, 0x56432B6B, 0x512EEF72, 0xC827BEC8, 0xC191F2E3};
-    const char* text = id == kDaysEarlier || (InPlay() && kPlaces.count(id)) ? "onslaught"
+    const char* text = id == kDaysEarlier || (InPlay() && kPlaces.count(id)) ? (Range() ? "shooting range" : "onslaught")
                        : id == kTime || (InPlay() && time_like()) ? kLookTime[g_look_now.load()]
-                       : id == kFindShotgun || (InPlay() && !g_finishing && objective_like()) ? "survive the waves"
+                       : id == kFindShotgun || (InPlay() && !g_finishing && objective_like()) ? (Range() ? "take any gun from the rack" : "survive the waves")
                                                                                                : nullptr;
     if (!text) return 0;
     // in guest memory once each, 128 bytes at least: the hud's message box copies 127 (prompts.cpp); written each
@@ -2651,6 +2708,7 @@ float OnslaughtNight() {
     if (!onslaught::Active() || !InPlay()) return 0.0f;
     // the day's looks: the light, and its colour's way (OnslaughtNightTint: 2 * the colour + the amount)
     if (const int look = g_look_now.load(); look != 0) {
+        if (range::Active()) return 1.7f;  // (the street's evening lifted: to see the plates by)
         return look == 1 ? 0.85f : 1.05f;
     }
     if (NightLevel(Level())) return 0.0f;  // (night as the mission's own)
@@ -2724,12 +2782,16 @@ bool OnslaughtCash() { return true; }  // (every copy: a joining one's from the 
 
 // ons_hud.cpp's numbers (game thread, in the hud's draw): false when onslaught isn't on; cash -1 none
 bool OnslaughtHudLines(int& score, int& cash, int& lives, int& wave, int& waves, int& enemies) {
-    if (!onslaught::Active()) return false;
+    if (!onslaught::Active() || range::Active()) return false;
     score = Score(), cash = g_cash, lives = g_lives, wave = g_wave, waves = g_waves;
     enemies = std::max(0, g_left.load());
     return true;
 }
 void OnslaughtScoreLine(std::string& score, std::string& award) {
+    if (range::Active()) {
+        score = range::Line(), award.clear();
+        return;
+    }
     score = "SCORE " + std::to_string(Score());
     score += "   $" + std::to_string(g_cash.load());
     std::lock_guard lock(g_prize_lock);
@@ -2737,7 +2799,7 @@ void OnslaughtScoreLine(std::string& score, std::string& award) {
 }
 
 // the lives left, for the hud's strip under the health (render thread)
-int OnslaughtLives() { return onslaught::Active() && !OnslaughtGameFont() ? g_lives.load() : -1; }
+int OnslaughtLives() { return onslaught::Active() && !range::Active() && !OnslaughtGameFont() ? g_lives.load() : -1; }
 
 // the shop: eight buttons on the wrist's card (three guns, a health pack, grenades, DONE), each bought by holding the
 // gun hand's ray on it a second (as the test checklist's PASS); the cash and each price on it

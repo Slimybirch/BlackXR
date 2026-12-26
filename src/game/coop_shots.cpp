@@ -17,6 +17,7 @@
 #include "game/coop_shots.h"
 #include "game/coop_world.h"
 #include "game/ragdoll.h"
+#include "game/range_objects.h"
 #include "game/layout.h"
 #include "xdk/hle.h"
 
@@ -591,6 +592,7 @@ X86_FUNC(sub_001DB7B0) {
     // aimed first, then taken: the partner fires it as it left the gun in the hand (blackquest, user 2026-12-04: taken
     // before the aim, a vr player's shots went to the partner along its head's view and missed there)
     VrAimShot(ctx);
+    range::Shot(ctx);    // the shooting range's targets, bottles, cans (steel cuts its range short)
     ragdoll::Shot(ctx);  // a ragdoll in its way pushed (the game's bullets don't hit bodies)
     Pellet p;
     float range = 0, speed = 0;

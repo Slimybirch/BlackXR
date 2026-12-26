@@ -636,7 +636,12 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
         g_backend->Present(SurfaceOf(g_buffers[1]));
         // the title records one frame while the GPU draws the one before it: a GPU bound frame rate then paces the
         // game like a frame rate cap, and the frame times the game measures match the frames shown
-        if (g_backend_presents) gpu::WaitGpuFrame(g_backend_presents - 1);
+        // (on the Quest a frame more while it's short of time: gpu::TitleAhead)
+        if (const uint32_t ahead = gpu::TitleAhead(); g_backend_presents >= ahead) {
+            const auto from = std::chrono::steady_clock::now();
+            gpu::WaitGpuFrame(g_backend_presents - ahead);
+            gpu::TitleWaited(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count()));
+        }
         g_backend_presents++;
     }
     app::PaceFrame();

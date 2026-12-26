@@ -18,19 +18,21 @@ void SetMode(bool host, bool puppets, bool body);  // the host sends, the joinin
 // host: the living enemies, one entry each, as many as fit; returns how many
 int Snapshot(uint8_t* out, int cap, int& bytes);
 // joining copy: the host's latest, its level
-void OnSnapshot(const uint8_t* p, int bytes, int count, int8_t level, uint64_t now);
+void OnSnapshot(const uint8_t* p, int bytes, int count, int8_t level, double stamp, uint64_t now);  // stamp: coop::SenderTime's scale
 // an enemy run by the copy of the player nearest it (2026-12-22). Joining copy: the ones it runs, for the host; host:
 // a player's, its level; whether another copy runs this one; joining copy: the ones it runs and their onslaught kinds
 int OwnedSnapshot(uint8_t* out, int cap, int& bytes);
-void OnOwned(const uint8_t* p, int bytes, int count, int8_t level, int player, uint64_t now);
+void OnOwned(const uint8_t* p, int bytes, int count, int8_t level, int player, double stamp, uint64_t now);
 bool Elsewhere(uint32_t ch);
 int MineNow(uint32_t* chars, int* kinds, int cap);
 bool ShooterRunHere(const float* at);  // an enemy's rocket or launched grenade from there is this copy's to send
-std::string OwnerLines();              // the test channel's "owners"
+std::string OwnerLines();
+std::string RoomLines();              // the test channel's "owners"
 void LogicTick(X86Context& ctx);  // after the logic tick 0x1E7FF0: puppets made and let go
 void Died(uint64_t name);         // a puppet of that spawner died here: the host's states of just before do not remake it
 void LevelReset();
 bool IsBody(uint32_t ch);  // the partner's body: no world event, no puppet
+uint64_t BodyGun();       // blackquest: the name of the gun the current partner's body is shown holding (0 its own)
 int BodyOf(uint32_t ch);   // blackquest: whose body it is (the partner's player number), -1 none
 uint32_t Body();           // the partner's body's character, 0 when none
 bool NearBody(const float* p, float r);  // blackquest: near any partner's body (its own projectiles are dropped)

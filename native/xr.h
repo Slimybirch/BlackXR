@@ -16,8 +16,10 @@ namespace xr {
 // render thread, before Vulkan: loader, instance, system. False: no headset, stay flat
 bool Init();
 bool Active();
+bool Focused();     // the headset's input is this app's: no system menu over it, worn
+bool Short();  // any thread: the headset hardly waits on us, a late frame is near (held 10 s)
 float DisplayHz();  // the headset's frame rate (72 before the first frame)
-float TakeWaitShare();  // the headset's wait over its frame period, on average since the last call
+uint32_t MissedFrames();  // display periods with no new frame of ours since the last call
 void SetEyesDrawn(int mask);  // render thread, before EndFrame: 1 left, 2 right, 3 both
 
 // Vulkan made through the runtime (XR_KHR_vulkan_enable2): it adds the extensions it needs and picks the GPU

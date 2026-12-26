@@ -25,6 +25,7 @@
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
 #include "common/translations.h"
+#include "game/coop_voice.h"
 #include "game/weapons.h"
 #include "xr.h"
 
@@ -63,7 +64,6 @@ void StepStickMode(int step);
 // native/dynamic_resolution.cpp: the render resolution in use, percent of the screen's
 namespace dynres {
 uint32_t Percent();
-bool AltEyes();
 }  // namespace dynres
 
 // native/update.cpp: the activity asks GitHub for a newer release and says what it found
@@ -283,7 +283,7 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold, kAutoUpdate, kVrTurn, kVrGrip, kVrReload, kVrTotest, kVrGunstock, kVrGunAngle,
              kVrStockHeight, kVrTurnSpeed, kVrViewHeight, kVrHdTextures, kVrVignette, kVrSeated,
-             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrAltEyes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrPause, kVrLighting, kVrSharpening,
+             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrMic, kVrVoiceVolume, kVrPause, kVrLighting, kVrSharpening, kMenuVideos,
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
@@ -370,6 +370,9 @@ constexpr Row kVrRows[] = {
     {Kind::Heading, -1, "WEAPONS"},
     {Kind::Value, kVrAkMirror, "AK-47"},
     {Kind::Value, kVrElbows, "ELBOW TRACKING"},
+    {Kind::Heading, -1, "CO-OP VOICE CHAT"},
+    {Kind::Value, kVrMic, "MICROPHONE"},
+    {Kind::Value, kVrVoiceVolume, "VOICE VOLUME"},
     {Kind::Heading, -1, "TESTING"},
     {Kind::Value, kVrTotest, "TEST CHECKLIST"},
 };
@@ -398,9 +401,9 @@ constexpr Row kVrGraphicsRows[] = {
     {Kind::Value, kVrRefresh, "REFRESH RATE"},
     {Kind::Value, kRenderResolution, "RENDER RESOLUTION"},
     {Kind::Value, kVrDynamicRes, "DYNAMIC RESOLUTION"},
-    {Kind::Value, kVrAltEyes, "EYES DRAWN"},
     {Kind::Value, kDrawDistance, "DRAW DISTANCE"},
     {Kind::Value, kVrHdTextures, "TEXTURES"},
+    {Kind::Value, kMenuVideos, "MENU VIDEOS"},
 #ifndef __ANDROID__
     // pcvr / steam frame only: the quest draws no sun and moon lighting
     {Kind::Value, kVrLighting, "LIGHTING"},
@@ -783,6 +786,15 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             if (step) o.vr_screen_shake = !o.vr_screen_shake;
             std::snprintf(text, sizeof(text), o.vr_screen_shake ? "ON (A LITTLE LESS)" : "OFF");
             return true;
+        case kMenuVideos: {
+            // blackquest (user 2026-12-24): the films behind the menus, or none (hooks.cpp SkipVideo)
+            // (a stopped film isn't begun again till the menus load anew)
+            static bool stopped = false;
+            stopped |= !o.menu_videos;
+            if (step) o.menu_videos = !o.menu_videos;
+            std::snprintf(text, sizeof(text), !o.menu_videos ? "OFF" : stopped ? "ON (NEXT START)" : "ON");
+            return true;
+        }
         case kVrAkMirror:
             // blackquest (user 2026-12-18): the AK's handle and port on the right as the real rifle's, or as the game has it
             if (step) o.vr_ak_original = !o.vr_ak_original;
@@ -792,6 +804,16 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             // blackquest (user 2026-12-18): the elbows from the headset's body tracking (a little of its processor), or placed
             if (step) o.vr_elbow_tracking = !o.vr_elbow_tracking;
             std::snprintf(text, sizeof(text), o.vr_elbow_tracking ? "BODY TRACKING" : "OFF (PLACED)");
+            return true;
+        case kVrMic:
+            // the co-op page's own mic button, for in a mission (coop_voice.cpp)
+            if (step) coop::voice::PressMic();
+            std::snprintf(text, sizeof(text), "%s", o.coop_mic_muted ? "MUTED" : coop::voice::MicState() == coop::voice::Mic::Off
+                          ? "ON (IN A CO-OP GAME)" : coop::voice::MicText(coop::voice::MicState()));
+            return true;
+        case kVrVoiceVolume:
+            if (step) o.coop_voice_volume = uint32_t(StepRange(int(o.coop_voice_volume), 0, 200, 10, step));
+            std::snprintf(text, sizeof(text), "%u%%", o.coop_voice_volume);
             return true;
         case kVrLighting:
             // blackquest (user 2026-12-20): the sun and moon lighting with its shadows, or the game's own light
@@ -807,14 +829,6 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
         case kVrPause:
             std::snprintf(text, sizeof(text), "CLICK BOTH STICKS TOGETHER");
             return true;
-        case kVrAltEyes: {
-            // blackquest (user 2026-12-08, Black-VR's way): both eyes every frame, or in turns (one a frame) when even
-            // the lowest dynamic resolution can't hold the rate, or always in turns
-            static const char* kAlt[] = {"BOTH EVERY FRAME", "IN TURNS WHEN HEAVY", "ALWAYS IN TURNS"};
-            if (step) o.vr_alt_eyes = (o.vr_alt_eyes + 3 + uint32_t(step)) % 3;
-            std::snprintf(text, sizeof(text), "%s%s", kAlt[o.vr_alt_eyes % 3], dynres::AltEyes() ? " (NOW IN TURNS)" : "");
-            return true;
-        }
         case kVrDynamicRes:
             // blackquest (user 2026-12-07: low fps in a big fight): the render resolution lowered while frames run late,
             // back up to RENDER RESOLUTION once they hold (native/dynamic_resolution.cpp), or kept as it is

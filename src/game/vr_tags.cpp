@@ -92,7 +92,9 @@ void VrTagsUi() {
         float top = (H - ns.y - ls.y - (bar ? kBarH + kBarGap : 0)) / 2;
         ImGui::SetWindowFontScale(scale);
         ImGui::SetCursorPos(ImVec2((W - ns.x) / 2, top));
-        ImGui::PushStyleColor(ImGuiCol_Text, t.enemy ? IM_COL32(250, 95, 80, 255) : IM_COL32(245, 245, 245, 255));
+        ImGui::PushStyleColor(ImGuiCol_Text, t.enemy     ? IM_COL32(250, 95, 80, 255)
+                                             : t.talking ? IM_COL32(110, 230, 100, 255)  // (voice chat)
+                                                         : IM_COL32(245, 245, 245, 255));
         ImGui::TextUnformatted(t.name);
         ImGui::PopStyleColor();
         ImGui::SetWindowFontScale(30.0f / em);

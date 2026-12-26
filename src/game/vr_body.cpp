@@ -70,7 +70,8 @@ void MagnumTrigger(input::Pad& pad) {
         fired = false, g_magnum_hammer.store(0, std::memory_order_relaxed);
         return;
     }
-    constexpr float kBreak = 0.9f, kReset = 0.45f, kSlack = 0.08f;  // (the pull's first 8% moves nothing, as a real one)
+    // (it broke at 0.9 and a quick pull that stopped short of it didn't fire: 0.6, user 2026-12-25)
+    constexpr float kBreak = 0.6f, kReset = 0.4f, kSlack = 0.08f;  // (the pull's first 8% moves nothing, as a real one)
     const float t = pad.analog[7] / 255.0f;
     if (fired && t < kReset) fired = false;
     else if (!fired && t >= kBreak) fired = true, TestEvent("magnum_double_action");
@@ -526,6 +527,9 @@ void VrPad(input::Pad& pad) {
     }
 }
 
+// the next look turned to face that way (degrees, the game's yaw), whichever way the head is (onslaught.cpp)
+std::atomic<float> g_face{1e9f};
+void VrFace(float yaw) { g_face = yaw; }
 }  // namespace game
 
 // the player's look before the game builds its view from it (0x1E5FE1 in FUN_001E5FA0; ebx the character, its
@@ -585,6 +589,8 @@ void VrLook(X86Context& ctx, uint8_t*) {
         g.pitch_sign = -g.pitch_sign;
         LOGR("vr look: the game's pitch runs the other way, sign %.0f", g.pitch_sign);
     }
+    // (the shooting range puts the player facing down range: the way the head faces now is that one)
+    if (const float face = g_face.exchange(1e9f); face < 1e8f) g.body = face - yaw * kDeg;
     game_yaw = g.body + yaw * kDeg;
     // (the shot's view kick, player +0x4C4: the game takes it off the pitch before this hook and puts it back after
     // (0x1E5FCD / 0x1E5FF1), so writing the head's pitch here leaves the view without it. 2026-11-27: taking it off

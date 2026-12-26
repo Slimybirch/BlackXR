@@ -20,4 +20,7 @@ void Init(const std::filesystem::path& cache_dir);
 // the SPIR-V of hlsl's entry point, named "main" in the module; false after logging why
 bool Compile(const std::string& hlsl, const char* entry, Stage stage, uint64_t hash, std::vector<uint32_t>& spirv);
 
+// a compiled one by its hash, from the cache only
+bool Load(uint64_t hash, std::vector<uint32_t>& spirv);
+
 }  // namespace vkshader

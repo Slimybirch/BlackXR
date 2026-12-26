@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "game/dev_file.h"
 #include "app/app.h"
 #include "common/options.h"
 #include "core/log.h"
@@ -42,6 +43,7 @@ void CueAdpcm(const uint8_t* p, uint32_t len, uint32_t rate, float gain);  // on
 void Mute(uint32_t len, uint32_t rate, int slot);  // a game sample not played (mixer.cpp; two slots)
 }
 namespace weapons {
+uint32_t InvBusy();  // weapons.cpp
 std::string HeldCode();  // weapons.cpp
 bool GunWaves(const std::string& code, std::vector<uint8_t>& out);  // the gun's .wdd from the disc
 bool GunDb(const std::string& code, std::vector<uint8_t>& out);     // its .db
@@ -87,6 +89,7 @@ float VrShellLean();       // vr_gun.cpp: a pinched shell's lean from the contro
 float VrPinchIn();         // vr_gun.cpp: its middle past the pinch
 bool VrForeAt(float* c);                      // vr_gun.cpp: where the off hand takes the gun (C)
 bool VrLeftOnGun();
+void VrMagnumCasesOut(int cases);             // hooks.cpp: the cylinder's fired cases fall out of its back
 void VrM203CaseOut();                         // vr_gun.cpp: the m203's spent case falls out
 void TestEvent(const std::string& name);      // vr_totest.cpp: the test checklist
 bool VrGunAway();                             // vr_grenade.cpp: a grenade in the hand or empty
@@ -586,7 +589,7 @@ bool g_spent = false;  // a bolt worked by hand, fired: the chamber empty, the b
 bool g_racking = false;
 float g_rack_from = 0;
 // each gun's slide while it's put away (a switch mustn't carry one gun's lock or pending rounds to the next)
-struct SlideKeep { bool locked = false, spent = false; uint16_t pending = 0; };
+struct SlideKeep { bool locked = false, spent = false; uint16_t pending = 0; int cases = 0; };
 std::map<std::string, SlideKeep> g_kept;
 std::atomic<bool> g_manual{false};  // the held gun is reloaded by hand
 // the revolver (user): the gun hand's A lets the cylinder go (the latch); it swings out on its crane with the gun
@@ -599,7 +602,8 @@ constexpr float kCylReach = 0.08f;     // the off hand this near it spins or shu
 constexpr float kCylRadius = 0.02f;    // where a swipe turns it (m): its speed over this is the spin's
 std::atomic<float> g_cyl_out{0};       // the cylinder's swing, 0 shut .. 1 out (eased: drawn by vr_gun.cpp)
 std::atomic<float> g_cyl_spin{0};      // its turn about its own axis, radians
-std::atomic<bool> g_cyl_rounds{false};  // rounds in it (drawn in its chambers)
+std::atomic<int> g_cyl_rounds{0};       // chambers with a round or a fired case in them (drawn so)
+int g_cyl_cases = 0;  // of them the fired ones: they stay in it till it's swung out, then fall out of its back
 bool g_cyl_open = false, g_cyl_latch = false;
 float g_cyl_rate = 0;  // spin, rad/s
 // reloaded by the game still: launchers (phase 5 later) and the magnum (a revolver's speed loader: the user's, not
@@ -874,6 +878,18 @@ bool VrMagInHand() {
     int s = g_state.load(std::memory_order_relaxed);
     return s == 2 || s == 3;
 }
+// tests (coop_control.cpp): the cylinder worked without hands; the gun's rounds and the game's state of it
+std::atomic<int> g_dev_cyl{0};
+void VrDevCylinder(int step) { g_dev_cyl.store(step); }
+std::string VrDevRounds() {
+    Ammo a;
+    if (!ReadAmmo(a)) return "no gun\n";
+    char b[200];
+    std::snprintf(b, sizeof b, "clip=%u reserve=%u size=%u waiting=%u state=%u anim=%X clock=%.3f cyl=%.2f chambers=%d cases=%d ours=%d\n",
+                  G<uint16_t>(a.ammo + a.clip), G<uint16_t>(a.reserve), a.size, g_pending, R32(a.ctrl + kCtrlState),
+                  weapons::InvBusy(), G<float>(a.ctrl + kCtrlShotClock), g_cyl_out.load(), g_cyl_rounds.load(), g_cyl_cases, g_state.load());
+    return b;
+}
 // the revolver (vr_gun.cpp draws it): its cylinder's swing (0 shut .. 1 out), its turn, rounds in it
 bool VrRevolver() {
     std::lock_guard lock(g_lock);
@@ -881,7 +897,7 @@ bool VrRevolver() {
 }
 float VrCylOut() { return g_cyl_out.load(std::memory_order_relaxed); }
 float VrCylSpin() { return g_cyl_spin.load(std::memory_order_relaxed); }
-bool VrCylRounds() { return g_cyl_rounds.load(std::memory_order_relaxed); }
+int VrCylRounds() { return g_cyl_rounds.load(std::memory_order_relaxed); }
 // the held gun is fed a shell at a time (vr_gun.cpp: its shell hidden but in the hand, fingers pinching)
 bool VrShellGun() {
     std::lock_guard lock(g_lock);
@@ -1560,10 +1576,10 @@ void VrReloadTick() {
     }
     if (now_code != code) {
         // a weapon switch: its magazine is in it; the slide as that gun was left
-        if (!code.empty()) g_kept[code] = {g_locked, g_spent, g_pending};
+        if (!code.empty()) g_kept[code] = {g_locked, g_spent, g_pending, g_cyl_cases};
         code = now_code;
         SlideKeep k = g_kept.count(code) ? g_kept[code] : SlideKeep{};
-        g_locked = k.locked, g_spent = k.spent, g_pending = k.pending;
+        g_locked = k.locked, g_spent = k.spent, g_pending = k.pending, g_cyl_cases = k.cases;
         g_slide = g_locked ? 1.0f : 0.0f;
         g_racking = false;
         g_seating = false;
@@ -1639,7 +1655,7 @@ void VrReloadTick() {
         static std::set<std::string> seen;
         const double t = weapons::LevelSeconds();
         if (t >= 0 && (level_t < 0 || t < level_t)) {
-            seen.clear(), g_kept.clear();
+            seen.clear(), g_kept.clear(), g_cyl_cases = 0;
             g_locked = g_spent = false, g_pending = 0, g_slide = 0;
             last_clip = clip;
         }
@@ -1666,7 +1682,7 @@ void VrReloadTick() {
     static const bool dev_semi = std::filesystem::exists(app::ExeDir() / "dev_semi");
     if (dev_semi && !semi.count(code)) semi[code] = true;
     // dev_dumpkind: the held gun's ammo kind's words, and its controller's, as floats and hex, once a gun
-    if (std::filesystem::exists(app::ExeDir() / "dev_dumpkind")) {
+    if (DevFile("dev_dumpkind")) {
         static std::string dumped;
         if (dumped != code) {
             dumped = code;
@@ -1738,6 +1754,16 @@ void VrReloadTick() {
         quick = now_ms - last_shot < 800 ? quick + 1 : 1;
         last_shot = now_ms;
         if (semi[code] && quick >= 3) TestEvent("spas_rapid");
+    }
+    if (g_parts.revolver) {
+        if (g_state == 0 && !g_cyl_open && clip < last_clip)
+            g_cyl_cases = std::min(g_cyl_cases + int(last_clip - clip), int(a.size));
+        if (clip > a.size) {
+            // (the game gave it its whole ammunition as one load, 300 in a cylinder of six: the rest to the reserve)
+            LOGR("vr reload: %s held %u in its cylinder of %u, the rest to the reserve", code.c_str(), clip, a.size);
+            reserve = uint16_t(std::min<uint32_t>(reserve + clip - a.size, 0xFFFF));
+            clip = uint16_t(a.size);
+        }
     }
     if (g_parts.bolt && g_state == 0 && !g_racking && clip < last_clip) {
         if (g_parts.launcher) {
@@ -2039,24 +2065,24 @@ void VrReloadTick() {
     chest_was = chest;
     g_near_rack = near_rack || g_racking || near_mag || chest || m249_near || g_m249_held.load() != 0;
     // dev_magfresh: 8 s into this gun a fresh magazine is in the off hand, the old one still in (to see both)
-    if (!fresh_done && state == 0 && std::filesystem::exists(app::ExeDir() / "dev_magfresh") &&
+    if (!fresh_done && state == 0 && DevFile("dev_magfresh") &&
         std::chrono::duration<float>(std::chrono::steady_clock::now() - since).count() > 8)
         fresh_done = true, state = 3, grab_was = true;
     // dev_maghand: 2 s after an eject a magazine is in the off hand (to see it held, and the dropped one land)
-    if (state == 1 && VrMagOutSeconds() > 2 && std::filesystem::exists(app::ExeDir() / "dev_maghand")) state = 2;
+    if (state == 1 && VrMagOutSeconds() > 2 && DevFile("dev_maghand")) state = 2;
     // (a shotgun: a shell taken into the hand at once, from the reserve, while the gun has room: to look at the pinch)
     if (state == 0 && g_parts.shells && !g_parts.launcher && reserve > 0 && clip < a.size &&
-        std::filesystem::exists(app::ExeDir() / "dev_maghand"))
+        DevFile("dev_maghand"))
         state = 2;
-    if (state == 2 && std::filesystem::exists(app::ExeDir() / "dev_maghand")) grab = true, grab_was = true;
+    if (state == 2 && DevFile("dev_maghand")) grab = true, grab_was = true;
     // dev_racksound: 10 s into this gun its rack's sounds, pull then release half a second later (to hear them)
-    if (std::filesystem::exists(app::ExeDir() / "dev_racksound")) {
+    if (DevFile("dev_racksound")) {
         float t = std::chrono::duration<float>(std::chrono::steady_clock::now() - since).count();
         if (!rs_pull && t > 10) rs_pull = true, PlayRack(code, false);
         if (!rs_rel && t > 10.5f) rs_rel = true, PlayRack(code, true);
     }
     // dev_magslide: 2 s after an eject the magazine comes back on the well's line (below)
-    if (state == 1 && VrMagOutSeconds() > 2 && std::filesystem::exists(app::ExeDir() / "dev_magslide")) state = 2;
+    if (state == 1 && VrMagOutSeconds() > 2 && DevFile("dev_magslide")) state = 2;
     // no magazine in the gun: no rounds in it either (anything the game refilled goes back to the reserve)
     if (state != 0 && clip && !g_parts.shells && !g_parts.revolver) {
         reserve = uint16_t(std::min<uint32_t>(reserve + clip, 0xFFFF));
@@ -2125,6 +2151,13 @@ void VrReloadTick() {
             if (rph == 9) dev_spin = true;
             if (rph == 15) dev_shut = true;
         }
+        // tests (coop_control.cpp "cylinder"): 1 the latch and out, 2 a loader taken and seated, 3 shut
+        static int dev_seat = 0;
+        const int dev_cyl = g_dev_cyl.exchange(0);
+        if (dev_cyl == 1) latch_edge = dev_open = true;
+        if (dev_cyl == 2 && g_cyl_open && state == 0 && reserve > 0) state = 2, grab_was = true, dev_seat = 60;
+        if (dev_cyl == 3) dev_shut = true;
+        if (dev_seat > 0) dev_seat--, grab = state == 2, rev_dev_seat = state == 2 && dev_seat < 30;
         if (rph >= 4 && rph < 8 && state == 2) grab = true;
         if (latch_edge && !g_cyl_open) {
             g_cyl_latch = true;
@@ -2218,7 +2251,14 @@ void VrReloadTick() {
         }
         float out = g_cyl_out, want = g_cyl_open ? 1.0f : 0.0f;
         g_cyl_out = out + (want - out) * std::min(dt * 12, 1.0f);
-        g_cyl_rounds = clip + g_pending > 0;
+        if (g_cyl_open && g_cyl_out > 0.9f && g_cyl_cases > 0) {
+            // out: the fired cases fall out of its back, what's not fired stays (user 2026-12-25)
+            LOGR("vr reload: %s %d fired cases out of the cylinder, %u rounds left in it", code.c_str(), g_cyl_cases, g_pending);
+            VrMagnumCasesOut(g_cyl_cases);
+            g_cyl_cases = 0;
+            TestEvent("cyl_cases_out");
+        }
+        g_cyl_rounds = std::min(int(clip + g_pending) + g_cyl_cases, int(a.size));
         if (rph >= 6 && rph < 8 && state == 2) rev_dev_seat = true;
     } else {
         g_cyl_open = g_cyl_latch = false, g_cyl_out = 0, g_cyl_rate = 0;
@@ -2274,7 +2314,7 @@ void VrReloadTick() {
         if (g_parts.launcher) TestEvent(g_parts.take == kTakeShoulder ? "rocket_taken" : "grenade_taken:" + code);
         else if (g_parts.shells) TestEvent("shell_taken");
         if (g_parts.revolver) TestEvent("loader_taken");
-    } else if (state == 3 && !grab && !std::filesystem::exists(app::ExeDir() / "dev_magfresh")) {
+    } else if (state == 3 && !grab && !DevFile("dev_magfresh")) {
         // let go of the fresh one with the old still in: it goes back (nothing taken)
         state = 0;
     } else if (state == 3) {
@@ -2324,9 +2364,9 @@ void VrReloadTick() {
         g_insert = -1;  // dev_shells: in the hand
     } else if (state == 2 && dev_phase == 1) {
         g_insert = 0.06f;  // dev_shells: held out along its slot
-    } else if (state == 2 && std::filesystem::exists(app::ExeDir() / "dev_maghand")) {
+    } else if (state == 2 && DevFile("dev_maghand")) {
         g_insert = -1;  // dev_maghand: held, never lined up (the untracked controllers would line it up)
-    } else if (state == 2 && std::filesystem::exists(app::ExeDir() / "dev_magslide")) {
+    } else if (state == 2 && DevFile("dev_magslide")) {
         g_insert = 0.06f;  // dev_magslide: held 6 cm out along the well's line (to see the line without hands)
     } else if (state == 2) {
         // the held magazine's top at the well: within kSeatReach of the line from the well's mouth up to where the
@@ -2387,7 +2427,7 @@ void VrReloadTick() {
         }
         if (!g_well_left) dist = 1;
         if (dev_phase >= (tube ? 4 : 2) && dev_phase < (tube ? 6 : 4)) dist = 0;  // dev_shells: at the port
-        if (std::filesystem::exists(app::ExeDir() / "dev_maghand")) dist = 1;  // dev_maghand: held, never put in
+        if (DevFile("dev_maghand")) dist = 1;  // dev_maghand: held, never put in
         if (rev_dev_seat) dist = 0;  // dev_revolver: at the cylinder
         if (!g_seating && known &&
             dist < (g_parts.shells ? kShellReach : g_parts.launcher || g_parts.revolver ? (g_parts.seat_reach > 0 ? g_parts.seat_reach : kSeatReach) : kWellReach)) {
@@ -2800,7 +2840,7 @@ uint32_t VrHideReserve3(uint32_t ctrl) {
 uint32_t VrHideReserve(uint32_t ctrl) {
     if (!g_manual.load(std::memory_order_relaxed) || !R32(kWorld) || !ctrl) return 0;
     if (R32(ctrl + kCtrlOwner) != Player() || ctrl != g_ctrl.load(std::memory_order_relaxed)) return 0;
-    if (std::filesystem::exists(app::ExeDir() / "dev_dumpreload")) return 0;  // recording the game's own reload
+    if (DevFile("dev_dumpreload")) return 0;  // recording the game's own reload
     Ammo a;
     if (!ReadAmmo(a)) return 0;  // the rifle's (VrHideReserve2: the M203's)
     static bool told = false;

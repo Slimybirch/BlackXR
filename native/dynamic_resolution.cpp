@@ -25,6 +25,10 @@ constexpr auto kWindow = std::chrono::seconds(1);            // one measure
 constexpr auto kHitch = std::chrono::milliseconds(250);      // a frame this long is a load or a pause: no measure
 constexpr auto kSettle = std::chrono::milliseconds(500);     // after a change, its own hitch is not measured
 constexpr auto kCeilingFor = std::chrono::seconds(30);       // a failed step up is not tried again this long
+// by the measures (the Quest's fights, 2026-12-23: 75% and 70% in turns every 2 to 12 s, 20 times in 7 minutes, a hitch
+// each): a step up that lasted under kFailedIn failed, and each failure doubles the time before the next
+constexpr auto kFailedIn = std::chrono::seconds(20);
+constexpr auto kCeilingMax = std::chrono::seconds(240);
 constexpr uint32_t kStep = 5;                                // percent, as the RENDER RESOLUTION row steps
 constexpr float kLow = 0.92f;   // of the target: under this the resolution goes down
 constexpr float kHeld = 0.98f;  // and at this the target is held
@@ -34,6 +38,7 @@ std::atomic<uint32_t> g_percent{0};  // 0 until play starts it, then the resolut
 // the vulkan thread's own
 clock::time_point g_start, g_last, g_changed, g_ceiling_until;
 uint32_t g_frames = 0;
+std::chrono::seconds g_ceiling_for = kCeilingFor;
 uint32_t g_ceiling = 0;  // a step up to this or past it brought the drop back
 bool g_raised = false;   // the last change was up
 
@@ -58,24 +63,6 @@ void Change(uint32_t to, bool up, clock::time_point now) {
 // refresh rate, never above RENDER RESOLUTION (the quiet scenes look as chosen), down to the minimum
 bool Vr() { return xr::Active() && game::Opt().vr_dynamic_res; }
 bool On() { return game::Opt().dynamic_resolution || Vr(); }
-// the eyes in turns (vr, EYES DRAWN): on when a second at the lowest resolution still falls short of the rate; off
-// again once the headset waited on us over kAltBackShare of each frame for kAltBackFor in a row (both eyes, twice the
-// work, then fit), and not back on for kAltCooldown after (a scene at the edge doesn't flip each second)
-std::atomic<bool> g_alt{false};
-constexpr float kAltBackShare = 0.55f;
-constexpr int kAltBackFor = 3;
-constexpr auto kAltCooldown = std::chrono::seconds(4);
-int g_alt_easy = 0;
-clock::time_point g_alt_left;
-// (user 2026-12-18: steady it; the quest log flipped turns/both every 3-8 s, a hitch each time) Black-VR's ceiling
-// (MIT): both eyes again that fell short within kAltFailedIn isn't tried for g_alt_backoff, doubled each time it fails
-// again up to kAltBackoffMax, back to kAltBackoffMin once both eyes held for kAltSettled
-constexpr auto kAltFailedIn = std::chrono::seconds(8), kAltSettled = std::chrono::seconds(60);
-constexpr auto kAltBackoffMin = std::chrono::seconds(30), kAltBackoffMax = std::chrono::seconds(240);
-clock::duration g_alt_backoff = kAltBackoffMin;
-clock::time_point g_alt_hold_until;
-bool AltEyes() { return g_alt.load(std::memory_order_relaxed); }
-
 // in vr no lower than 80% of RENDER RESOLUTION, a step at a time (user 2026-12-07: down to 40% it looked terrible)
 uint32_t VrFloor(uint32_t base) { return std::min(base, (base * 4 / 5 + kStep - 1) / kStep * kStep); }
 
@@ -84,7 +71,6 @@ uint32_t VrFloor(uint32_t base) { return std::min(base, (base * 4 / 5 + kStep - 
 float Fit(uint32_t p, float ms, float budget) {
     return float(p) * std::sqrt(std::max(budget / std::max(ms, 0.1f) - 0.2f, 0.0f) / 0.8f);
 }
-int g_alt_short = 0;  // seconds in a row that only the eyes in turns would help
 
 uint32_t Percent() {
     const game::Options& o = game::Opt();
@@ -125,62 +111,12 @@ void Frame() {
     // that fits, in one step (each step remakes the targets, a hitch). The cpu late: the resolution kept, it wouldn't help
     float gpu = 0, cpu = 0;
     const bool measured = perf::Governed() && Vr() && perf::Take(gpu, cpu);
-    const float both = 1 + 0.9f * (2 / perf::EyesDrawn() - 1);  // both eyes' cost over the measured one (1.9 with one)
     const float period = xr::DisplayHz() > 0 ? 1000.0f / xr::DisplayHz() : 0;
     const bool gpu_late = !measured || gpu > period * 0.80f;
     // short with neither late: a load or a hitch, nothing here helps it (the Quest's first fight, 2026-12-23: one while the
-    // mission loaded, the gpu idle for 64% of the frame, put the eyes in turns for all of it)
+    // mission loaded, the gpu idle for 64% of the frame)
     const bool cpu_late = !measured || cpu > period * 0.75f;
-    if (measured && !gpu_late && !cpu_late && fps < xr::DisplayHz() * kLow) {
-        g_alt_short = 0;
-        return;
-    }
-    uint32_t back_to = 0;
-    if (xr::Active()) {
-        const uint32_t mode = o.vr_alt_eyes % 3;
-        const float wait = xr::TakeWaitShare();  // the headset's wait, of its frame period, over this second
-        const float rate = xr::DisplayHz();
-        bool alt = g_alt.load();
-        if (mode == 0) alt = false;
-        else if (mode == 2) alt = true;
-        else if (!alt) {
-            const uint32_t floor_p = Vr() ? VrFloor(app::Get().render_percent) : 0;
-            if (g_alt_left != clock::time_point{} && now - g_alt_left > kAltSettled) g_alt_backoff = kAltBackoffMin;
-            const bool only = fps < rate * kLow && (!Vr() || Percent() <= floor_p || !gpu_late);
-            g_alt_short = only ? g_alt_short + 1 : 0;
-            if (only && g_alt_short >= (measured ? 2 : 1) && now - g_alt_left > kAltCooldown) {
-                alt = true;
-                if (g_alt_left != clock::time_point{} && now - g_alt_left < kAltFailedIn) {
-                    g_alt_hold_until = now + g_alt_backoff;
-                    LOGR("dynres: both eyes fell short again: the eyes in turns for %lld s at least",
-                         (long long)std::chrono::duration_cast<std::chrono::seconds>(g_alt_backoff).count());
-                    g_alt_backoff = std::min<clock::duration>(g_alt_backoff * 2, kAltBackoffMax);
-                }
-            }
-        } else {
-            // (measured: both eyes, close to twice the work, fit the frame. The right eye's cpu is under half the left's)
-            // (at a lower resolution if that's what it takes: each eye at half the rate looks worse than a few percent less)
-            const uint32_t base_p = app::Get().render_percent;
-            const uint32_t fit = measured ? Floor(uint32_t(std::min(Fit(p, gpu * both, period * 0.86f), 1000.0f))) : 0;
-            const bool fits = measured ? fit >= VrFloor(base_p) && cpu * (1 + (both - 1) * 0.55f) < period * 0.85f : wait > kAltBackShare;
-            if (measured && fits) back_to = std::min(fit, p);
-            g_alt_easy = fits ? g_alt_easy + 1 : 0;
-            if (g_alt_easy >= kAltBackFor && now >= g_alt_hold_until) alt = false, g_alt_left = now;
-        }
-        if (alt != g_alt.load()) {
-            g_alt_easy = 0;
-            g_alt.store(alt);
-            g_alt_short = 0;
-            LOGR("dynres: the eyes %s (%.0f fps of %.0f, waited %.0f%% of a frame, %u%%)", alt ? "in turns" : "both every frame",
-                 fps, rate, wait * 100, Percent());
-        }
-        if (!alt && back_to && back_to < p && g_alt_left == now) {
-            Change(back_to, false, now);
-            return;
-        }
-    } else {
-        g_alt.store(false);
-    }
+    if (measured && !gpu_late && !cpu_late && fps < xr::DisplayHz() * kLow) return;
     float target = Vr() ? xr::DisplayHz() : float(std::max(o.dynamic_target_fps, 1u));
     uint32_t lo = std::min(o.dynamic_min_percent, o.dynamic_max_percent), hi = o.dynamic_max_percent;
     if (Vr()) hi = app::Get().render_percent, lo = VrFloor(hi);
@@ -192,9 +128,11 @@ void Frame() {
         else if (Vr()) to = p - kStep;  // (gently: a step a second)
         to = std::clamp(std::min(to, p - kStep), lo, hi);
         // a step up that the drop followed straight away: that resolution is too much for now
-        if (g_raised && now - g_changed < kWindow * 3) {
+        if (g_raised && now - g_changed < (measured ? kFailedIn : kWindow * 3)) {
             g_ceiling = p;
-            g_ceiling_until = now + kCeilingFor;
+            if (measured && now - g_ceiling_until > kCeilingMax) g_ceiling_for = kCeilingFor;  // (long since the last)
+            g_ceiling_until = now + g_ceiling_for;
+            if (measured) g_ceiling_for = std::min(g_ceiling_for * 2, kCeilingMax);
         }
         Change(to, false, now);
         return;

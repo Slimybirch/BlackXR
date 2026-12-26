@@ -1,4 +1,26 @@
-- All: the Remington's pump is gripped on the pump itself; before, its grab point was in the air ahead of it
-- Quest: SHARPENING in the VR graphics settings: the headset's own, OFF, NORMAL or STRONG
-- All: melee hits land: the whole swing counts, and it reaches as far as the gun does
-- All: the M249's cover, belt and charging handle are much easier to grab when it's their turn, and the box no longer comes out by accident
+- Co-op: enemies no longer go missing for the second player when many bodies lie around: the oldest corpses make room for the living
+- Co-op: fixed a crash that could hit the second player on coming back from the menu
+- All: the Walther's scope picture sits on the scope itself, and shots go where its crosshair points
+- Co-op: your partner's gun now sits in their hands and points where they really aim, for every gun, with the off hand on the gun when they hold it there
+- Co-op: a partner's gun the mission doesn't normally have now shows as itself instead of their last one
+- EYES DRAWN is gone from the settings: both eyes are drawn every frame. This also fixes the menu flickering after a heavy level on the Quest
+- New setting, VR SETTINGS > GRAPHICS > MENU VIDEOS: turn off the videos playing behind the menus
+- New: SHOOTING RANGE on the title menu. Every gun hangs on a wall to take by hand, with steel targets from 10 to 50 m that swing and ring, bottles, cans and glass to break, fuel drums, cars and ammo crates that blow up and set each other off, spare ammo that never runs out and a score line. Good for learning the reloads with nobody shooting back
+- Co-op voice chat: starts by itself when a player joins the room, on Quest, PCVR and Steam Frame together. Mute your mic or any player beside the names on the CO-OP page, or your mic in VR SETTINGS during a mission; Quest asks for the microphone the first time. Everyone who wants to talk needs this version
+- New, more detailed stocks for the M16, M16+M203 and G36C, painted to match the gun with the original textures and the HD pack
+- The M249's and WA2000's right sides match their left sides, with no gaps, and match the HD pack
+- PCVR: the renderer does about 40% less work per frame in a fight, and in heavy fights no longer lowers the resolution when the graphics card isn't what's late
+- Co-op: partners and enemies move smoothly between network updates, also on a poor connection
+- Fewer hitches: shader pipelines from earlier sessions are prepared at start, and their cache is saved in the background
+- A more realistic para stock for the M249, painted to match the gun with the original textures and the HD pack
+- Quest: steadier frame rate in fights, with far fewer hitches, and the resolution no longer goes up and down every few seconds
+- The M249 has its stock on the floor, on the range's wall and in other people's hands too
+- Guns on the floor, on the range's wall and in enemies' and partners' hands are now as detailed as the ones you hold, with the same textures
+- The magnum kicks on every shot, with no game animation taking over the hand
+- The magnum fires one shot per trigger pull, as fast as you pull
+- The magnum sits in the hand at the same angle as the other pistols, no longer low and tilted
+- Swinging out the magnum's cylinder drops the fired cases out of its back
+- Shooting range: solid tables and walls, complete concrete barricades, the game's own paint tins, and the street's cars explode
+- Shooting range: hits are heard from the target you hit, and the gun wall no longer runs out of guns after many swaps
+- Shooting range: new recorded metal sounds on the steel targets, higher on the head and on small targets, and quieter with distance
+- Distant gunfire in missions now comes from the right direction

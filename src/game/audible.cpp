@@ -27,6 +27,8 @@
 #include "sound/host_voice.h"
 #include "xdk/hle.h"
 
+namespace game { bool VrPlayerWorld(float* eye, float* fwd, float* floor_y); }  // vr_gun.cpp
+
 using namespace kernel;
 using layout::kWorld;
 using layout::kWorldPlayer;
@@ -129,6 +131,14 @@ float HearScale() { return std::max(Cfg().hear, 1.0f); }
 
 void Frame() {
     if (!R32(kWorld)) return;
+    // where the player hears from; the head's in vr, else the player's own
+    float eye[3], fwd[3], floor;
+    if (!::game::VrPlayerWorld(eye, fwd, &floor)) {
+        const uint32_t p = R32(kWorld) + kWorldPlayer, c = R32(R32(kWorld) + 0x520);
+        const float a = c ? G<float>(c + 0x18) * 0.0174533f : 0;
+        std::memcpy(eye, HostPtr(p + 0xA0), 12), eye[1] += 1.6f, fwd[0] = std::sin(a), fwd[1] = 0, fwd[2] = std::cos(a);
+    }
+    sound::Ears(eye, fwd);
     WidenRanges();
     const auto now = Clock::now();
     while (!g_due.empty() && g_due.front().at <= now) {
@@ -167,7 +177,7 @@ X86_FUNC(sub_001DB860) {
     if (!world || !owner || owner == world + kWorldPlayer || coop::npcs::IsBody(owner)) return;
     const audible::Settings& cfg = audible::Cfg();
     float me[3];
-    sound::Listener(me);
+    if (!sound::Listener(me)) return;
     float at[3];
     std::memcpy(at, HostPtr(owner + 0xA0), 12);
     float d[3] = {at[0] - me[0], at[1] - me[1], at[2] - me[2]};

@@ -30,6 +30,7 @@
 #include "game/layout.h"
 #include "game/onslaught.h"
 #include "game/ragdoll.h"
+#include "game/range_objects.h"
 #include "game/weapons.h"
 #include "xdk/hle.h"
 #include "xr.h"
@@ -1851,6 +1852,7 @@ X86_FUNC(sub_001E7FF0) {
     onslaught::Tick(ctx);        // and onslaught's waves
     game::NoteInLevel();         // vr_coop.cpp: a level played (co-op: back to the CO-OP page after it)
     ragdoll::Tick(ctx, R32(kWorld) ? G<float>(R32(kWorld) + layout::kTimerDt) : 0.0f);  // blackquest: after the characters' bones are made, before they're drawn
+    range::ObjectsTick(ctx, R32(kWorld) ? G<float>(R32(kWorld) + layout::kTimerDt) : 0.0f);  // the shooting range's
 }
 
 // A kind 3 prop's state change, eax the prop; to destroyed, 0 (ret 8): from its damage 0x1E8C50 and its other hurts

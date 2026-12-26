@@ -3,6 +3,7 @@
 #include "audio/output.h"
 #include "common/options.h"
 #include "core/log.h"
+#include "game/coop.h"
 #include "host.h"
 
 namespace game {
@@ -13,7 +14,7 @@ void WaitWhileUnfocused() {
     LOGI("focus lost: paused");
     g_focus_paused = true;
     audio::SetPaused(true);
-    host::WaitForeground();
+    while (!host::WaitForeground(500)) coop::KeepAlive();  // (its partners would drop it after 5 s)
     audio::SetPaused(false);
     g_focus_pauses++;
     g_focus_paused = false;

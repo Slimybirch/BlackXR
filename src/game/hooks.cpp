@@ -9,6 +9,7 @@
 #include <cmath>
 #include <thread>
 
+#include "game/range.h"
 #include "app/app.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
@@ -33,7 +34,7 @@ void SceneDraws(int kind);
 void VrViewUsed(const float* cam);  // d3d8.cpp: the player's own camera, transform slot 5
 }
 
-namespace weapons { std::string HeldCode(); uint32_t InvBusy(); }  // weapons.cpp
+namespace weapons { std::string HeldCode(); uint32_t InvBusy(); uint32_t HeldWeapon(); }  // weapons.cpp
 namespace game {
 bool VrFireHeld();     // vr_body.cpp: the fire trigger is held
 bool VrShoulderSwitching();  // vr_body.cpp: a weapon switch over the shoulder just began
@@ -348,7 +349,36 @@ void VrShotgunCaseOut(bool live) { (live ? g_case_live_req : g_case_spent_req).f
 }  // namespace game
 // game thread, the weapons' tick: a requested case thrown with the game's own spawn (FUN_00162FE0, ecx the pool
 // [0x2D1990]+0x506D0, as the anim trigger's handler calls it at 0x1E8A94); ShellEject then puts it at the port
+static std::atomic<int> g_cyl_cases_req{0};
+static int g_cyl_case = -1;  // the chamber whose case is being spawned, -1 none
+namespace game {
+// game thread (vr_reload.cpp): the magnum's cylinder swung out with this many fired cases in it
+void VrMagnumCasesOut(int cases) { g_cyl_cases_req.store(cases); }
+}  // namespace game
+// one a tick out of the cylinder's back, each from its own chamber: the player's weapon's case data as the trigger's
+// handler reads it (0x1E8A6A: [[player+0x29C]+0xE8]+0x10; its +0x6C it throws cases, +0x6D their kind)
+static void CylinderCaseTick(X86Context& ctx) {
+    static int chamber = 0;
+    const int left = g_cyl_cases_req.load();
+    if (left <= 0) return void(chamber = 0);
+    g_cyl_cases_req.store(left - 1);
+    const uint32_t world = R32(0x2D1990), weapon = weapons::HeldWeapon();
+    auto heap = [](uint32_t v) { return v >= 0x80000000u && v < 0x84000000u; };
+    const uint32_t entry = heap(weapon) ? R32(weapon + 0xE8) : 0, data = heap(entry) ? R32(entry + 0x10) : 0;
+    if (!world || !heap(data)) return;
+    static int told = 0;
+    if (told++ < 2)
+        LOGR("vr gun: %s case data: throws %u, kind %u, its model %08X", weapons::HeldCode().c_str(), G<uint8_t>(data + 0x6C),
+             G<uint8_t>(data + 0x6D), G<uint8_t>(data + 0x6D) < 6 ? R32(world + 0x506D0 + 0x37B0 + 4u * G<uint8_t>(data + 0x6D)) : 0);
+    const uint32_t eax = ctx.eax, ecx = ctx.ecx, edx = ctx.edx, esi = ctx.esi;
+    ctx.ecx = world + 0x506D0;
+    g_cyl_case = chamber++;
+    CallGuest(ctx, 0x162FE0, {Player(), data, 0});
+    g_cyl_case = -1;
+    ctx.eax = eax, ctx.ecx = ecx, ctx.edx = edx, ctx.esi = esi;
+}
 void ShellCaseTick(X86Context& ctx) {
+    CylinderCaseTick(ctx);
     const bool spent = g_case_spent_req.exchange(0) > 0, live = g_case_live_req.exchange(0) > 0;
     if (!spent && !live) return;
     const bool go = (spent && g_case_held) || live;
@@ -451,6 +481,9 @@ void ShellEject(X86Context& ctx, uint8_t*) {
             return;
         }
     }
+    // (the magnum's: only as its cylinder's swung out; its game reload's own left as they are)
+    const bool cylinder = code == "MGN" || code == "MG5";
+    if (cylinder && g_cyl_case < 0) return;
     float pos[3], axes[12], out[3], v[3];
     for (int r = 0; r < 3; r++) std::memcpy(axes + r * 4, &G<float>(slot + 0x10 + r * 16), 16);
     if (!game::VrShellPort(pos, axes, out)) {
@@ -463,6 +496,16 @@ void ShellEject(X86Context& ctx, uint8_t*) {
     float hp[3], hv[3] = {};
     if (!game::VrHandWorld(1, hp, hv)) hv[0] = hv[1] = hv[2] = 0;
     for (int i = 0; i < 3; i++) v[i] = out[i] * speed + hv[i];
+    if (cylinder) {
+        // from its chamber (the ring's radius 11 mm), pushed out of the back, a little apart from the others
+        const float t = float(g_cyl_case) * 1.0471976f, c = std::cos(t), s = std::sin(t);
+        const float back = 0.55f + 0.06f * float(g_cyl_case % 3), apart = 0.10f + 0.03f * float(g_cyl_case % 2);
+        for (int i = 0; i < 3; i++) {
+            const float side = axes[i] * c + axes[4 + i] * s;
+            pos[i] += side * 0.011f;
+            v[i] = out[i] * back + side * apart + hv[i];
+        }
+    }
     for (int r = 0; r < 3; r++) std::memcpy(&G<float>(slot + 0x10 + r * 16), axes + r * 4, 12);
     std::memcpy(&G<float>(slot + 0x40), pos, 12);
     std::memcpy(&G<float>(slot + 0x50), v, 12);
@@ -672,7 +715,8 @@ X86_FUNC(sub_001EEFD0) {
         const std::string code = weapons::HeldCode();
         const bool own_rules = code == "SHG" || code == "SH5" || code == "RM1" || code == "RM5" || code == "RPG" ||
                                code == "GRL" || code == "BNS";
-        const uint32_t limit = m == 1 ? 3 : m == 2 ? 1 : 0;
+        // (the magnum's record says full auto, 0: held, it fired on; one a pull, user 2026-12-25)
+        const uint32_t limit = code == "MGN" || code == "MG5" || m == 2 ? 1 : m == 1 ? 3 : 0;
         // only while the trigger stays down: held after it's let go, the wait never ran out and the gun stayed in
         // its fire state, the fire loop playing on (user 2026-12-02: the mp5's auto look stuck in burst and single)
         mode_block = held && !own_rules && limit && mode_shots >= limit;
@@ -683,7 +727,11 @@ X86_FUNC(sub_001EEFD0) {
     KeptAmmo kept = KeepAmmo(weapon);
     uint32_t rounds = Rounds(weapon);
     __imp__sub_001EEFD0(ctx, base);
-    bool shot = Rounds(weapon) < rounds;
+    // (signed: the record's count of all its rounds isn't kept with ours reloaded by hand and goes through 0 to
+    // 0xFFFFFFFF: that shot wasn't seen as one, and the magnum's fourth kept the game's 1.8 s wait and its whole fire
+    // animation, user 2026-12-25)
+    bool shot = int32_t(Rounds(weapon) - rounds) < 0;
+    if (shot && R32(weapon + kWeaponOwner) == Player()) range::OnShot();
     if (hidden) G<uint16_t>(hidden) = uint16_t(std::min<uint32_t>(saved + G<uint16_t>(hidden), 0xFFFF));
     if (hidden2) G<uint16_t>(hidden2) = uint16_t(std::min<uint32_t>(saved2 + G<uint16_t>(hidden2), 0xFFFF));
     if (hidden3) G<uint16_t>(hidden3) = uint16_t(std::min<uint32_t>(saved3 + G<uint16_t>(hidden3), 0xFFFF));
@@ -703,10 +751,10 @@ X86_FUNC(sub_001EEFD0) {
     uint32_t faster = std::clamp(game::Opt().rapid_fire, 1u, 4u);
     if (shot && me == Player() && wait > 0) wait /= float(faster);
     // the walther semi-automatic (user 2026-12-09): no pause for its bolt after a shot, the next as quick as a pull
-    // (the magnum's too: a shot each trigger pull, user 2026-12-09)
+    // (the magnum's too: a shot each trigger pull, user 2026-12-09; quicker still, user 2026-12-25: 0.1 s)
     if (const std::string hc = weapons::HeldCode();
         shot && me == Player() && wait > 0.15f && (hc == "SNR" || hc == "SN5" || hc == "MGN" || hc == "MG5"))
-        wait = 0.15f;
+        wait = hc[0] == 'M' ? 0.1f : 0.15f;
     if (me == Player()) ThrowGrenade(ctx, base, me);
     if (shot && me == Player()) mode_shots++;
     if (shot && me == Player()) {
@@ -1152,7 +1200,14 @@ void SkipVideo(X86Context&, uint8_t*) {
         G<float>(movie + kMovieClockStep) = G<float>(game_object + kGameClockStep);
     }
     // the room's folder shows the menus without their background film (the user): stopped as it plays
-    if (background && state >= 2 && state <= kFilmPlaying && room::Shown()) G<uint8_t>(player + kFilmStop) = 1;
+    // (or none at all: MENU VIDEOS off)
+    if (background && state >= 2 && state <= kFilmPlaying && (room::Shown() || !game::Opt().menu_videos)) {
+        static uint32_t stops = 0;
+        static uint32_t was = ~0u;
+        if (!G<uint8_t>(player + kFilmStop) && (film != was || ++stops % 100 == 0))
+            LOGR("menu videos: film %u stopped in state %X (%u)", was = film, state, stops);
+        G<uint8_t>(player + kFilmStop) = 1;
+    }
     if (background || state < 2 || state > kFilmPlaying) return;
     std::string name = ReadCString(player + kFilmName, 8);
     bool intro = name.rfind("LO_", 0) == 0 || name.rfind("02_", 0) == 0;

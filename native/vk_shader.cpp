@@ -107,6 +107,8 @@ std::filesystem::path CachePath(uint64_t hash) {
     return g_dir / name;
 }
 
+}  // namespace
+
 bool Load(uint64_t hash, std::vector<uint32_t>& spirv) {
     if (g_dir.empty()) return false;
     std::ifstream f(CachePath(hash), std::ios::binary | std::ios::ate);
@@ -117,6 +119,8 @@ bool Load(uint64_t hash, std::vector<uint32_t>& spirv) {
     f.seekg(0);
     return bool(f.read(reinterpret_cast<char*>(spirv.data()), n));
 }
+
+namespace {
 
 void Store(uint64_t hash, const std::vector<uint32_t>& spirv) {
     if (g_dir.empty()) return;

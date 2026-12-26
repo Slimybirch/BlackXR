@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <string>
 
+#include "game/range.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -31,7 +32,7 @@ bool VrHudWorn();                                   // hud.cpp: the wrist hud on
 int HudPlace(X86Context& ctx, int place);           // hud.cpp
 bool VrHudMagCount(int& rounds, int& rest, int* size = nullptr);         // vr_reload.cpp: a magazine in the hand, what's in it, the rest
 std::atomic<bool> g_hud_font{false};
-bool OnslaughtGameFont() { return g_hud_font.load(std::memory_order_relaxed); }
+bool OnslaughtGameFont() { return g_hud_font.load(std::memory_order_relaxed) && !range::Active(); }
 }  // namespace game
 
 X86_EXTERN_FUNC(__imp__sub_000D84B0);

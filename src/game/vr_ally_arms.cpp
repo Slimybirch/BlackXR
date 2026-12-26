@@ -171,8 +171,9 @@ void Pose(uint32_t ch, uint32_t pose) {
 constexpr float kHandDown = 35 * 3.14159265f / 180;  // the hand's line under the controller's way (gripping it)
 constexpr float kGripToWrist = 0.07f;                // the wrist joint behind the grip point, along the hand
 constexpr float kWristMax = 75 * 3.14159265f / 180;  // the most the hand turns at the wrist off the forearm's line
-constexpr float kEaseMs = 50;                        // the hands' targets eased (30 states a second)
+constexpr float kEaseMs = 20;                        // the hands' targets eased (they come evenly now: coop_motion.h)
 constexpr float kElbowEaseMs = 70;
+constexpr float kForeRollMax = 100 * 3.14159265f / 180;  // the most the forearm rolls with a hand on the gun
 constexpr float kElbowNear = 0.22f, kElbowFar = 0.42f;  // the hand's way counts for the elbow from near to far
 
 struct ArmState {
@@ -210,10 +211,47 @@ float Square(V v, V d, V& out) {
     return vl > 1e-5f ? l / vl : 0;
 }
 
-void Arm(uint32_t bones, const int* parent, int count, int shoulder, int elbow, int wrist, float side, V grip_t, V fwd,
-         V up, ArmState& st, float dt_ms) {
-    V along = Norm(Sub(Mul(fwd, std::cos(kHandDown)), Mul(up, std::sin(kHandDown))));
-    V t = Sub(grip_t, Mul(along, kGripToWrist));
+// a frame: its rows and its place
+struct Mat { V r[3], p; };
+Mat Get(uint32_t m) { return {{Row(m, 0), Row(m, 1), Row(m, 2)}, Row(m, 3)}; }
+void Set(uint32_t m, const Mat& a) { SetRow(m, 0, a.r[0]), SetRow(m, 1, a.r[1]), SetRow(m, 2, a.r[2]), SetRow(m, 3, a.p); }
+V Out(const Mat& m, V v) { return Add(Add(Mul(m.r[0], v.x), Mul(m.r[1], v.y)), Mul(m.r[2], v.z)); }  // a way out of m's axes
+V In(const Mat& m, V v) { return {Dot(v, m.r[0]), Dot(v, m.r[1]), Dot(v, m.r[2])}; }                 // and into them
+Mat Inside(const Mat& a, const Mat& b) { return {{In(b, a.r[0]), In(b, a.r[1]), In(b, a.r[2])}, In(b, Sub(a.p, b.p))}; }  // a in b
+Mat On(const Mat& a, const Mat& b) { return {{Out(b, a.r[0]), Out(b, a.r[1]), Out(b, a.r[2])}, Add(b.p, Out(b, a.p))}; }  // back out
+
+// how far the turn from a's axes to b's goes round the unit line d
+float TwistAbout(const Mat& a, const Mat& b, V d) {
+    float r[3][3];
+    auto at = [](V v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; };
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) r[i][j] = at(b.r[0], i) * at(a.r[0], j) + at(b.r[1], i) * at(a.r[1], j) + at(b.r[2], i) * at(a.r[2], j);
+    const V w{r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]};
+    return std::remainder(2 * std::atan2(Dot(w, d), 1 + r[0][0] + r[1][1] + r[2][2]), 6.2831853f);
+}
+
+// t: the wrist's place; along: the hand's line; back: from it toward the elbow; hold: the hand's whole frame (null: its
+// line only, the roll the animation's)
+void Arm(uint32_t bones, const int* parent, int count, int shoulder, int elbow, int wrist, float side, V t, V along,
+         V back, const Mat* hold, ArmState& st, float dt_ms) {
+    {
+        // out of the arm's reach: the shoulder comes forward to it (a collarbone's turn), as a real one does
+        const float reach = Len(Sub(Row(bones + uint32_t(elbow) * 64, 3), Row(bones + uint32_t(shoulder) * 64, 3))) +
+                            Len(Sub(Row(bones + uint32_t(wrist) * 64, 3), Row(bones + uint32_t(elbow) * 64, 3))) - 0.002f;
+        const int clav = parent[shoulder];
+        const V c = Row(bones + uint32_t(clav) * 64, 3), arm = Sub(Row(bones + uint32_t(shoulder) * 64, 3), c), to = Sub(t, c);
+        const V axis = Norm(Cross(arm, to));
+        for (int i = 0; i < 3 && Len(axis) > 0.5f; i++) {  // (each turn brings it nearer by less than its arc)
+            static constexpr float kShoulderMax = 30 * 3.14159265f / 180;
+            const float over = Len(Sub(t, Row(bones + uint32_t(shoulder) * 64, 3))) - reach;
+            if (over <= 0) break;
+            const V now = Sub(Row(bones + uint32_t(shoulder) * 64, 3), c);
+            const float done = std::acos(std::clamp(Dot(Norm(arm), Norm(now)), -1.0f, 1.0f));
+            const float turn = std::min(over / std::max(Len(arm), 0.05f), kShoulderMax - done);
+            if (turn <= 0.001f) break;
+            Turn(bones, parent, count, clav, c, axis, turn);
+        }
+    }
     V s = Row(bones + uint32_t(shoulder) * 64, 3), e = Row(bones + uint32_t(elbow) * 64, 3),
       w = Row(bones + uint32_t(wrist) * 64, 3);
     float L1 = Len(Sub(e, s)), L2 = Len(Sub(w, e));
@@ -231,7 +269,7 @@ void Arm(uint32_t bones, const int* parent, int count, int shoulder, int elbow, 
     V body_way, out_way, hand_way;
     float body_k = Square(V{-side * 0.6f, -1, -0.3f}, d, body_way);
     float out_k = Square(V{-side, 0, -0.2f}, d, out_way);
-    float hand_k = Square(Sub(Sub(t, Mul(along, L2)), s), d, hand_way);
+    float hand_k = Square(Sub(Add(t, Mul(back, L2)), s), d, hand_way);
     float reach_k = std::clamp((dist - kElbowNear) / (kElbowFar - kElbowNear), 0.0f, 1.0f);
     V pole = Add(Add(Mul(body_way, body_k), Mul(out_way, out_k * (1 - body_k) * 0.8f)),
                  Mul(hand_way, 1.2f * reach_k * std::clamp(hand_k / 0.6f, 0.0f, 1.0f)));
@@ -254,9 +292,25 @@ void Arm(uint32_t bones, const int* parent, int count, int shoulder, int elbow, 
     V f0 = Norm(Sub(w, e)), f1 = Norm(Sub(t, e));
     axis = Cross(f0, f1), sn = Len(axis);
     if (sn > 1e-5f) Turn(bones, parent, count, elbow, e, Mul(axis, 1 / sn), std::atan2(sn, Dot(f0, f1)));
+    if (hold) {
+        // the hand whole, as it's on the gun; the forearm rolled with it, so the wrist's skin isn't wrung
+        const uint32_t we = bones + uint32_t(wrist) * 64;
+        const V at = Row(bones + uint32_t(elbow) * 64, 3), line = Norm(Sub(Row(we, 3), at));
+        Turn(bones, parent, count, elbow, at, line, std::clamp(TwistAbout(Get(we), *hold, line), -kForeRollMax, kForeRollMax));
+        const Mat from = Get(we);
+        Mat to = *hold;
+        to.p = from.p;
+        for (int i = wrist; i < count; i++) {
+            int j = i;
+            while (j > wrist) j = parent[j];
+            if (j == wrist) Set(bones + uint32_t(i) * 64, On(Inside(Get(bones + uint32_t(i) * 64), from), to));
+        }
+        return;
+    }
     // the hand: its line onto the controller's (along), no more than kWristMax off the forearm's
     w = Row(bones + uint32_t(wrist) * 64, 3);
-    V h0 = Norm(Row(bones + uint32_t(wrist) * 64, 0)), fore = Norm(Sub(w, Row(bones + uint32_t(elbow) * 64, 3)));
+    // (its line: the left wrist's x row, the right's y: the two aren't mirrored in this skeleton)
+    V h0 = Norm(Row(bones + uint32_t(wrist) * 64, side > 0 ? 1 : 0)), fore = Norm(Sub(w, Row(bones + uint32_t(elbow) * 64, 3)));
     V h1 = along;
     float off = std::acos(std::clamp(Dot(fore, h1), -1.0f, 1.0f));
     if (off > kWristMax) {
@@ -265,6 +319,103 @@ void Arm(uint32_t bones, const int* parent, int count, int shoulder, int elbow, 
     }
     axis = Cross(h0, h1), sn = Len(axis);
     if (sn > 1e-5f) Turn(bones, parent, count, wrist, w, Mul(axis, 1 / sn), std::atan2(sn, Dot(h0, h1)));
+}
+
+// --- the partner's gun where it's really held (user 2026-12-24) ---
+// An ally's gun is drawn by its attachment 0 (the look [char+0x258], its +8 the attachment [ctl+0x30], its world matrix
+// at +0x40): a locator fixed on the right wrist, the same for every gun. The arms' posing laid only the hand's line on
+// the controller and left its roll to the animation, so the gun riding the hand pointed 45 to 98 degrees off the real
+// barrel. The sent gun hand's frame is the gun's own (vr_gun.cpp VrHandFrameWorld: its way the barrel, aimed by both
+// hands too): the gun is laid on that, and the hand on the gun by the locator backwards. A gun's model has its origin
+// by the handle, not at the palm: per gun, from the drawn gun of the player holding it and the model's box
+struct GunFit {
+    const char* codes;  // the gold or silver one's too
+    float origin[3];    // the model's origin (the top of its handle) from the palm (the sent grip): left, up, ahead
+    float under, half;  // its fore-end's underside and half its width there, from the model's origin
+    float from, to;     // where along it the off hand's palm can be (0 0: a pistol's, round the gun hand; -1: none)
+};
+constexpr GunFit kGunFits[] = {
+    {"pst ps5", {0.028f, 0.055f, -0.005f}, 0, 0, 0, 0},
+    {"gk1 gk5", {0.028f, 0.067f, 0.008f}, 0, 0, 0, 0},
+    {"mgn mg5", {0.023f, 0.047f, 0}, 0, 0, 0, 0},
+    {"smg sm5", {0.027f, 0.047f, 0}, 0, 0, -1, -1},  // (one handed: vr_gun.cpp kGrips)
+    {"sm3 mc5", {0.027f, 0.062f, 0}, -0.008f, 0.023f, 0.17f, 0.30f},
+    {"mp1 mp5", {0.021f, 0.044f, 0.005f}, 0.002f, 0.022f, 0.23f, 0.38f},
+    {"p90 p95", {0.021f, 0.037f, -0.01f}, -0.06f, 0.019f, 0.09f, 0.14f},
+    {"ak1 ak5", {0.021f, 0.060f, 0.01f}, 0, 0.025f, 0.27f, 0.40f},
+    {"asr as5", {0.021f, 0.071f, 0}, -0.027f, 0.033f, 0.24f, 0.42f},
+    {"m16 m45", {0.021f, 0.068f, 0.02f}, -0.002f, 0.035f, 0.28f, 0.44f},
+    {"bns", {0.021f, 0.031f, 0.01f}, -0.011f, 0.031f, 0.33f, 0.50f},
+    {"shg sh5", {0.020f, 0.041f, -0.005f}, -0.027f, 0.028f, 0.26f, 0.46f},
+    {"rm1 rm5", {0.028f, 0.025f, 0.05f}, -0.023f, 0.024f, 0.31f, 0.46f},
+    {"snr sn5", {0.029f, 0.042f, 0}, -0.013f, 0.021f, 0.28f, 0.50f},
+    {"hvy hv5", {0.021f, 0.029f, 0.005f}, 0.014f, 0.032f, 0.36f, 0.55f},
+    {"grl", {0.031f, 0.033f, 0}, -0.011f, 0.037f, 0.17f, 0.35f},
+    {"rpg", {0.025f, 0.033f, 0}, -0.05f, 0.014f, 0.20f, 0.20f},  // (its second handle)
+};
+// the soldiers' own off hand on a rifle's fore-end (the G36's in their aim, read off the skeleton: the same in every
+// clip looked at): the wrist's rows in the gun's axes, and the wrist from the palm's place under the fore-end
+constexpr V kOffRows[3] = {{-0.119f, 0.050f, 0.992f}, {0.985f, 0.132f, 0.111f}, {-0.126f, 0.990f, -0.064f}};
+constexpr float kOffOut = 0.067f, kOffUnder = 0.017f, kOffBack = 0.09f;
+// and round the gun hand on a pistol: the palm to the gun's left side, the fingers ahead, down and across
+constexpr V kCupRows[3] = {{-0.424f, -0.300f, 0.855f}, {-0.129f, 0.952f, 0.270f}, {-0.895f, 0.004f, -0.442f}};
+constexpr V kCupWrist{0.075f, -0.035f, -0.055f};
+// the elbow from the wrist, in the wrist's axes, as the soldiers hold a gun
+constexpr V kElbowGun{0.06f, -0.95f, 0.29f}, kElbowOff{-0.81f, 0.43f, -0.40f}, kElbowCup{-0.80f, -0.58f, -0.10f};
+constexpr float kOffNear = 0.14f;  // a sender that doesn't tell (0.9.1 and before): the off hand this near it is on it
+struct PartnerGun {
+    bool ok = false;
+    Mat at{};        // the drawn gun, model space
+    V grip{};        // the palm on it
+    float miss = 0;  // how far short of it the arm fell
+    const GunFit* fit = nullptr;
+};
+PartnerGun g_guns[coop::kMaxPlayers];
+Mat g_hold{};  // attachment 0 in the right wrist's frame, taken once from the game's own placing
+bool g_hold_ok = false;
+
+const GunFit* FitOf() {
+    uint32_t lo, hi;
+    if (!coop::PartnerWeapon(lo, hi)) return nullptr;
+    // "bg1_ak1": the code's three letters of the name (coop_npcs.cpp PackName: base 40, twelve digits)
+    uint64_t n = coop::npcs::BodyGun();
+    if (!n) n = uint64_t(lo) | uint64_t(hi) << 32;
+    char c[4] = {};
+    for (int k = 11; k >= 4; k--, n /= 40)
+        if (const int d = int(n % 40); k <= 6) c[k - 4] = char(d >= 13 ? 'a' + d - 13 : '0' + d - 3);
+    for (const GunFit& f : kGunFits)
+        if (std::strstr(f.codes, c)) return &f;
+    return &kGunFits[0];
+}
+
+// the gun on the sent hand, and the wrist the locator would put it from
+bool GunInHand(V grip, V fwd, V up, PartnerGun& g, Mat& hold, V& back) {
+    g.fit = g_hold_ok ? FitOf() : nullptr;
+    if (!g.fit) return false;
+    const V left = Norm(Cross(up, fwd));
+    g.at = {{left, Cross(fwd, left), fwd}, grip};
+    g.grip = grip;
+    g.at.p = Add(grip, Out(g.at, {g.fit->origin[0], g.fit->origin[1], g.fit->origin[2]}));
+    hold = On(Inside({{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0, 0, 0}}, g_hold), g.at);
+    back = Norm(Out(hold, kElbowGun));
+    return true;
+}
+
+// the off hand on the gun's fore-end, as far along it as the real one is
+bool OffHandOnGun(V at, const PartnerGun& g, Mat& hold, V& back) {
+    if (!g.ok || !g.fit || g.fit->to < 0) return false;
+    const int on = coop::PartnerOffHand();
+    if (on == 0) return false;
+    // (against the gun as it's really held, not as drawn when out of the arm's reach)
+    const float along = std::clamp(In(g.at, Sub(at, g.grip)).z - g.fit->origin[2], g.fit->from, g.fit->to);
+    const bool cup = g.fit->to == 0;
+    const V palm = cup ? V{0, -0.06f, 0} : V{0, g.fit->under, along};
+    if (on < 0 && Len(Sub(Sub(In(g.at, Sub(at, g.grip)), {g.fit->origin[0], g.fit->origin[1], g.fit->origin[2]}), palm)) > kOffNear) return false;
+    const Mat rel = cup ? Mat{{kCupRows[0], kCupRows[1], kCupRows[2]}, kCupWrist}
+                        : Mat{{kOffRows[0], kOffRows[1], kOffRows[2]}, {g.fit->half + kOffOut, palm.y - kOffUnder, palm.z - kOffBack}};
+    hold = On(rel, g.at);
+    back = Norm(Out(hold, cup ? kElbowCup : kElbowOff));
+    return true;
 }
 
 void PartnerArms(uint32_t ch, uint32_t pose, int player) {
@@ -295,7 +446,9 @@ void PartnerArms(uint32_t ch, uint32_t pose, int player) {
                      double(body_eye.y), double(shift.y));
         }
     }
-    for (int hand = 0; hand < 2; hand++) {
+    PartnerGun& pg = g_guns[player];
+    pg.ok = false;
+    for (int hand : {1, 0}) {  // (the gun hand first: the off hand may be on its gun)
         ArmState& st = g_arms[player][hand];
         float at[3], fw[3], u[3];
         if (!coop::PartnerHand(hand, at, fw, u)) {
@@ -311,9 +464,27 @@ void PartnerArms(uint32_t ch, uint32_t pose, int player) {
             up = Norm(Add(st.up, Mul(Sub(up, st.up), k)));
         }
         st.grip = grip, st.fwd = fwd, st.up = up, st.at = now;
-        if (hand == 1) Arm(bones, parent, count, kShoulderR, kElbowR, kWristR, 1, grip, fwd, up, st, dt);
-        else Arm(bones, parent, count, kShoulderL, kElbowL, kWristL, -1, grip, fwd, up, st, dt);
+        V along = Norm(Sub(Mul(fwd, std::cos(kHandDown)), Mul(up, std::sin(kHandDown))));
+        V wrist = Sub(grip, Mul(along, kGripToWrist));
+        V back = Mul(along, -1);
+        Mat hold;
+        bool held = hand == 1 ? GunInHand(grip, fwd, up, pg, hold, back) : OffHandOnGun(grip, pg, hold, back);
+        const bool on_gun = held;
+        if (hand == 0 && !held) {
+            // (free: turned as its controller is, the palm to its right side)
+            const V palm = Norm(Cross(fwd, up));
+            hold = {{along, Cross(palm, along), palm}, wrist}, held = true;
+        }
+        if (on_gun) wrist = hold.p;
+        if (hand == 1) Arm(bones, parent, count, kShoulderR, kElbowR, kWristR, 1, wrist, along, back, held ? &hold : nullptr, st, dt);
+        else Arm(bones, parent, count, kShoulderL, kElbowL, kWristL, -1, wrist, along, back, held ? &hold : nullptr, st, dt);
         st.ok = true;
+        if (hand == 1 && held) {
+            // (out of the arm's reach: the gun stays in the hand, turned as it really is)
+            const V miss = Sub(Row(bones + kWristR * 64, 3), hold.p);
+            pg.at.p = Add(pg.at.p, miss);
+            pg.miss = Len(miss), pg.ok = true;
+        }
     }
     static bool told = false;
     if (!told) told = true, LOGR("coop: the partner's body %08X: arms posed to the real hands", ch);
@@ -362,81 +533,34 @@ static void FastMelee(X86Context& ctx) {
     if (told++ < 12) LOGR("weapons: melee: the player's animation step %.4f -> %.4f (state %X)", dt, dt * kMeleeFast, state);
 }
 
-// the animation update (eax the controller; dt, defer; ret 8): whose pose 0x97410 is composing
-// where the partner's gun sits against its head and hands, logged every 2 s while a partner's body is drawn (user
-// 2026-12-14: a gun held at a normal place still shows above the head to the others; the cause isn't known, so the
-// numbers come first). Model space (+y up, +z forward, +x the left, the feet the origin), after the locators are
-// placed (0x16DA0): the head and right wrist bones, then each of the controller's eight attachments' place ([ctl+0x30+4i]
-// -> a matrix, its place row at +0x30; the gun is one of them: the one near the right wrist)
-void PartnerGunLog(uint32_t anim, uint32_t ch) {
-    static int64_t next = 0;
-    int64_t now = NowMs();
-    if (now < next) return;
-    next = now + 2000;
-    uint32_t pose = R32(anim + kAnimPose), bones = pose ? R32(pose + kPoseBones) : 0;
-    if (!bones) return;
-    V X = Norm(Row(ch + 0x70, 0)), Y = Norm(Row(ch + 0x70, 1)), Z = Norm(Row(ch + 0x70, 2));
-    auto model = [&](const V& w) { V d{w.x - G<float>(ch + 0xA0), w.y - G<float>(ch + 0xA4), w.z - G<float>(ch + 0xA8)};
-                                   return V{Dot(d, X), Dot(d, Y), Dot(d, Z)}; };
-    V head = Row(bones + kHead * 64, 3), wrist = Row(bones + kWristR * 64, 3);
-    LOGR("coop: gun height: head y %.2f, right wrist %.2f %.2f %.2f (%.2f over the head)", double(head.y), double(wrist.x), double(wrist.y),
-         double(wrist.z), double(wrist.y - head.y));
-    for (int i = 0; i < 8; i++) {
-        uint32_t a = R32(anim + 0x30 + 4 * i);
-        if (a < 0x10000 || a > 0x84000000u) continue;
-        V at{G<float>(a + 0x30), G<float>(a + 0x34), G<float>(a + 0x38)};
-        V m = model(at);
-        LOGR("coop: gun height: attachment %d: place as read %.2f %.2f %.2f, in model space %.2f %.2f %.2f (%.2f over the head, %.2f from the wrist)",
-             i, double(at.x), double(at.y), double(at.z), double(m.x), double(m.y), double(m.z), double(at.y - head.y),
-             double(Len(Sub(at, wrist))));
-    }
-}
-
-// the partner's gun lower in its hands (user 2026-12-14, a screenshot: the gun drew about 4 inches above the hands, at
-// helmet height, for both players, with the sender holding it up to the face as aiming down the sights). The arms are
-// posed to the real hands, but the gun's locator sits on the wrist by the animation's own hold, which that pose
-// doesn't match. After 0x16DA0 places the eight attachments ([ctl+0x30+4i] -> rows x y z place, model space; their
-// bone numbers at [[ctl+0x50]+0x38+4i]), the one on the right wrist is put kGunDrop lower (model +y up). dev_gundrop
-// in the app folder: metres to use instead of 0.10 (0 puts it back)
-float GunDrop() {
-    static const float drop = [] {
-        float v = 0.10f;
-        std::ifstream f(app::ExeDir() / "dev_gundrop");
-        if (f) f >> v;
-        return v;
-    }();
-    return drop;
-}
-
+// 0x16DA0 puts the eight attachments ([ctl+0x30+4i] -> rows x y z place, model space) on their locators (numbers at
+// [[ctl+0x50]+0x38+4i], of locators, not bones: "the one on the right wrist's bone" put lower, 2026-12-14, never was
+// any). Slot 0 is the gun in the hand: put where its player holds it
 X86_EXTERN_FUNC(__imp__sub_00016DA0);
 X86_FUNC(sub_00016DA0) {
     uint32_t ctl = ctx.eax;
     __imp__sub_00016DA0(ctx, base);
     uint32_t ch = ctl ? R32(ctl) : 0;
     if (!ch || R32(ch + kCharType) == 2 || coop::npcs::BodyOf(ch) < 0) return;
-    uint32_t list = R32(ctl + 0x50);
-    if (!list) return;
-    static int told = 0;
-    for (int i = 0; i < 8; i++) {
-        uint32_t a = R32(ctl + 0x30 + 4 * i);
-        int bone = int(R32(list + 0x38 + 4 * i));
-        if (a < 0x10000 || a > 0x84000000u) continue;
-        if (told < 8) told++, LOGR("coop: gun height: attachment %d is on bone %d", i, bone);
-        if (bone != kWristR) continue;
-        G<float>(a + 0x34) -= GunDrop();
+    const uint32_t at = R32(ctl + 0x30), pose = R32(ctl + kAnimPose), bones = pose ? R32(pose + kPoseBones) : 0;
+    if (!at || !bones) return;
+    if (!g_hold_ok) {
+        g_hold = Inside(Get(at), Get(bones + kWristR * 64));
+        g_hold_ok = Len(g_hold.p) < 0.3f;
+    } else if (const PartnerGun& g = g_guns[coop::npcs::BodyOf(ch)]; g.ok) {
+        Set(at, g.at);
     }
 }
 
+// the animation update (eax the controller; dt, defer; ret 8): whose pose 0x97410 is composing
 X86_EXTERN_FUNC(__imp__sub_001801B0);
 X86_FUNC(sub_001801B0) {
     FastMelee(ctx);
     if (!Mode()) {  // whose bones 0x97410 makes: the partner's body's arms are posed there
         uint32_t was = g_anim;
-        uint32_t anim = ctx.eax;
         g_anim = ctx.eax;
         __imp__sub_001801B0(ctx, base);
         g_anim = was;
-        if (uint32_t ch = R32(anim); ch && R32(ch + kCharType) != 2 && coop::npcs::BodyOf(ch) >= 0) PartnerGunLog(anim, ch);
         return;
     }
     g_stat[0]++;
@@ -472,3 +596,41 @@ X86_FUNC(sub_00097410) {
     g_stat[3]++;
     Pose(ch, pose);
 }
+
+// tests (coop_control.cpp gunstate): the partner's body as drawn: its matrix, its eye's place, the joints of both arms
+// (model space), its gun's matrix (slot 0: model space and world) and the gun model
+namespace game {
+std::string DevPartnerGun() {
+    std::string s;
+    char b[1600];
+    for (int player = 0; player < coop::kMaxPlayers; player++) {
+        coop::PartnerScope scope(player);
+        uint32_t ch = coop::npcs::Body();
+        if (!ch) continue;
+        uint32_t anim = R32(ch + kCharAnim), pose = anim ? R32(anim + kAnimPose) : 0, bones = pose ? R32(pose + kPoseBones) : 0;
+        uint32_t at = anim ? R32(anim + 0x30) : 0, look = R32(ch + 0x258);
+        if (!bones || !at) continue;
+        auto v = [&](const char* name, uint32_t m, int row) {
+            V r = Row(m, row);
+            std::snprintf(b, sizeof b, " %s=%.4f,%.4f,%.4f", name, double(r.x), double(r.y), double(r.z));
+            s += b;
+        };
+        std::snprintf(b, sizeof b, "body player=%d char=%08X model=%08X", player, ch, look ? R32(look + 0xC) : 0);
+        s += b;
+        const char* rows[4] = {"x", "y", "z", "p"};
+        for (int r = 0; r < 4; r++) v((std::string("char_") + rows[r]).c_str(), ch + 0x70, r);
+        for (int r = 0; r < 4; r++) v((std::string("wrist_") + rows[r]).c_str(), bones + kWristR * 64, r);
+        for (int r = 0; r < 4; r++) v((std::string("wristl_") + rows[r]).c_str(), bones + kWristL * 64, r);
+        for (int r = 0; r < 4; r++) v((std::string("gun_") + rows[r]).c_str(), at, r);
+        for (int r = 0; r < 4; r++) v((std::string("gunw_") + rows[r]).c_str(), at + 0x40, r);
+        const struct { const char* n; int b; } j[] = {{"head", kHead}, {"shr", kShoulderR}, {"shl", kShoulderL}, {"elr", kElbowR},
+                                                      {"ell", kElbowL}, {"clr", kClavR}, {"cll", kClavL}, {"neckb", kNeckBase}, {"root", kRoot}};
+        for (const auto& k : j) v(k.n, bones + uint32_t(k.b) * 64, 3);
+        const PartnerGun& g = g_guns[player];
+        std::snprintf(b, sizeof b, " gun_ok=%d miss=%.4f", int(g.ok), double(g.miss));
+        s += b;
+        s += "\n";
+    }
+    return s;
+}
+}  // namespace game

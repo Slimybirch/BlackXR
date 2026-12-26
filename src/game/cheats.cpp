@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 
+#include "game/range.h"
 #include "common/options.h"
 #include "game/layout.h"
 #include "game/ragdoll.h"
@@ -119,7 +120,7 @@ X86_FUNC(sub_001E5FA0) {
     if (me && me == Player() && R32(me + kCharKind) == kPlayerKind) {
         // dev_god: god mode for test runs without touching black.toml
         static const bool dev_god = std::filesystem::exists(app::ExeDir() / "dev_god");
-        if ((game::Opt().god_mode || dev_god) && !R32(me + kCharDying)) {
+        if ((game::Opt().god_mode || dev_god || range::Active()) && !R32(me + kCharDying)) {
             float& health = G<float>(me + kCharHealth);
             health = std::max(health, FullHealth());
             G<uint8_t>(me + kCharInvulnerable) = 1;
@@ -177,7 +178,7 @@ X86_EXTERN_FUNC(__imp__sub_001E8830);
 X86_FUNC(sub_001E8830) {
     uint32_t who = R32(ctx.esp + 0xC);
     uint32_t me = who ? R32(who) : 0;
-    bool keep = game::Opt().infinite_grenades && me && me == Player();
+    bool keep = (game::Opt().infinite_grenades || range::Active()) && me && me == Player();
     uint16_t grenades = keep ? G<uint16_t>(me + kCharGrenades) : 0;
     __imp__sub_001E8830(ctx, base);
     if (keep && G<uint16_t>(me + kCharGrenades) < grenades) G<uint16_t>(me + kCharGrenades) = grenades;

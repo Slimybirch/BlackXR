@@ -17,6 +17,7 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 
 
 #include "app/app.h"
@@ -26,10 +27,12 @@
 #include "game/coop.h"
 #include "game/coop_control.h"
 #include "game/coop_life.h"
+#include "game/coop_motion.h"
 #include "game/coop_net.h"
 #include "game/coop_npcs.h"
 #include "game/coop_online.h"
 #include "game/coop_shots.h"
+#include "game/coop_voice.h"
 #include "game/coop_world.h"
 #include "game/layout.h"
 #include "game/ons_ai.h"
@@ -45,6 +48,7 @@ using layout::kWorld;
 using layout::kWorldPlayer;
 
 namespace game {
+bool VrLeftOnGun();  // vr_gun.cpp: the off hand holds the gun
 bool VrGunAim(float* dir);  // vr_gun.cpp: a direction turned from the head's view to the gun hand's
 bool VrHandFrameWorld(int hand, float* pos, float* fwd, float* up);  // vr_gun.cpp: a real hand in the world (0 left)
 }
@@ -78,13 +82,13 @@ constexpr uint64_t kSendMs = 33;      // 30 a second whatever the frame rate
 constexpr uint64_t kHelloMs = 500;
 constexpr uint64_t kTimeoutMs = 5000;
 constexpr uint64_t kEchoMs = 3000;  // the echo shows this copy's own player as it was this long ago
-constexpr float kSmoothMs = 80;
+constexpr float kSmoothMs = 25;  // the tags (their target already goes evenly)
 constexpr float kSnap = 5;  // world units: farther in a step is a jump, not a move
 
 constexpr uint32_t kMagic = 0x4F434B42;  // "BKCO"
 constexpr uint16_t kProtocol = 20;  // (19: onslaught's score in the state; 20: enemies run by the nearest player's copy)
 enum Type : uint8_t { kHello = 1, kWelcome, kState, kBye, kShots, kWorldEvents, kNpcSnap, kDiscover, kOffer, kMissionSync, kRoster, kFull,
-                    kVrAim, kVrBody, kNpcOwn };  // kVrAim on: blackquest; kNpcOwn: a joining copy's of the enemies it runs
+                    kVrAim, kVrBody, kNpcOwn, kVoice };  // kVrAim on: blackquest; kNpcOwn: a joining copy's of the enemies it runs
 
 #pragma pack(push, 1)
 struct Header {
@@ -171,6 +175,7 @@ struct VrBody {
     float hand[2][3], fwd[2][3], up[2][3];
     uint8_t hands;
     uint8_t pad[3];  // blackquest: pad[0] the player's health, percent + 1 (0 unknown: older builds send 0)
+                     // pad[1]: 2 the off hand on the gun, 1 off it (0 unknown: 0.9.1 and before)
 };
 #pragma pack(pop)
 static_assert(sizeof(VrAim) == 36, "VrAim is on the wire");
@@ -261,6 +266,15 @@ struct Participant {
     MissionTransfer mission_out{}, mission_in{};
     VrAim vr{};      // blackquest: its gun's aim (kVrAim), per partner
     VrBody body{};   // and its gun and hands (kVrBody)
+    // its states over its own time, and what of them is shown this frame (ShowPartners)
+    motion::Clock clock;
+    motion::Track<19> pose;    // feet, view (up, forward, eye), walk times speed, speed
+    motion::Track<3> barrel;   // VrAim's
+    motion::Track<18> hands;   // VrBody's: hand, fwd, up of each
+    uint8_t hands_were = 0;
+    State shown{};
+    VrAim shown_vr{};
+    VrBody shown_body{};
     bool silent = false;  // blackquest: nothing heard from it for kSilentMs (logged once, and when it's heard again)
 };
 std::array<Participant, kMaxPlayers> g_players;
@@ -277,6 +291,7 @@ Participant& CurrentParticipant() { return g_players[CurrentPartner()]; }
 #define g_remote_play (coop::CurrentParticipant().playing)
 #define g_remote_vr (coop::CurrentParticipant().vr)
 #define g_remote_body (coop::CurrentParticipant().body)
+#define g_shown (coop::CurrentParticipant().shown)
 #define g_path (coop::CurrentParticipant().path)
 #define g_path_count (coop::CurrentParticipant().path_count)
 #define g_mission_in (coop::CurrentParticipant().mission_in)
@@ -327,6 +342,85 @@ struct Camera {
 uint64_t NowMs() {
     using namespace std::chrono;
     return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
+// each frame's own time, ms: the clock's, evened out (the title's frames start a few ms early or late, waiting for the
+// renderer, and are shown at an even rate: a place by the bare clock would shake by as much)
+double g_frame_ms = 0;
+void FrameTime() {
+    using namespace std::chrono;
+    const double now = duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+    static double last = 0, step = 11;
+    const double dt = now - last;
+    last = now;
+    if (dt > 100 || dt <= 0) {
+        g_frame_ms = now;
+        return;
+    }
+    step += (dt - step) * 0.1;
+    g_frame_ms += step + (now - g_frame_ms - step) * 0.1;
+    if (std::fabs(now - g_frame_ms) > 25) g_frame_ms = now;
+}
+
+// a state, barrel or hands taken: onto its track by its sender's stamp
+void Track(const State& s, double now) {
+    Participant& p = CurrentParticipant();
+    p.clock.Heard(s.h.ms, now);
+    if (!s.in_level || s.joining) return p.pose.Clear(), p.barrel.Clear(), p.hands.Clear();
+    std::array<float, 19> v;
+    std::memcpy(&v[0], s.feet, 12);
+    std::memcpy(&v[3], s.view[1], 36);
+    for (int i = 0; i < 3; i++) v[size_t(12 + i)] = s.move[i] * std::max(s.speed, 0.01f);
+    v[15] = s.speed;
+    std::memcpy(&v[16], s.view[0], 12);
+    p.pose.Add(p.clock.Stamp(s.h.ms), v);
+}
+void Track(const VrAim& a) {
+    Participant& p = CurrentParticipant();
+    if (!a.vr_aim) return p.barrel.Clear();
+    std::array<float, 3> v = {a.aim[0], a.aim[1], a.aim[2]};
+    for (float f : v) if (!std::isfinite(f)) return;
+    p.barrel.Add(p.clock.Stamp(a.h.ms), v);
+}
+void Track(const VrBody& b) {
+    Participant& p = CurrentParticipant();
+    if (b.hands != p.hands_were) p.hands.Clear();
+    p.hands_were = b.hands;
+    std::array<float, 18> v;
+    std::memcpy(v.data(), b.hand, sizeof b.hand + sizeof b.fwd + sizeof b.up);
+    for (float f : v) if (!std::isfinite(f)) return;
+    p.hands.Add(p.clock.Stamp(b.h.ms), v);
+}
+// each frame: every partner as it is shown in it, between its states
+void ShowPartners() {
+    for (int i = 0; i < kMaxPlayers; i++) {
+        Participant& p = g_players[i];
+        p.shown = p.remote, p.shown_vr = p.vr, p.shown_body = p.body;
+        if (!p.have && !g_cfg.echo) continue;
+        p.clock.Frame(g_frame_ms);
+        if (!p.clock.On() || !p.remote.in_level) continue;
+        const double t = p.clock.Shown();
+        if (p.pose.Any()) {
+            const auto v = p.pose.At(t);
+            std::memcpy(p.shown.feet, &v[0], 12);
+            std::memcpy(p.shown.view[1], &v[3], 36);
+            std::memcpy(p.shown.view[0], &v[16], 12);
+            for (int k = 0; k < 3; k++) motion::Unit(p.shown.view[k]);
+            std::memcpy(p.shown.move, &v[12], 12);
+            motion::Unit(p.shown.move);
+            p.shown.speed = std::clamp(v[15], 0.0f, 15.0f);
+        }
+        if (p.barrel.Any()) {
+            const auto v = p.barrel.At(t);
+            std::memcpy(p.shown_vr.aim, v.data(), 12);
+            motion::Unit(p.shown_vr.aim);
+        }
+        if (p.hands.Any()) {
+            const auto v = p.hands.At(t);
+            std::memcpy(p.shown_body.hand, v.data(), sizeof(float) * 18);
+            for (int h = 0; h < 2; h++) motion::Unit(p.shown_body.fwd[h]), motion::Unit(p.shown_body.up[h]);
+        }
+    }
 }
 
 Header Make(Type t, uint64_t now) {
@@ -486,6 +580,7 @@ void Sample(State& s, uint64_t now) {
         g_local_body.weapon_lo = entry ? R32(entry) : 0;
         g_local_body.weapon_hi = entry ? R32(entry + 4) : 0;
         g_local_body.hands = 0;
+        g_local_body.pad[1] = game::VrLeftOnGun() ? 2 : 1;
         for (int hand = 0; hand < 2; hand++) {
             float* p = g_local_body.hand[hand];
             if (!game::VrHandFrameWorld(hand, p, g_local_body.fwd[hand], g_local_body.up[hand])) continue;
@@ -517,11 +612,37 @@ void Sample(State& s, uint64_t now) {
     if (!Finite(s)) s.in_level = 0;
 }
 
+// voice chat through a level's load (Pump): its packets served there, the others kept for the next frame's Receive
+struct Held {
+    net::Peer from;
+    std::vector<uint8_t> data;
+};
+std::deque<Held> g_held;
+bool g_pumping = false;
+bool g_receiving = false;  // a packet's handler may itself wait for drawing: no Pump inside it
+uint64_t g_begin_at = 0;  // the last BeginFrame
+int g_pumps = 0;
+std::atomic<std::thread::id> g_game_thread{};
+int NextPacket(net::Peer& from, Packet& in) {
+    if (g_pumping || g_held.empty()) return net::Receive(from, &in, sizeof in);
+    const Held h = std::move(g_held.front());
+    g_held.pop_front();
+    from = h.from;
+    std::memcpy(&in, h.data.data(), h.data.size());
+    return int(h.data.size());
+}
+
 void Receive(uint64_t now) {
+    g_receiving = true;
+    struct Done { ~Done() { g_receiving = false; } } done;
     Packet in;
     net::Peer from;
-    for (int i = 0, n; i < 256 && (n = net::Receive(from, &in, sizeof in)) >= 0; i++) {
+    for (int i = 0, n; i < 256 && (n = NextPacket(from, in)) >= 0; i++) {
         if (n < int(sizeof(Header)) || in.h.magic != kMagic || in.h.protocol != kProtocol) continue;
+        if (g_pumping && (in.h.type != kVoice || in.h.session != g_players[in.h.flags & 7].session)) {
+            if (g_held.size() < 1024) g_held.push_back({from, {in.raw, in.raw + n}});
+            continue;
+        }
         if (in.h.type == kDiscover) {
             if (!g_net || g_cfg.role != Role::Host || n != sizeof(Hello) ||
                 std::memcmp(in.hello.xbe_sha1, kImageSha1, 40)) continue;
@@ -609,6 +730,7 @@ void Receive(uint64_t now) {
             g_peer_session = in.h.session;
             g_rx_seq = 0;
             g_remote = {}, g_remote_play = {}, g_remote_vr = {}, g_remote_body = {};
+            CurrentParticipant().clock = {}, CurrentParticipant().pose.Clear(), CurrentParticipant().barrel.Clear(), CurrentParticipant().hands.Clear();
             g_path_count = 0;
             if (g_cfg.role == Role::Join && source == 0) {
                 g_follow = {};
@@ -656,15 +778,16 @@ void Receive(uint64_t now) {
                 break;
             }
             case kVrAim:
-                if (n == int(sizeof(VrAim))) g_remote_vr = in.vr;
+                if (n == int(sizeof(VrAim))) g_remote_vr = in.vr, Track(in.vr);
                 break;
             case kVrBody:
-                if (n == int(sizeof(VrBody))) g_remote_body = in.body;
+                if (n == int(sizeof(VrBody))) g_remote_body = in.body, Track(in.body);
                 break;
             case kState:
                 if (n == int(sizeof(State)) && Finite(in.state) && int32_t(in.h.seq - g_rx_seq) > 0) {
                     LogPartnerState(source, g_remote, in.state);
                     g_remote = in.state;
+                    Track(in.state, g_frame_ms);
                     CurrentParticipant().nickname = CleanNickname(std::string(in.state.nickname,
                         std::find(std::begin(in.state.nickname), std::end(in.state.nickname), '\0')));
                     CurrentParticipant().state_at = now;
@@ -688,12 +811,12 @@ void Receive(uint64_t now) {
             case kNpcSnap:
                 if (n >= int(sizeof(Shots)))
                     npcs::OnSnapshot(in.raw + sizeof(Shots), n - int(sizeof(Shots)), in.shots.count,
-                                     int8_t(in.shots.pad[0]), now);
+                                     int8_t(in.shots.pad[0]), CurrentParticipant().clock.Stamp(in.h.ms), now);
                 break;
             case kNpcOwn:
                 if (g_cfg.role == Role::Host && n >= int(sizeof(Shots)))
                     npcs::OnOwned(in.raw + sizeof(Shots), n - int(sizeof(Shots)), in.shots.count, int8_t(in.shots.pad[0]),
-                                  source, now);
+                                  source, CurrentParticipant().clock.Stamp(in.h.ms), now);
                 break;
             case kMissionSync:
                 if (source == 0) ReceiveMission(in.raw, n);
@@ -714,6 +837,9 @@ void Receive(uint64_t now) {
                     shots::Acked(in.shots.ack);
                     shots::Incoming(in.raw + sizeof(Shots), n - int(sizeof(Shots)), in.shots.count, level, now);
                 }
+                break;
+            case kVoice:
+                voice::Incoming(source, in.raw + sizeof(Header), n - int(sizeof(Header)), now);
                 break;
             case kBye:
                 LOGR("coop: partner %s left", net::Text(g_peer).c_str());
@@ -758,7 +884,8 @@ void SendOne(uint64_t now) {
         SendCurrent(out.raw, int(sizeof(Shots)) + bytes);
     }
     if (now - g_last_tx < kSendMs) return;
-    g_last_tx = now;
+    // (from when it was due: a frame waited each time had made 24 a second of the 30 at 72 fps)
+    g_last_tx = now - g_last_tx < 2 * kSendMs ? g_last_tx + kSendMs : now;
     State s;
     Sample(s, now);
     SendCurrent(&s, sizeof s);
@@ -800,6 +927,27 @@ void SendOne(uint64_t now) {
     }
 }
 
+// voice chat: who is connected, then its packets, after the game's own
+void SendVoice(uint64_t now) {
+    uint32_t sessions[kMaxPlayers] = {};
+    std::string names[kMaxPlayers];
+    for (int i = 0; i < kMaxPlayers; i++) {
+        const Participant& p = g_players[i];
+        if (i == g_local_player || !p.have || !p.welcomed || now - p.last_rx > kTimeoutMs) continue;
+        sessions[i] = p.session, names[i] = p.nickname;
+    }
+    voice::Frame(sessions, names, g_local_player, now);
+    Packet out;
+    for (int i = 0; i < kMaxPlayers; i++) {
+        if (!sessions[i]) continue;
+        PartnerScope scope(i);
+        while (int n = voice::Outgoing(i, out.raw + sizeof(Header), kMaxDatagram - int(sizeof(Header)), now)) {
+            out.h = Make(kVoice, now);
+            SendCurrent(out.raw, int(sizeof(Header)) + n);
+        }
+    }
+}
+
 void Send(uint64_t now) {
     for (int i = 0; i < kMaxPlayers; i++)
         if (i != g_local_player && g_players[i].have && !g_players[i].silent && g_players[i].last_rx &&
@@ -825,10 +973,16 @@ void Send(uint64_t now) {
         PartnerScope scope(i);
         SendOne(now);
     }
+    SendVoice(now);
 }
 
 // the echo: this copy's own player of kEchoMs ago stands in for a partner
+std::atomic<bool> g_echo_hold{false};  // tests: the echo stands as it last was, to be looked at from around it
 void Echo(uint64_t now) {
+    if (g_echo_hold) {
+        g_last_rx = now, CurrentParticipant().state_at = now;
+        return;
+    }
     if (g_echo.empty() || now - g_echo.back().at >= kSendMs) {
         State s;
         Sample(s, now);
@@ -838,6 +992,7 @@ void Echo(uint64_t now) {
     if (now - g_echo.front().at >= kEchoMs) {
         g_remote = g_echo.front().state;
         g_remote_body = g_local_body, g_remote_vr = g_local_vr;  // its gun and hands as they are now
+        CurrentParticipant().pose.Clear(), CurrentParticipant().barrel.Clear(), CurrentParticipant().hands.Clear();
         if (g_remote.in_level) g_remote_play = g_remote;
         g_last_rx = now;
         CurrentParticipant().state_at = now;
@@ -906,6 +1061,20 @@ void RequestNickname(const std::string& name) {
     g_pending_nickname = clean;
 }
 bool Hosting() { return g_net && g_cfg.role == Role::Host; }
+double FrameMs() { return g_frame_ms; }
+bool SenderTime(int player, double& shown, double& now) {
+    if (player < 0 || player >= kMaxPlayers || !g_players[player].clock.On()) return false;
+    shown = g_players[player].clock.Shown(), now = g_players[player].clock.Now();
+    return true;
+}
+std::string MotionLine() {
+    std::string s;
+    char b[120];
+    for (int i = 0; i < kMaxPlayers; i++)
+        if (g_players[i].have && g_players[i].clock.On())
+            std::snprintf(b, sizeof b, "player %d shown %.0f ms behind its newest packets, jitter %.0f ms\n", i, g_players[i].clock.Behind(), g_players[i].clock.Spread()), s += b;
+    return s;
+}
 int CurrentPartner() {
     if (g_selected_partner >= 0) return g_selected_partner;
     if (g_cfg.role == Role::Join) return 0;
@@ -984,10 +1153,10 @@ int PartnerPath(uint64_t& after, float (*out)[3], int max, bool& gap) {
 
 uint64_t PartnerPathEnd() { return g_path_count; }
 
-const float* PartnerForward() { return g_remote_play.view[kRowForward]; }
+const float* PartnerForward() { return g_remote.in_level ? g_shown.view[kRowForward] : g_remote_play.view[kRowForward]; }
 bool PartnerView(float out[4][3]) {
     if (!PartnerInLevel()) return false;
-    const State& s = g_remote.in_level ? g_remote : g_remote_play;  // paused: its last pose in play
+    const State& s = g_remote.in_level ? g_shown : g_remote_play;  // paused: its last pose in play
     if (!s.in_level) return false;
     std::memcpy(out, s.view, sizeof s.view);
     return true;
@@ -996,10 +1165,11 @@ std::string Nickname(int player) {
     if (player == g_local_player) return g_nickname;
     return player >= 0 && player < kMaxPlayers ? g_players[player].nickname : std::string();
 }
+void EchoHold(bool on) { g_echo_hold = on; }
 bool PartnerCrouch() { return g_remote.in_level && g_remote.crouch; }
 bool PartnerAim(float out[3]) {
     if (!g_remote.in_level || !g_remote_vr.vr_aim) return false;
-    std::memcpy(out, g_remote_vr.aim, 12);
+    std::memcpy(out, CurrentParticipant().shown_vr.aim, 12);
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 bool PartnerWeapon(uint32_t& lo, uint32_t& hi) {
@@ -1010,24 +1180,27 @@ bool PartnerWeapon(uint32_t& lo, uint32_t& hi) {
 bool PartnerHand(int hand, float at[3], float fwd[3], float up[3]) {
     if (!g_remote.in_level || hand < 0 || hand > 1 || !(g_remote_body.hands & (1 << hand))) return false;
     if (NowMs() - CurrentParticipant().state_at > 500) return false;  // not heard of late: the game's own pose
-    std::memcpy(at, g_remote_body.hand[hand], 12);
-    std::memcpy(fwd, g_remote_body.fwd[hand], 12);
-    std::memcpy(up, g_remote_body.up[hand], 12);
+    const VrBody& b = CurrentParticipant().shown_body;
+    std::memcpy(at, b.hand[hand], 12);
+    std::memcpy(fwd, b.fwd[hand], 12);
+    std::memcpy(up, b.up[hand], 12);
     for (int i = 0; i < 3; i++)
         if (!std::isfinite(at[i]) || !std::isfinite(fwd[i]) || !std::isfinite(up[i]) || std::fabs(at[i]) > 3) return false;
     return true;
 }
+// whether the partner's off hand holds its gun: 1, 0, -1 not told (an older build)
+int PartnerOffHand() { return int(g_remote_body.pad[1]) - 1; }
 // blackquest: the partner's eye from its feet (its camera's place minus player+0xA0, as its hands are sent)
 bool PartnerEyeFromFeet(float out[3]) {
     if (!g_remote.in_level) return false;
-    for (int i = 0; i < 3; i++) out[i] = g_remote.view[kRowEye][i] - g_remote.feet[i];
+    for (int i = 0; i < 3; i++) out[i] = g_shown.view[kRowEye][i] - g_shown.feet[i];
     for (int i = 0; i < 3; i++)
         if (!std::isfinite(out[i]) || std::fabs(out[i]) > 3) return false;
     return true;
 }
 void PartnerMotion(float direction[3], float& speed) {
-    std::memcpy(direction, g_remote.move, sizeof g_remote.move);
-    speed = g_remote.in_level && NowMs() - CurrentParticipant().state_at <= 500 ? g_remote.speed : 0;
+    std::memcpy(direction, g_shown.move, sizeof g_shown.move);
+    speed = g_remote.in_level && NowMs() - CurrentParticipant().state_at <= 500 ? g_shown.speed : 0;
 }
 
 bool PartnerFeet(float out[3]) {
@@ -1035,7 +1208,7 @@ bool PartnerFeet(float out[3]) {
     // (the echo too: its body stands for a partner's, seen alone)
     if (!(g_net || g_cfg.echo) || !world || !Live() || !g_remote.in_level || g_remote.joining || NowMs() - g_last_rx > kTimeoutMs) return false;
     if (g_remote.level != G<int8_t>(world + kWorldLevel)) return false;
-    std::memcpy(out, g_remote.feet, 12);
+    std::memcpy(out, g_shown.feet, 12);
     return true;
 }
 bool PartnerInLevel() {
@@ -1375,6 +1548,7 @@ void StartSession() {
 }
 
 void StopSession(X86Context& ctx) {
+    voice::Frame(std::array<uint32_t, kMaxPlayers>{}.data(), nullptr, -1, NowMs());  // the microphone let go
     if (g_net) for (int i = 0; i < kMaxPlayers; i++) if (i != g_local_player && g_players[i].have) {
         PartnerScope scope(i);
         Header bye = Make(kBye, NowMs());
@@ -1386,6 +1560,7 @@ void StopSession(X86Context& ctx) {
     shots::SetMode(false, false);
     net::Close();
     g_net = false;
+    g_held.clear();
     g_searching = false;
     g_cfg.role = Role::Off;
     g_cfg.online = false;
@@ -1459,6 +1634,9 @@ void Init() {
 
 void BeginFrame(X86Context& ctx) {
     uint64_t now = NowMs();
+    if (g_net && g_begin_at && now - g_begin_at > 300)
+        LOGR("coop: a frame of %.1f s, the voices served %d times in it", double(now - g_begin_at) / 1000, g_pumps);
+    g_begin_at = now, g_pumps = 0, g_game_thread = std::this_thread::get_id();
     {
         std::lock_guard lock(g_ui_mutex);
         if (!g_pending_nickname.empty()) {
@@ -1523,7 +1701,9 @@ void BeginFrame(X86Context& ctx) {
             }
         }
     }
+    FrameTime();
     if (g_net || g_searching) Receive(now);
+    ShowPartners();
     if (!g_reject.empty()) {
         std::string error = std::move(g_reject);
         g_reject.clear();
@@ -1570,7 +1750,7 @@ void GatherTags() {
             PartnerScope scope(i);
             bool paused = PartnerPaused();
             if (!paused && (!g_remote.in_level || now - g_last_rx > kTimeoutMs)) continue;
-            const State& from = paused ? g_remote_play : g_remote;
+            const State& from = paused ? g_remote_play : g_shown;
             if (!from.in_level || from.level != G<int8_t>(world + kWorldLevel)) continue;
             if (life::Watching() == i) continue;  // this copy's camera is its eye
             float target[3] = {from.view[kRowEye][0], from.view[kRowEye][1] + kTagAboveEye, from.view[kRowEye][2]};
@@ -1588,6 +1768,7 @@ void GatherTags() {
             float dx = at[0] - eye[0], dy = at[1] - eye[1], dz = at[2] - eye[2];
             t.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
             t.down = from.down != 0, t.paused = paused;
+            t.talking = voice::PeerState(i) == voice::Peer::Talking;
             t.health = g_remote_body.pad[0] ? int(g_remote_body.pad[0]) - 1 : -1;
             if (t.down) t.health = 0;
         }
@@ -1612,6 +1793,34 @@ void EndFrame() {
         shots::Echo(now);
     }
     if (g_cfg.probe) Sample(g_local, now);
+}
+
+// the app in the background (a permission's dialog, the headset's menu): the game thread waits in its present, and
+// a partner's copy lets go of one unheard for 5 s. An empty voice packet says it's still here; older copies count it
+void KeepAlive() {
+    if (!g_net) return;
+    const uint64_t now = NowMs();
+    online::Tick();
+    for (int i = 0; i < kMaxPlayers; i++) if (i != g_local_player && g_players[i].have && g_players[i].welcomed) {
+        PartnerScope scope(i);
+        const Header h = Make(kVoice, now);
+        SendCurrent(&h, sizeof h);
+    }
+}
+
+// game thread, inside a long frame: a level's first waits over a second for its drawing (render_thread.cpp), longer
+// on a cold start. The voices go on there (and tell the partners this copy is still here)
+void Pump() {
+    if (!g_net || !g_begin_at || std::this_thread::get_id() != g_game_thread.load()) return;
+    const uint64_t now = NowMs();
+    static uint64_t last = 0;
+    if (g_receiving || now - g_begin_at < 60 || now - last < 10) return;
+    last = now, g_pumps++;
+    online::Tick();
+    g_pumping = true;
+    Receive(now);
+    g_pumping = false;
+    SendVoice(now);
 }
 
 void MarkSimulated() {
@@ -1641,7 +1850,7 @@ bool RemoteMarker(Marker& m) {
     if (!world || !Live()) return false;
     bool paused = PartnerPaused();  // in its pause menu, a hint, its failed page: where it was last
     if (!paused && (!g_remote.in_level || NowMs() - g_last_rx > kTimeoutMs)) return false;
-    const State& from = paused ? g_remote_play : g_remote;
+    const State& from = paused ? g_remote_play : g_shown;
     if (!from.in_level || from.level != G<int8_t>(world + kWorldLevel)) return false;
     if (life::Watching() == CurrentPartner()) return false;  // this copy's camera is its eye
     static float positions[kMaxPlayers][3]{};
@@ -1776,6 +1985,9 @@ X86_FUNC(sub_001F3CC0) {
         G<uint8_t>(world + 0x5CB1) = g_remote.unlimited_ammo;
         ctx.esi = (ctx.esi & 0xFFu) | uint32_t(g_remote.weapon_variant) << 8;
     }
+    // dev_silver: every level with the silver guns
+    const bool silver = std::filesystem::exists(app::ExeDir() / "dev_silver");
+    if (silver && ctx.edi == 0x0C && world) G<uint8_t>(world + 0x5CB0) = 1, ctx.esi = (ctx.esi & 0xFFu) | 0x100u;
     __imp__sub_001F3CC0(ctx, base);
     ctx.esi = saved_type;
 }

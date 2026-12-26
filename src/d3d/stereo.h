@@ -11,13 +11,10 @@ constexpr int kScopeEye = 2;
 // render thread, each frame's right-eye replay: a scoped gun held near the eye, the frame replayed a third time from
 // its scope (vr_gun.cpp VrScopeWanted)
 bool Scope();
-// render thread, at a frame's first batch: the eye this frame draws alone (the eyes in turns: EYES DRAWN), -1 both
-int AltEye();
-// render thread: this frame's replay is one eye's alone (the present then draws that eye only)
-void SetAltFrame(bool on);
 
 }  // namespace stereo
 
 namespace perf {
 void TitleFrame();  // the game's thread, each present: its cpu time for the frame report (vulkan.cpp)
+void Background();  // a loader's own thread, as it starts: behind the game's (Android, Lean 'm')
 }  // namespace perf

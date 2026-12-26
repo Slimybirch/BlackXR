@@ -17,6 +17,8 @@
 #include "core/log.h"
 #include "game/layout.h"
 #include "game/onslaught.h"
+#include "game/range_objects.h"
+#include "game/range_props.h"
 #include "game/vr_lights.h"
 #include "xdk/hle.h"
 
@@ -251,6 +253,11 @@ X86_EXTERN_FUNC(__imp__sub_001E0970);
 X86_FUNC(sub_001E0970) {
     const uint32_t at = R32(ctx.esp + 8);
     const float r = ctx.xmm[2].f[0];
+    // (the shooting range's cars: the place put back after, it may be the level's own data)
+    float was[3];
+    if (at) std::memcpy(was, &G<float>(at), sizeof was);
+    const bool moved = at && range::PropsBlast(&G<float>(at));
+    if (at) range::Blast(&G<float>(at), r);
     if (at) {
         float p[3] = {G<float>(at), G<float>(at + 4), G<float>(at + 8)};
         if (std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2])) {
@@ -266,6 +273,7 @@ X86_FUNC(sub_001E0970) {
         if (told < 30) told++, LOGR("light: blast kind %u at %.1f %.1f %.1f, radius %.1f", ctx.eax, p[0], p[1], p[2], r);
     }
     __imp__sub_001E0970(ctx, base);
+    if (moved) std::memcpy(&G<float>(at), was, sizeof was);
 }
 
 // The gun and arms while the game's muzzle flash shows (0x2F3C44, set round the gun list's draw for the first 3 frames

@@ -84,6 +84,10 @@ struct Voice {
     // levels
     float volume = 1;
     bool hushed = false;  // played unheard (onslaught's start: the mission's radio talk, buffers.cpp)
+    bool placed = false;    // a host voice at a place in the world: p kept to it as the player moves (host_voice.cpp Ears)
+    float world[3] = {};
+    uint32_t id = 0;        // a host voice's own number: objs are given out again
+    int fade = 0;           // mix blocks left till it's let go, its level falling over them (FadeHost)
     bool host = false;  // the host's own (host_voice.cpp): not the game's, not under the room's game gain
     float headroom = 1;
     uint8_t nbins = 0;

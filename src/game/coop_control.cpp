@@ -17,6 +17,7 @@
 //   log <text>                    a line in this copy's log
 //   peek / peekf <addr> [n]       n dwords, hex or floats; addr hex, or @player+hex, @world+hex
 //   pokef <addr> <f>...           floats written there
+//   rangeobjects start [x y z yaw] | stop | reset | state | hits   the shooting range's objects (range_objects.cpp)
 //   mission <level> <difficulty> native asynchronous mission load (difficulty 0..3)
 #include <algorithm>
 #include <chrono>
@@ -29,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "game/range.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "game/coop.h"
@@ -38,8 +40,10 @@
 #include "game/coop_net.h"
 #include "game/coop_npcs.h"
 #include "game/coop_shots.h"
+#include "game/coop_voice.h"
 #include "game/coop_world.h"
 #include "game/layout.h"
+#include "game/range_objects.h"
 #include "xdk/hle.h"
 #include "xr.h"
 #include "common/options.h"
@@ -60,10 +64,14 @@ bool DevSwap();                                           // weapons.cpp
 namespace game {
 void VrSpasDevSet(bool open);  // vr_spas.cpp
 void VrDevOffhand(int n);      // vr_reload.cpp
+void VrDevCylinder(int step);  // vr_reload.cpp
+std::string VrDevRounds();     // vr_reload.cpp
 void VrDevSwing(int hand);     // vr_body.cpp
 bool VrPlayerWorld(float* eye, float* fwd, float* floor_y);  // vr_gun.cpp
 bool VrWorldToLocal(const float* w, float* local);           // vr_gun.cpp
 bool VrPickupNear(int hand);                                 // vr_pickup.cpp
+std::string VrDevGunTrue(X86Context& ctx);                   // vr_gun.cpp
+std::string DevPartnerGun();                                 // vr_ally_arms.cpp
 }
 namespace host {
 bool CanUpdateHere();  // native/update.cpp
@@ -457,6 +465,9 @@ std::string Run(const std::string& line) {
     if (c == "ping") return "pong frame=" + std::to_string(R32(kFrameCount));
     if (c == "state") return State();
     if (c == "players") return coop::Players();
+    if (c == "voice")  // voice chat: its state; "voice mic" the own mic's button, "voice mute <player> <0|1>"
+        return coop::voice::Dev(a.size() > 1 ? a[1] : "", a.size() > 2 ? a[2] : "", a.size() > 3 ? a[3] : "");
+    if (c == "motion") return coop::MotionLine();  // how far behind each player is shown, its link's jitter
     if (c == "nick") {
         if (line.size() > 5) coop::RequestNickname(line.substr(5));
         return coop::GetSession().nickname;
@@ -499,6 +510,12 @@ std::string Run(const std::string& line) {
     }
     if (c == "npcs") return Npcs();
     if (c == "owners") return coop::npcs::OwnerLines();  // whose copy runs each enemy
+    if (c == "kill" && a.size() == 2) {  // kill <name hex>: that character killed here, as this copy's player would
+        const uint32_t ch = coop::world::LiveCharacter(std::strtoull(a[1].c_str(), nullptr, 16));
+        const float dir[4] = {0, 0, 1, 0};
+        return ch && coop::world::DevKill(*g_ctx, ch, dir) ? "killed" : "not here";
+    }
+    if (c == "room") return coop::npcs::RoomLines();  // the characters' slots, who holds them
     if (c == "attacker") {  // attacker 0|1: a partner's bullet's hit is its body's (1, default) or this player's
         coop::npcs::SetAttackerFix(a.size() > 1 && a[1] == "1");
         return "ok";
@@ -652,6 +669,31 @@ std::string Run(const std::string& line) {
         xr::SetDevView(true, float(std::atof(a[1].c_str())) * 0.0174533f, float(std::atof(a[2].c_str())) * 0.0174533f);
         return "view set";
     }
+    if (c == "hands") {  // hands off | <right x y z pitch yaw roll> <left ...> [left grip]: the controllers held there
+        // (from the head, metres and degrees, local space: x right, y up, -z ahead; the partner's gun tests)
+        if (a.size() < 13) return xr::SetDevHands(nullptr, nullptr), "hands off";
+        float head[3] = {}, v[12];
+        xr::Hand h[2] = {}, was[2];
+        xr::Hands(was[0], was[1], head);
+        for (int i = 0; i < 12; i++) v[i] = float(std::atof(a[size_t(i) + 1].c_str()));
+        for (int side = 0; side < 2; side++) {
+            const float* p = v + (side ? 0 : 6);
+            xr::Hand& o = h[side];
+            o.ok = o.aim_ok = o.trigger_touch = o.thumb_touch = true;
+            for (int i = 0; i < 3; i++) o.pos[i] = head[i] + p[i];
+            const float hp = p[3] * 0.00872665f, hy = p[4] * 0.00872665f, hr = p[5] * 0.00872665f;
+            const float cp = std::cos(hp), sp = std::sin(hp), cy = std::cos(hy), sy = std::sin(hy), cr = std::cos(hr), sr = std::sin(hr);
+            // Ry Rx Rz
+            const float x = cy * sp, y = sy * cp, z = -sy * sp, w = cy * cp;
+            o.aim[0] = x * cr + y * sr, o.aim[1] = y * cr - x * sr, o.aim[2] = z * cr + w * sr, o.aim[3] = w * cr - z * sr;
+        }
+        h[1].grip = 1;
+        h[0].grip = a.size() > 13 ? float(std::atof(a[13].c_str())) : 0;
+        xr::SetDevHands(&h[0], &h[1]);
+        return "hands set";
+    }
+    if (c == "echohold" && a.size() == 2) return coop::EchoHold(a[1] == "1"), "ok";  // the echo kept as it last was
+    if (c == "gunstate") return ::game::VrDevGunTrue(*g_ctx) + ::game::DevPartnerGun();  // the real gun, the partner's as drawn
     if (c == "fire") {  // fire <trigger id hex>: armed and fired as if stood in
         if (a.size() < 2) return "error fire <id>";
         return FireTrigger(*g_ctx, std::strtoull(a[1].c_str(), nullptr, 16)) ? "fired" : "not fired";
@@ -673,9 +715,11 @@ std::string Run(const std::string& line) {
         else ::game::TestExplosionHold(at, 6.0f, s);
         return "lit";
     }
+    if (c == "menuvideos" && a.size() == 2) return (::game::Opt().menu_videos = a[1] == "1") ? "on" : "off";  // (tests)
     if (c == "breakprop" && a.size() == 2 && a[1].size() == 16)  // breakprop <id hex>
         return coop::world::BreakProp(*g_ctx, uint32_t(std::stoul(a[1].substr(0, 8), nullptr, 16)),
                                       uint32_t(std::stoul(a[1].substr(8), nullptr, 16))) ? "broken" : "not broken";
+    if (c == "rangeobjects") return range::DevCommand(*g_ctx, a.data() + 1, int(a.size()) - 1);  // (range_objects.cpp)
     if (c == "explode") {  // explode <x> <y> <z>: the level's own blast there
         if (a.size() < 4) return "error explode <x> <y> <z>";
         const float at[3] = {float(std::atof(a[1].c_str())), float(std::atof(a[2].c_str())), float(std::atof(a[3].c_str()))};
@@ -785,9 +829,20 @@ std::string Run(const std::string& line) {
         ::game::VrDevOffhand(std::atoi(a[1].c_str()));
         return "ok";
     }
+    if (c == "cylinder") {  // cylinder [out|load|shut]: the magnum's worked without hands; always its rounds and state
+        if (a.size() > 1) ::game::VrDevCylinder(a[1] == "out" ? 1 : a[1] == "load" ? 2 : 3);
+        return ::game::VrDevRounds();
+    }
     if (c == "give") {  // give <CODE>: that gun into the inventory, as Onslaught's prize (blackquest tests: the AK mirror)
         if (a.size() < 2) return "error give <CODE>";
         return weapons::GiveCode(*g_ctx, a[1]) ? "given " + a[1] : "error not given";
+    }
+    if (c == "range") return range::Command(*g_ctx, a.size() > 1 ? a[1] : "state");  // range [reset]: the shooting range's state
+    if (c == "guestmem") {  // the game's 64 MB: how many blocks of 1 MB it could still have
+        std::vector<uint32_t> got;
+        for (uint32_t va; got.size() < 64 && (va = mem::AllocContiguous(1u << 20, 0, 0xFFFFFFFF, 0x1000));) got.push_back(va);
+        for (uint32_t va : got) mem::FreeContiguous(va);
+        return std::to_string(got.size()) + " MB free";
     }
     if (c == "droppickup") {  // droppickup <CODE>: that gun dropped as a pickup ahead (its world model)
         if (a.size() < 2) return "error droppickup <CODE>";

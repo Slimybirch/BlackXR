@@ -5195,3 +5195,277 @@ grip, +20 trigger, 0 gives it back).
 - M249 (kM249Due): the part the reload waits for (cover, belt, cover, handle) is taken from 13 cm (was 5), before any other; the box, once empty, from 8 (was 3.5); a loaded
   box can't be pulled while another part is due (the log: reached for the belt, the box came out). A grip that takes nothing logs the distances. Test: "offhand" 8 / 9
   (10.5 cm off the due part, then along its way), coop2/m249.sh: the whole reload.
+
+## 2026-12-24: the second player's missing enemies, a crash after the menu, the Walther's glass (user's co-op, Quest host log)
+- The user's Quest log (host, level 5, 2026-12-23 23:25-23:54): of the enemies handed to the partner, none lost until 1163 s, then more and more taken back as "silent on it":
+  the partner's copy didn't have them. The partner's own log wasn't available.
+- Cause found and reproduced: 0x1E688B looks for a free byte among twenty at [0x2D45F4]+0x2960, one per body, living and corpse alike; none free, no character is made. Corpses
+  (list pool+0x79C0, up to 8), two allies, the partner's body and both players' enemies fill it, and the joining copy's puppet was refused. sub_001E6860's wrapper now lets a corpse go first, the
+  game's own pick (0x1C4A90, edx the list, as 0x1DA263). Two copies through a slow link (30-110 ms, 3% lost): 3 refused in 42 s before, 0 after.
+- Not explained by it: a few of the log's failures came with only 3 enemies alive. The joining copy now logs why one isn't there ("npc: ... is not here: ..."): ask for the partner's log.
+- The snapshot (15 of up to 16) goes by who runs them, then the nearest to that player; it was the pool's order.
+- Still seen: with 13 or more alive, an enemy up to a second or so late on the joining copy (its sixteen behaviour slots).
+- Quest hosting (v0.9.1's code), PC joined over wifi, level 4: 44 enemies made, 30 killed by the PC player's shots, none silent, in 60 s. A dev marker pushed by adb needs chmod 666 to be read.
+- Crash there, on the PC as it came back from a 13 s menu: 0x180537 in 0x1804A0 (stack arg 3: &character) takes the held weapon of an AI's controller ([+0x1EA0+4*[+0x1EA8]], type +0x90 1) unchecked.
+  Guarded: without one it takes the path of a character with no controller. Seen once; the menu test passed before the guard with two PC copies, and the guard hasn't been seen to act.
+- Walther: the eyepiece on its mesh (root 75) is (0.0006, 0.1165, -0.0440), a ring of 32 vertices; the glass had been 4.3 mm right, 8.7 mm low, and moved from start to start. kScopeMesh.
+- Control: room (behaviour slots, bodies), kill <name>. dev_meshdump writes the held gun's mesh to gunmesh.bin.
+- Walther checked in the simulator: the glass's circle is centred on the ocular in the eye's picture; a shot broke the pane under the crosshair. dev_scopeshot logs where the glass goes.
+
+## 2026-12-24: the partner's gun in their hands (all 17 codes; simulator only)
+- Causes: the gun hand's roll stayed the animation's, so guns pointed about 50 deg off (98 at worst); the 2026-12-14 "10 cm lower" compared a locator's number with a bone's and never ran (removed);
+  a gun the level hasn't kept the last one shown.
+- An ally's gun is drawn from attachment 0 ([ctl+0x30], world matrix +0x40; look [char+0x258], model +0xC). 0x16DA0 places it from a locator ([[ctl+0x50]+0x38+4i] are locator numbers, not bones:
+  0x96760, 0x30-byte entries, bone at +0x2C), fixed on the right wrist and the same for every gun. PartnerArms lays the gun on the sent hand frame (its forward the barrel) and the hand on the gun by
+  that locator backwards; 0x16DA0's hook then writes the gun's matrix. kGunFits: each model's origin from the palm and its fore-end, from the world models' meshes and the first-person muzzle.
+- VrBody.pad[1] (sizes and protocol 20 unchanged): off hand on the gun 2, off 1, unknown 0 (0.9.1 and before: worked out from how near the hand is to the fore-end).
+- The partner's missing gun models may leave 2 dictionary places free (EnsurePartnerGunModel); missions 4 and 7 load a package later: not tried there with two extra guns.
+- Barrel 0 deg, grip within 1 cm on average, 5.3 at worst (RM1 at arm's length); a fast stick turn lags 9.7 cm. Left: the body stands about 22 cm off (its stance's lean).
+
+## 2026-12-24: the menu's flicker after a level, the eyes in turns measured on the Quest
+- The menus' theater screen shows the left eye's targets; with the eyes in turns those were a frame old every other frame. The switch (IN TURNS WHEN HEAVY) stayed on into the menu (the user's log: menu "in turns"
+  at 72 fps till 1696 s). AltEye: never in turns while the last present was the theater screen.
+- Quest, v0.9.1's code, Onslaught mission 1 section 1, 4 riflemen at 14 m, no shots, 65 s a run (13 perf lines): BOTH 71.0 and 71.4 fps (min 68.5) at 75/70%, gpu 13.0/12.2 ms, render cpu 11.6, 1600 draws;
+  ALWAYS IN TURNS 71.6 and 71.7 (min 70.2) at 85%, gpu 8.1, render cpu 9.0, 830 draws; WHEN HEAVY 71.3 (min 68.2), never switched. The user's co-op: both 67.5 fps mean (worst tenth 59.7), in turns 68.7 (62.8).
+  Bigger fights not measured this way.
+- Cut the same day (user: "Cut it"): EYES DRAWN, vr_alt_eyes, AltEye/SetAltFrame, the governor's switch and the effect-burst/shake/shot timers that forced both eyes. An old vr_alt_eyes line in black.toml is ignored.
+
+## 2026-12-24: MENU VIDEOS (user: a toggle for the films behind the menus)
+- menu_videos (options.h, on): off, SkipVideo sets the film player's stop byte (+0x1B9) on a film the film table marks as behind the menu, as the room does. Simulator: stopped once (state 4 as it opens, 0x1C while
+  playing), black behind the title and the main menu, not restarted by the front end; turned on again, no film till the menus load anew. The films hold no sound (xmv header +32: 0 tracks), so the music isn't theirs.
+  Control command `menuvideos 0|1`.
+
+## 2026-12-24: The shooting range (src/game/range.cpp, range_objects.cpp, native/range_draw.inc, tools/range_models.py)
+
+- The title menu's SHOOTING RANGE loads level 0 as Onslaught's quiet (no script, spawners, allies) without waves. Line (-68.7, -3.698,
+  11.0) yaw 0, the wall of guns 2.5 m to its left, the targets in range.cpp Targets(). Off the street: put back on the line.
+- The guns are the game's own pickups (manager [0x2D0D64], 64 records of 0x160, taken +0x154, dropped with 0x1E0EB0), held to their pegs
+  and put back 2.5 s after one is taken; guns left on the floor go after 15 s.
+- Spare rounds: the words at [controller +0xFC] by the kind's slot (+0x64), NOT the ammo record's +0x14 (that reads 3 for the pistol and
+  doesn't move): kept at four magazines (weapons::RackSpares). Checked: zeroed, back to 60 at once.
+- The headset decides the facing: writing the controller's yaw alone was not taken; VrFace (vr_body.cpp) turns the body.
+- Simulator: plates hit at 9 to 49 m, heads counted, glass, all stood up again, restart, quit, a normal mission after it.
+- `.gitignore`'s /Tools/ hides tools/range_models.py: git add -f.
+- No new game address was needed. Used, all known before: 0x1DB7B0 (a bullet: ecx from, [esp+8] way, [esp+0xC] range, [esp+0x10] speed;
+  one call a pellet: 9 for a Remington shell, counted), 0x1E0970 (a blast), 0x1DAFF0 (the line test), 0x1E7FF0 (the logic tick).
+- A steel plate shortens [esp+0xC] to its own distance. Level 0's prop 90CD810C66CA2E00 (kind 4, hp 5): three pistol shots on a plate
+  before it left hp 5; three without the plate, hp 2.
+- 0x1DAFF0 with mask 0x47 (the reticle's) meets the cars and hedgehogs as well as people. Mask 1 passed the hedgehog in the lane.
+- Props as `props` lists them: window panes are kind 3, hp 1, one a pane. One pistol bullet: state -1, id read back as 0, that pane gone.
+  Not back after 12 s, nor after going 65 m away and back. Setting one back was not tried.
+- Level 0's hedgehogs at z 17 to 18 are not in the prop list and stood through a blast at their foot (`explode`).
+- vkshader::Compile names every entry point "main" in the module: a pipeline asking for "vs"/"ps" fails with -13. room_draw.inc asks for
+  "vs"/"ps" (lines 469, 470, 517): the room was off in these runs, so whether it fails there was not seen.
+- Level 0 takes no shot for about the first 11 s.
+
+## 2026-12-24: The range's explosives, the game's own (src/game/range_props.cpp; simulator only)
+- User: "fuel tanks, cars, and ammo crates from the game to use, no need to model them". Level 0 unit 1 has 10 red ammo crates (kind 3, blast effect
+  6855DD9BB1665600, hp 1, r 8.5) and 3 blue cars (kind 4, effect 684C1291FE416F96, hp 5, r 4). Found by their effect, not their addresses.
+- The oil drum is only in other missions: Levels\Level_03\Unit_01.bin + 0xA094F0, 0x6080 bytes, all in one block but its two textures (+0x196900,
+  +0x193D80, 0x2B80 each, "JL_Oildrum_Exp"). Read from the player's disc at run time, its pointers set as in mission 3 loaded (file against
+  memory, word by word), and given to four of the crates as their definition (+0x118). No such file or another version: crates instead.
+- A prop: unit slot (world + 0x49D0 + n*0x880) +0x18/+0x1C the kind 3/4 arrays (0x1D0/0x200 each), +0x30/+0x34 counts. Prop +0x114 its placement
+  record (matrix, id at +0x48), +0x118 its definition (+0x48 the states, 0xD0 each: +0x18 blast effect, +0x28 hp, +0x34 radius, +0x38 damage).
+- Vtable +0x48 (0x1DD810 / 0x1D9BB0) sets a prop up from its record. NEVER call it by itself: it clears +0x13B ("in the world's list", head
+  world + 0x5CB4, next +0xB0), 0x1CE270 then never takes the prop out, and the next load links it twice: 0x1F1080 goes round for ever (a hang on
+  restart, seen). As the game does: 0x1CE270 (esi prop, edi world, 1), +0x48, 0x0E0820 (its body, unless +0x139 or vt +0x60), 0x1CE1F0, +0x13B = 1.
+- 0x1EB1F0 = a unit unloading, 0x1EB440 = activating. The records are put back after the first, so a mission after the range has its own.
+- A car's second blast (r 6) goes off at a place of the mission's own: moved in 0x1E0970's hook (PropsBlast).
+- Mission 0 starts with two enemy soldiers (type 36) that the range had left in: they shot at a player who walked down the street. Taken out.
+- Found with: a thread sampler (GetThreadContext), and the same objects relinked with /MAP (ninja -d keeprsp) to name the addresses.
+
+## 2026-12-24: co-op voice chat (src/game/coop_voice.cpp/.h)
+- No new game addresses or hooks. Packet type kVoice = 16 in coop.cpp's enum; protocol still 20, no struct resized. Older
+  copies relay it (the host's router names the types it refuses) and pass over it (no case in Receive's switch).
+- Wire after Header (20 bytes): Head 6 bytes {version 1, flags (1 mic on, 2 "don't send me yours"), frames 0..6, pad, u16
+  seq of the first}, then 163 bytes a frame: 20 ms of 16 kHz IMA ADPCM with its own decoder state (predictor i16, index
+  u8, its top bit = the last of a spell). Exact size checked, index clamped. A status (no frames) each second or on a
+  change; voice goes only to copies that have sent a voice packet and haven't said "don't send".
+- Threads: the worker opens the mic (only: a partner connected, not muted, app and headset in focus), gate + level +
+  encoder; the game thread sends after the game's own packets; the audio callback (native/audio.cpp Feed, after Fold)
+  decodes and mixes, no lock or allocation. Jitter buffer 60 ms, up to 180 after late frames; a hole is filled from the
+  last pitch period, fading over 60 ms; speed -2..+3 % holds the depth (clock drift, stalls). Game at 70 % while a
+  partner talks. Muted: the device is closed, not just silenced.
+- Bandwidth to each partner while talking 65 kbit/s of voice, about 86 with every header at 50 packets/s; silent ~0.4.
+  Guests send through the host. All talking at once, the host's upload: 2 players 86, 3 players 344, 4 players 774 kbit/s.
+- A frame waiting long for its drawing (render_thread.cpp Wait; a level's first frame, 0.4-2.6 s seen on the pc) calls
+  coop::Pump each 20 ms: voices only, other packets kept (g_held) for the next Receive.
+- App in the background (the permission's dialog): WaitWhileUnfocused calls coop::KeepAlive twice a second (an empty voice
+  packet; it keeps this copy's place, which the host frees after 5 s of silence).
+- Android: RECORD_AUDIO in both manifests; asked once a run by the worker (SDL_RequestAndroidPermission), not by SDL's
+  open, which blocks on the answer; capture preset 7 (VOICE_COMMUNICATION: the echo canceller).
+- UI: the co-op page's right column (vr_coop.cpp DrawMembers), VR SETTINGS > CO-OP VOICE CHAT (mic, volume; for in a
+  mission), name tags green while talking. Options coop_mic_muted, coop_voice_volume.
+- Dev: dev_voice_mic ("tone", a wav's path, or "real"); without it a run with --coop-control NEVER opens the mic.
+  dev_voice_net "loss% jitter_ms drift_ppm", dev_voice_out (voice_out_p<n>.raw, 48 kHz mono s16). Control channel:
+  "voice", "voice mic", "voice mute <player> <0|1>".
+
+## 2026-12-24: the M16's and G36C's stocks remade; the M249's and WA2000's right sides (tools/stocks.py, g36stock.py, src/game/stock_bake.h, gun_mesh.h)
+- Found by dev_dumpgun dumps, drawn offline, and simulator pictures: the game's M16 and M16+M203 already have a buffer tube (centre x -.0004 y .0698, r .0135, to z -.265); ours was a second one 3 mm off it. The game's G36C has a bar and a block (32 triangles, bone 75, z -.111..-.251, y .032..0.069) that ran through our stock's windows. The old paint was a 32 x 15 texel patch mirrored every 2.5-5 cm.
+- Meshes: bevelled edges, their own normals, each face unwrapped once at 1500 texels/m (checked: M16 0 texels shared, G36C 11). M16 3398 triangles, 4007 vertices (was 3084, 9252), G36C 2568, 3164 (was 346, 1038); atlases 1024 x 368 (were 1024 x 1024 and 1024 x 256). The M16's is at its size in the hand (the 0.9 scale is in the mesh).
+- Paint (stock_bake.h): the grain of a plain patch of the gun's texture, by the place on the gun, in blended hexagonal cells (no repeat), round the mean colour and shine of a part of the gun; shade, dirt in creases, worn edges in the gun's own brightest texels. Made at run time; no texel in the source. ~0.4 s on a thread on the PC.
+- Painted from the texture as drawn: with the HD pack, its image drawn small and copied back without waiting for the GPU (vulkan.cpp). The key is gun + texture content (was its address: a new paint per address, and one gun's could be made from another's texture). The last one stays on while a new one's made. The M249's stock keeps its old paint, always from the original texture.
+- Right sides: left faces with nothing across from them are copied into the gun's own draw (VrMirror, MendGun), so they take its texture, HD too. M249 637 triangles (bones 90, 93), WA2000 1597 (75, and 84 with x < .0135). The WA2000's writing (receiver z -.034...0139 y .0297...0365; fore-end z .1375...1835 y .008...0232) is laid over so it reads forward. A mesh with far fewer matches is left alone: the held code runs a few frames ahead of the gun drawn.
+- The AK mirrored (blackVR's way, the user's choice) has its small marks mirrored too: left.
+- blackVR: newest public version (6e6f829, 2026-12-19), still MIT. Its idea of drawing on the game's own tube and in the gun's own draw is used; no code or geometry copied. README's credit line could add that.
+
+## 2026-12-24: PCVR and Steam Frame speed, co-op motion
+No new guest addresses.
+
+**Measured (Meta XR simulator, 72 Hz, mission 1's fight, this PC).** The simulator's xrEndFrame waits for the gpu
+(7 to 9 ms a frame) and holds the game to 36 fps when the rest doesn't fit beside it: its fps isn't a headset's. "The
+renderer's own" (the frame less its waits: no batch, gpu fence, xrWaitFrame, xrEndFrame, swapchain) is the number to
+compare. The gpu took 4 to 6 ms at 150%: a pc is held up by the render thread, not the gpu.
+
+- Lean 'r' (the right eye's draws from the left's), p50 ms of the renderer's own, second window of interleaved runs:
+  off 10.2 / 9.6, on 6.2 / 6.0, with c d t too 6.6 / 6.2 (so those stay off on a pc). Builds ran during a1, a2 (off) and b1.
+  Final build 5.8 (p95 8.2, p99 11.0).
+- Lean 'v' (the governor by measured gpu and cpu): without it in heavy fights took 150% down to 120% with the gpu idle.
+  With it 150% held in mission 1, Onslaught and the range. (A screenshot's read-back stall can still cost one 5% step.)
+- Range, 24 blasts at its objects 0.25 s apart: longest frame with no screenshot in it 41 ms (once), p99 29 to 31.
+- Pipelines: 52 to 54 in use; made ahead on a thread at start in 19 to 31 ms. The very first run (no
+  shadercache/pipelines.keys) still makes them in play.
+- Tried and taken out: the render thread at a higher priority on Windows (no gain on a quiet pc; not tried on a busy one).
+
+**New log lines / dev tools:** "frames:" (p50 p95 p99 max of the frame, the renderer's own, the game's own; count over 1.5
+periods; the headset's missed), "hitch:" (the first 8 long frames each 5 s, with causes); native/perf_frame.h. `dev_lean` holds the
+letters (0 for none), `dev_nowarm` no pipelines ahead, `dev_motionlog` writes motion.csv, control command `motion`.
+src/game/dev_file.h: DevFile("x") for dev markers looked for in play (twice a second; each frame they were about 1.5% of samples
+on both threads).
+
+**Depth bias is dynamic state**: it was in the pipeline key and its slope goes with the resolution.
+
+**Co-op motion** (src/game/coop_motion.h): states are played back by their sender's stamp (Header::ms, already on the
+wire: protocol still 20, no struct changed), one packet plus the link's measured jitter behind; run on at most 100 ms past the newest,
+errors eased over 60 ms. Partners' feet, view, barrel, hands, and enemies. States now go at a true 30 Hz (about 24 at 72 fps
+before, worked out from the code). The host plays enemies a joiner runs at "now", not behind: that joiner's shots were aimed there.
+Two copies on this PC, flat, 72 fps cap. Poor link = each way 30 to 110 ms at random, 3% lost. "Old" is a switch in the new build that
+skipped the playback, with the old chase for bodies: near the old way, not the old exe.
+
+| | total lag | speed error p50 / p95 | stood still / jumped |
+|---|---|---|---|
+| enemies on the joiner, poor link, old | 148 ms | 29 / 80 % | 1.5 / 1.9 % |
+| same, new | 155 ms | 3 / 19 % | 0.2 / 0.2 % |
+| joiner seen by host, poor link, old | 144 ms | 25 / 68 % | 0.2 / 0.7 % |
+| same, new | 148 ms | 3 / 17 % | 0.1 / 0.0 % |
+| host seen by joiner, clean link, new | 48 ms | 4 / 16 % | 0.0 / 0.1 % |
+
+The joiner killed 3 of 3 host-run enemies through the poor link.
+vr_ally_arms.cpp kEaseMs 50 -> 20 (was 50; to revert, put 50 back): the hands' targets are even now. Not looked at in a picture.
+
+**Steam Frame**: Lean() on by default for linux arm64 (all 8 letters). 74 host files compile and link against the prebuilt game
+objects of build-steamframe. Never run: no device.
+
+## 2026-12-24: The Quest's fights, what makes them late (from the logs of 2026-12-23; the changes not yet run on a headset)
+- play1.log, 78 windows of 5 s with 800+ draws: 70.1 fps average, only 35% of them at 71.5 or more, gpu 11.7 ms, render thread 10.7, game thread 6.1: none
+  over the 13.9 ms on average. fps goes with the game's cpu (r -0.70) and the render thread's (-0.54), hardly the gpu's (-0.18).
+- Likely why: D3DDevice_Swap (src/d3d/d3d8.cpp) held the game until the gpu was through frame N-1, so game, render thread and gpu run as one
+  chain two frames long. A model with the worst window's times (8.0, 8.4 + 3.8, 13.2 ms; 12% jitter assumed) gives 67 fps held so and 72 with
+  a frame more; measured in that window: 63.5. The model is agents\quest\model.py. Not proven on the headset: the "sync:" line will tell.
+- Lean 'q': gpu::TitleAhead, the game may be 2 presents ahead of the gpu, not 1, for 10 s after the headset's wait (xrWaitFrame) averaged under a sixth of a
+  period or a frame came late (xr::Short). Costs up to a frame (14 ms) from the game to the picture while it's on; head tracking isn't in it.
+- The governor went 75% / 70% in turns about 20 times in 7 minutes, each making every target again. Now a step up that lasts under 20 s failed, and the next
+  waits 30 s, doubling to 240 (dynamic_resolution.cpp, measured mode: the Quest). In the simulator at 340-420% (4 to 5 times the Quest's pixels) one
+  change was a 79 ms frame; the Quest's own is unmeasured.
+- Lean 'w': no wait for the gpu at a change; the old targets go with the frame's garbage. Lean 'm': the game's thread marked APPLICATION_MAIN
+  (XR_KHR_android_thread_settings), the HD loader and the stock bake at nice 10. (The HD conversion was at background priority already.)
+- DrawFull made a gpu::State (46,776 bytes, zeroed) on every full draw for dev_hidebone: 0.49 us each on the PC, 0.32 ms per 650 draws. Static now, all platforms.
+- Log: "sync:" after "perf:" (the game's waits, resolution changes, the upload ring's peak and overruns); "frames:" and "hitch:" are perfpc's.
+- The PC can't show q's gain: in the simulator the render thread is the limit and the game never waits for the gpu (0.0 ms).
+- Multiview: multiview.md in the agent's kit (put it in TODO's item): layered targets and array-sampling shader variants first, both on the normal path.
+- Not done: fixed foveation. The scene is drawn to our own targets, not the headset's swapchain, so XR_FB_foveation would only touch the last step; a density
+  map on our targets would have to go through the glow and blur passes that read them.
+
+## 2026-12-24: the M249's para stock remade (tools/m249stock.py, StockPaintOf in vr_gun.cpp)
+- What was unreal in the old one: a flat-lit oval for a butt with some back faces turned the wrong way (the black and white glints from behind), a cone hanging off the receiver's lower edge with a gap round it, the upper rod straight into the receiver, no edges, one mirrored patch of the original texture even with the HD pack.
+- After the drawings and photos in FN's M249S PARA addendum (looked at, nothing copied): an end cap filling the receiver's open lower corner (its back at z -.1435, the corner cut from y .055 down to y .018 at z -.1185), a body round the buffer and both rods, the buffer's plunger, two bare 14 mm rods, coils at the butt, a steel shoulder plate with its latch, a dished rubber pad with two columns of slots.
+- Same butt as before to within 1 mm (x +-.020, y -.002...121, back at z -.330), modelled at that size (the 0.9 / 0.7 scale in StockOf is gone). 4434 triangles, 4563 vertices (was 688), atlas 1024 x 272, no texel shared by two faces.
+- Painted by stock_bake.h as the M16's (receiver flat {132,74,222,102}, wear {0,70,390,112}, grip {245,175,280,230}, texels of 512 x 256), from the HD pack too. About 0.4 s on a thread on the PC. The old per-triangle bake (StockSrc, Look, kParaLook, dev_m249own) had no user left and is out of vr_gun.cpp.
+- To put the old one back: `patch -p1 < m249_old_stock.patch` from the repo root (tools/m249stock.py and vr_gun.cpp; the patch has LF ends, the files CRLF: `git apply --ignore-whitespace` or strip the CRs first). The old mesh alone is also m249stock.py in git at f4dc346, but it needs the old vr_gun.cpp code.
+
+## 2026-12-24: the eyes took turns through a frame (render_thread.cpp Wait)
+- The Quest's first speed run: with the game a frame further ahead (Lean 'q') the big renderings a frame went from 8 to 16.5 and the gpu's scene time up 0.7 ms.
+  The title's wait at a present (WaitFor::Frame) raised waiting_, which has the right eye catch up at every batch. It no longer does: the present's own batch
+  does it. PC simulator: 17 to 14 big renderings.
+- On the Quest 3 after that fix (Onslaught waves 1 and 2, 80 s a run, ten 5 s windows of 800+ draws each, same 70% resolution, 41 C; old switches / new "qwm"):
+  fps 70.4, 70.2 / 71.5, 71.5; worst window 65.6, 66.2 / 69.5, 69.2; gaps over 21 ms 27, 37 / 9, 11; the game waited 7.6 ms a frame for the gpu / 0;
+  big renderings 8.0 in all. So 'q' stays on. Waves of 10 and more enemies, co-op and the lag's feel: not measured.
+
+## 2026-12-25: The range's wood is the game's (range_props.cpp LoadWood, range_draw.inc)
+- User: "make sure the wood is the game's wood". It was a flat colour with noise. Now "Old_wood", level 0's own: Levels\Level_00\Unit_01.bin + 0x233680 on the
+  USA disc (128 x 128 DXT1, 8 mips, texels 0x80 past the header), found by its name at header + 0x44. Read from the player's disc; its hash finds the HD pack's.
+  Others there: Darkwood1 0x80D00, DirtyWood1 0xA9100 (tried on the wall: grey, reads as concrete), WoodenBoard1 0x2D5280, WoodenBoard2 0x2D7E00, floorboard1 0xB8900.
+- A board's vertices: colour alpha 0.5 = wood, colour = shade, material y = the grain's axis (0, 0.5, 1), w = where it was cut. The texture repeats every 0.71 m.
+- vk_shader.cpp shifts registers (t + 2, s + 6), also ones with an explicit [[vk::binding]]: binding(2) on t0 ended at 4 and drew black. room_draw.inc has explicit
+  bindings on its textures and samplers: likely wrong the same way (not looked at in a run).
+
+## 2026-12-25: The M249's stock on its world model (weapons.cpp StockWorldM249, tools/m249stock.py world)
+- User: "make the world model of the M249 have the updated stock". BG1_HVY_LOD (the wall's, a dropped one, enemies', a partner's) has none: it ends at the receiver
+  (z -0.1445). Same bytes in all 16 Guns.bin / Guns_s.bin, in the first person mesh's own metres, so the stock's places are the same; a lighter one, 832 triangles.
+- A model in Guns.bin (read off the disc, against the drum's of 2026-12-24): +0 its sphere {x, y, z, size}, +0x90 the vertex buffer {1, place, 0}, +0xA4 the vertex's
+  size (24: place, packed normal, uv), +0xB0 / +0xC0 its box's far and near corners, +0xD0 6 (a strip), +0xD4 indices, +0xD8 their place. The HVY: 455 vertices, 696 indices.
+- Done in the guest's memory after 0xB5F20 (eax a Guns.bin: relocates it): the model pointed at a copy of ours with the stock's vertices and strip after its own, its
+  box and sphere grown. One draw as before, the gun's own 128 x 128 texture (plain patches of it), so the HD pack's goes on too.
+- The range's wall: the M249 24 cm along, the place past it empty, the WA2000 to the last column.
+- dev_dumpworld misses a dropped gun: it is drawn within the 300 ms its "before" list still fills.
+
+## 2026-12-25: Every world gun is the hand's (weapons.cpp WorldGuns, world_guns.h; replaces StockWorldM249)
+- User: "use all the guns' real textures on their world models". The world models' uvs don't fit the hand's texture, so the hand's own mesh and texture (bg1_<code>.db, read
+  off the disc as it runs) take their place: kPlaces has each gun's size and shift, the grips laid over the old model's (the world's are 0-37% bigger than the hand's).
+- Near 2,500-6,000 triangles, far 1,400-2,700 (Coarse), 200-485 KB a gun with 7 mips. HVY, M16, BNS, GRL, RM1 and SM3 have one draw only in Guns.bin, so no far one.
+- Layout: +0x1C the draws' records of 28 {1, vertices' place, .., +20 size 24}, +0x24 how many; after them, on a 16, 48 each: box far, box near, {5 list / 6 strip, count,
+  indices' place (virtual)}. Texture: +4 texels (physical), +0xC the format word, +0x34 {format, w, h}, +0x44 its name. The game draws lists too. (Corrects the entry above.)
+- Silver guns (Guns_s.bin, 0x5CB0 set) go by their texture's name: AK5 AS5 GK5 HV5 M45 MC5 MG5 MP5 P95 PS5 RM5 SH5 SM5 SN5. dev_silver makes every level load them.
+- Memory: at most 6 MB of the game's 64 for these, and only with 4 MB left besides, or the game's model stays; ones of earlier levels go first. `guestmem` over the control:
+  5-8 MB free in levels 1, 3, 4 and 6 with them on. dev_worldguns_off leaves the game's.
+- The MP5's and Uzi's muzzles are 3-5 cm behind where the old models' were: flashes there not looked at.
+- The range's wall: the SPAS to the bottom row and the M203 to the last column, the RPG reached over the SPAS.
+
+## 2026-12-25: The magnum (MGN, silver MG5): recoil, one shot a pull, held as the Glock, its cases out of the back
+- No recoil: our kick was off for it on purpose (HandInCamera, user 2026-12-09, with the walther). What kicked for the first rounds was the game's own gun rocking,
+  until the root and the frame were held at rest. The game's kick (player+0x4C4) was there on every shot: 6.4-6.9 deg, the barrel up 10. Only the walther is still now.
+- Too low: the held root, arms and muzzle frame were each taken at their own time with the fire clip between them, and kept for the session: the barrel 11.0 deg down,
+  3.8 aside, 23.6 rolled, the gun 3 cm low. Now one draw (idle clip FP_mgn_S_001, no shot for 1.5 s, still for 0.12 s) gives root and arms, and the frame comes from
+  the root: its grip is at (0, -0.0369, 0.0174) on the root (kMagnumGrip). The muzzle's bullets and flash go by the live frame (g_frame_live).
+- The game's animation on one shot in six: sub_001EEFD0 took "a shot" as the record's count of rounds going down, unsigned; that count isn't kept with ours reloaded by
+  hand and goes 0 -> 0xFFFFFFFF, so that shot kept the game's 1.8 s wait and all of FP_mgn_S_100. Signed now, for every gun.
+- One shot a pull: its record (ammo+0x20) says mode 0, full auto; limited to 1 like mode 2. Wait 0.10 s (was 0.15), the trigger breaks at 0.6 of its travel (was 0.9).
+- Cases: fired rounds are counted (g_cyl_cases, kept a gun), stay in their chambers, and fall one a tick once it's 0.9 out: FUN_00162FE0 with the weapon's case data
+  ([[player+0x29C]+0xE8]+0x10, kind 0, the Glock's), placed by ShellEject at the chambers on bone 120. Kind 0 isn't kept once landed, as with the Glock's.
+- A revolver holding more than its size (300 from a pickup) has the rest moved to the reserve.
+- Control: `cylinder [out|load|shut]` works it without hands and prints its rounds; `gunstate` gives the gun and hand as drawn, the kick and the clip.
+
+## 2026-12-25: the range, second round (solid benches, the walls' backs, paint tins, the level's cars, sound's place)
+- Going in behind the benches and not back: a concrete wall of the level (Levels\Level_00\Unit_01.bin) stands over them, its back missing, and its collision
+  stops only from down range. The three walls: middles (-73.67, 16.02), (-68.46, 15.87), (-63.77, 15.375) x z, 5.04 m long, 3.7 tall. Found by listing the static
+  triangles round there. The outer two get their front mirrored (range_props.cpp LoadWalls); the middle one stays open, the range is shot through it.
+- Static meshes in a unit file: a descriptor {1, vertices' offset, 0, box's offset, 1, stride, 0}, offsets from the descriptor; the box {max 4f, min 4f, 5 list or 6 strip,
+  index count, index offset from the box, 0}, 16 bytes before it {flags, texture, lightmap}. Static stride 0x1C (place, uv, lightmap uv), props' 0x18 (place, normal 11:11:10, uv).
+  The walls' upright 0x369614 (Concrete3), their foot 0x3695CC (Concrete1), the hedgehogs 0x369638 (RustyMetal1).
+- The player held back: range.cpp KeepIn, feet (player+0xA0) and last place (world+0x1C0) pushed out of the boxes and kept at z <= 15.4.
+- Paint tins: the game has no drinks can. Level_05 Unit_01.bin definition 0x884EB0, meshes 0x885150, 0x88516C, 0x8851C0, texture TW_tinpaint; drawn at 0.44 of their size.
+- 0x1D1770 makes a kind 4 prop from a record (esi prop, edx record, a byte; ret 4): the definition by the record's id +0x40/+0x44, its arrays from the current arena
+  (0x2D164C {+0xC end, +0x10 used, +0x14 align, +0x18 last}, taken when 0x2D1658 is set, else the heap, which isn't 16 aligned: crash). The level's plain cars (definitions
+  82B29DD0 and 82B442D0 when loaded, health 1, no blast) down the range are made again with the exploding car's id; arrays from our own arena.
+- Sound: the game's listener is always at 0 0 0 facing +z: it places its 3d voices from the player itself (right, up, ahead). Ours had world places: heard from anywhere.
+  sound::Ears (audible.cpp, each frame) keeps the host voices placed. The distant shots (audible.cpp) had the same fault, and measured distance from the map's origin.
+- Rack: a gone pickup's record is never free again (0x1CE380 wants used and taken both 0, 0x1BED90 leaves taken 1); 64 swaps and drops took the rack's guns. RackReclaim.
+- Control: `range empty`, `range props`, `rangeobjects ears`, `rangeobjects bang <x y z>`.
+
+## 2026-12-25: The steel's own sounds (range_objects.cpp RingSteel, assets_audio/metal_hits.bin)
+- User: their 6 metalhit clips on the targets, "higher pitched ones for when a bullet hits the top of the target, lower pitched for the big part", small targets higher
+  in general, from the source, quieter further away. tools/make_metal_hits.py makes 4 parts x 3 takes (0 big body, 1 big head, 2 small body, 3 small head); embedded as
+  kMetalHits. A hit: a take that isn't the last one, pitch +-3%, volume 0.75 + 0.028 x push (at most 9). The foot on its post: the body's, 0.8 of the pitch, volume <= 0.14.
+  The synthesized ring (MakeSteel) is gone.
+- Distance: min_dist 9 (big), 7.5 (small body), 8 (small head); it was 16 and 13, so nothing changed inside 16 m. Measured in the mix's output, the game's own sounds
+  off, a pistol's volume, dBA over the first 170 ms, at 10 / 15 / 20 / 25 / 30 / 50 m:
+  big body -19.3 -23.1 -25.4 -27.4 -29.0 -33.7, big head -18.9 -22.5 -25.1 -27.0 -28.7 -33.2, small body -20.4 -24.1 -26.6 -28.2 -30.1 -34.5,
+  small head -21.9 -25.6 -28.2 -30.1 -32.5 -36.7. A Glock's shot is about -17 and still -24 half a second on; its ring at 50 m comes 0.5 s after the shot, 2-4 dB
+  over the shot's tail in its bands. Under a sniper's shot 50 m is masked for the first second.
+- Pellets on one plate within 30 ms are one ring of all their push, head or body by where most went. A plate has 2 rings at most (all of them 8, of the mixer's 12), the
+  oldest let go over 40 ms (sound::FadeHost). A ring within 0.25 s of the plate's last is at 0.55: at full an M16's burst at 6 m went over the mix's top (the bare
+  gun's does a little too).
+- Tests: dev_recsound (what goes to the device to recsound.wav, the clock in recsound.txt), dev_eyefilm with a folder eyefilm (every other frame's middle there, pc only),
+  `rangeobjects bang <x y z> [part] [volume]`, `rangeobjects quiet <0|1>` (only our own sounds).
+- The level's car at (-68.78, 29.91), behind the first targets: taken away (user), made again 200 m under the street (range_props.cpp LevelCars, `away`);
+  its collision goes with it. Four of the level's explode, and our two.

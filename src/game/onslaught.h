@@ -15,6 +15,7 @@ namespace onslaught {
 // marker dev_onslaught in the app's folder. Any thread
 void SetRequested(bool on);
 bool Requested();
+void SetRange();            // the next load is the shooting range's (range.h): on range::Level(), no waves
 bool Available(int level);  // the levels it runs on: all (level 0 its own, the rest "anywhere": an arena in a wall)
 bool Active();              // requested and that level loaded: any thread
 void Status(int& wave, int& left, int& lives, bool& over);  // for co-op's state (coop.cpp): any thread

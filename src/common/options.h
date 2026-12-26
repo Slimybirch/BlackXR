@@ -52,6 +52,8 @@ struct Options {
     bool coop_room_codes = false;  // the CO-OP page's CONNECTION: false DIRECT IP, true ROOM CODE (epic, coop_online.cpp)
     std::string coop_nickname = "Player";
     std::string coop_host;  // the last host joined (ip:port), the JOIN row's
+    bool coop_mic_muted = false;       // voice chat (coop_voice.cpp): this player's microphone muted
+    uint32_t coop_voice_volume = 100;  // and the partners' voices, percent (0 to 200)
     uint32_t coop_max_players = 4;  // the host's cap, 2 to 8
     uint32_t onslaught_won = 0;     // onslaught: a bit per difficulty survived (each unlocks the next: user 2026-12-10)
     bool onslaught_ai = true;       // onslaught: the riflemen's new brain (ons_ai.cpp), or the game's (user 2026-12-22)
@@ -60,16 +62,9 @@ struct Options {
     // vr: the render resolution lowered while frames run late (a big fight: user 2026-12-07, 29-44 fps), up to
     // RENDER RESOLUTION again once they hold the headset's rate (native/dynamic_resolution.cpp)
     bool vr_dynamic_res = true;
-    // vr: the eyes drawn in turns, one a frame (Black-VR's way, MIT: each eye's picture shown from where it was drawn,
-    // the headset's reprojection between), halving a frame's work: 0 never, 1 only while even the lowest dynamic
-    // resolution can't hold the headset's rate (user 2026-12-08), 2 always
-#ifdef __ANDROID__
-    uint32_t vr_alt_eyes = 1;
-#else
-    uint32_t vr_alt_eyes = 0;  // pcvr / steam frame: both eyes every frame
-#endif
     // vr: the game's screen shake (explosions shaking its camera): kept at 88% (user 2026-12-08: 10-13% less), or none
     bool vr_screen_shake = true;
+    bool menu_videos = true;  // the films behind the menus (user 2026-12-24), or black
     // vr: the AK-47 as the real rifle, its charging handle and port on the right (blackVR's way, MIT: the gun drawn mirrored,
     // user 2026-12-18), or as the game models it (VR SETTINGS, WEAPONS: ORIGINAL GAME DESIGN)
     // vr: the elbows where the headset's body tracking sees them (blackVR's arms, MIT; user 2026-12-18); off: placed

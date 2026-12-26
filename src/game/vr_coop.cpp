@@ -34,6 +34,7 @@ inline int CloseSocket(int s) { return ::close(s); }
 #include "core/log.h"
 #include "game/coop.h"
 #include "game/coop_net.h"
+#include "game/coop_voice.h"
 #include "game/flash.h"
 #include "game/layout.h"
 #include "game/onslaught.h"
@@ -168,14 +169,74 @@ char Pad(const char* const* rows, int count, float em) {
     return hit;
 }
 
-void DrawPlayers(const coop::Session& s) {
-    ImGui::Text("PLAYERS  %d / %d", s.players, s.capacity);
+// voice chat (user 2026-12-24): a button beside each name, your own microphone's or that player's voice; a light:
+// green talking, dim green its mic on, red muted, grey none; the state in words under it
+void DrawMembers(const coop::Session& s, float em) {
+    namespace v = coop::voice;
+    const ImU32 green = IM_COL32(110, 230, 100, 255), on = IM_COL32(70, 140, 75, 255), red = IM_COL32(235, 80, 70, 255),
+                grey = IM_COL32(95, 100, 105, 255);
+    const float w = ImGui::GetContentRegionAvail().x, bw = std::min(em * 7.5f, w * 0.42f), h = em * 2;
     for (const auto& m : s.members) {
-        std::string line = m.nickname;
-        if (m.host) line += "  (HOST)";
-        if (m.local) line += "  (YOU)";
-        ImGui::BulletText("%s", line.c_str());
+        std::string name = m.nickname;
+        if (m.host) name += "  (HOST)";
+        if (m.local) name += "  (YOU)";
+        const v::Mic mic = v::MicState();
+        const v::Peer peer = v::PeerState(m.player);
+        const char* state;
+        ImU32 light;
+        if (m.local) {
+            const bool muted = Opt().coop_mic_muted;
+            state = muted ? "your mic is muted" : mic == v::Mic::Off ? "mic off till a player connects"
+                  : mic == v::Mic::Live ? "your mic is live" : mic == v::Mic::Talking ? "talking"
+                  : mic == v::Mic::Refused ? "the mic isn't allowed: press to ask again, or allow it in the headset's settings"
+                  : mic == v::Mic::Asking ? "allow the microphone in the headset's question" : mic == v::Mic::None ? "no microphone found"
+                  : "mic starting";
+            light = muted || mic == v::Mic::Refused ? red : mic == v::Mic::Talking ? green : mic == v::Mic::Live ? on : grey;
+        } else {
+            state = peer == v::Peer::Muted ? "muted by you" : peer == v::Peer::Talking ? "talking" : peer == v::Peer::Quiet
+                  ? "mic on" : peer == v::Peer::MicOff ? "their mic is off" : "no voice chat (an older version?)";
+            light = peer == v::Peer::Muted ? red : peer == v::Peer::Talking ? green : peer == v::Peer::Quiet ? on : grey;
+        }
+        ImGui::PushID(m.player);
+        const char* label = m.local ? (mic == v::Mic::Refused ? "ALLOW MIC" : Opt().coop_mic_muted ? "UNMUTE MIC" : "MUTE MIC")
+                                    : (peer == v::Peer::Muted ? "UNMUTE" : "MUTE");
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::BeginDisabled(!m.local && peer == v::Peer::NoVoice);
+        if (ImGui::Button(label, ImVec2(bw, h))) {
+            if (m.local) v::PressMic();
+            else v::SetPeerMuted(m.player, peer != v::Peer::Muted);
+        }
+        ImGui::EndDisabled();
+        const float line = ImGui::GetTextLineHeight(), r = em * 0.32f, x = at.x + bw + em * 0.9f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddCircleFilled(ImVec2(x, at.y + line * 0.5f), light == green ? r * 1.25f : r, light);
+        ImGui::SameLine();
+        ImGui::SetCursorScreenPos(ImVec2(x + em * 0.7f, at.y));
+        ImGui::BeginGroup();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::TextColored(light == green ? ImVec4(0.43f, 0.9f, 0.4f, 1) : light == red ? ImVec4(0.95f, 0.42f, 0.36f, 1)
+                                                                       : ImVec4(0.65f, 0.7f, 0.72f, 1.0f), "%s", state);
+        ImGui::PopTextWrapPos();
+        ImGui::EndGroup();
+        ImGui::PopID();
     }
+    auto volume = [&](int by) {
+        std::lock_guard<std::recursive_mutex> ui(app::UiLock());
+        Opt().coop_voice_volume = uint32_t(std::clamp(int(Opt().coop_voice_volume) + by, 0, 200));
+        app::Save();
+    };
+    if (ImGui::Button("-##voice", ImVec2(h, h))) volume(-10);
+    ImGui::SameLine();
+    if (ImGui::Button("+##voice", ImVec2(h, h))) volume(10);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("VOICE VOLUME  %u%%", unsigned(Opt().coop_voice_volume));
+}
+
+void DrawPlayers(const coop::Session& s, float em) {
+    ImGui::Text("PLAYERS  %d / %d", s.players, s.capacity);
+    DrawMembers(s, em);
     // (user 2026-11-27): every player's log kept as it is now, for a problem to look at later
     if (ImGui::Button("SAVE LOGS (ALL PLAYERS)")) coop::SaveAllLogs();
 }
@@ -680,13 +741,7 @@ void VrCoopBelowPanel(float em) {
     {
         ImGui::Text("PLAYERS  %d / %d", in_game ? s.players : 0, s.capacity);
         if (!in_game) ImGui::TextColored(dim, "not connected");
-        for (const auto& m : s.members) {
-            if (!in_game) break;
-            std::string line = m.nickname;
-            if (m.host) line += "  (HOST)";
-            if (m.local) line += "  (YOU)";
-            ImGui::BulletText("%s", line.c_str());
-        }
+        else DrawMembers(s, em);
         if (in_game && ImGui::Button("SAVE LOGS (ALL PLAYERS)")) coop::SaveAllLogs();
         ImGui::Separator();
         ImGui::TextUnformatted("HOW TO CONNECT");
@@ -764,14 +819,14 @@ void VrCoopTab(float em) {
         ImGui::TextDisabled("same Wi-Fi: %s:%u", lan.c_str(), unsigned(s.port));
         ImGui::TextDisabled("(over the internet: UDP port %u forwarded to this headset)", unsigned(s.port));
         ImGui::Separator();
-        DrawPlayers(s);
+        DrawPlayers(s, em);
         ImGui::Separator();
         if (Wide("STOP HOSTING", w)) coop::RequestStop();
         return;
     }
     if (s.running || s.pending) {
         // joined, or on the way
-        DrawPlayers(s);
+        DrawPlayers(s, em);
         ImGui::Separator();
         if (Wide("LEAVE", w)) coop::RequestStop();
         return;

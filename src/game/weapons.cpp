@@ -27,6 +27,8 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "game/layout.h"
+#include "game/vr_world_stock.h"
+#include "game/world_guns.h"
 #include "kernel/disc.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
@@ -399,7 +401,10 @@ bool EnsureModel(X86Context& ctx, uint64_t key, bool silver) {
         if (!pick || (g.silver == silver && pick->silver != silver)) pick = &g;
     }
     if (!pick) return false;
-    if (FreeSlots(res + kTextureDicts) <= g_slots_kept || FreeSlots(res + kModelDicts) <= g_slots_kept) return false;
+    if (FreeSlots(res + kTextureDicts) <= g_slots_kept || FreeSlots(res + kModelDicts) <= g_slots_kept) {
+        LOGR("weapons: no room for %s: dictionaries free %d %d", pick->path.c_str(), FreeSlots(res + kTextureDicts), FreeSlots(res + kModelDicts));
+        return false;
+    }
     std::vector<uint8_t> d;
     if (!LoadGameFile(pick->path, d) || d.size() < 16) return false;
     if (!pick->buffer) pick->buffer = mem::AllocContiguous(uint32_t(d.size()), 0, 0xFFFFFFFF, 0x1000);
@@ -1182,6 +1187,93 @@ void DevGive(X86Context& ctx) {
 }
 
 std::atomic<int64_t> g_drop_ms{0};  // (dev_dumpworld)
+// the shooting range's rack (range.cpp): the game's own drop (as DevDropPickup below) at a place of ours, then held there
+namespace weapons {
+std::vector<std::string> RackCodes() {
+    std::vector<std::string> out;
+    Level l;
+    if (ReadLevel(l))
+        for (int t = 0; t < l.count; t++) out.push_back(CodeOf(Decode(EntryKey(l, t))));
+    return out;
+}
+constexpr uint32_t kPickupsUsed = 0x5804, kPickupPlace = 0xA0, kPickupTaken = 0x154;
+int RackGun(X86Context& ctx, const std::string& code, const float* m) {
+    Level l;
+    const uint32_t pm = R32(0x2D0D64);
+    if (!pm || !ReadLevel(l)) return -1;
+    int type = -1;
+    for (int t = 0; t < l.count && type < 0; t++)
+        if (CodeOf(Decode(EntryKey(l, t))) == code) type = t;
+    if (type < 0) return LOGR("range: %s: not in this level's table", code.c_str()), -1;
+    const int was = g_slots_kept;
+    g_slots_kept = 1;  // (nothing else is loaded here later: no enemies, no script)
+    const bool model = DropHasModel(ctx, pm, uint8_t(type));
+    g_slots_kept = was;
+    if (!model) return LOGR("range: %s: no world model", code.c_str()), -1;
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(96, 16);
+    if (!buf) return -1;
+    const float still[8] = {0, 0, 0, 0, 0, 0, 1, 0};
+    std::memcpy(HostPtr(buf), m, 64);
+    std::memcpy(HostPtr(buf + 64), still, 32);
+    uint8_t used[64];
+    std::memcpy(used, HostPtr(pm + kPickupsUsed), 64);
+    const uint32_t eax = ctx.eax;
+    ctx.eax = pm;
+    CallGuest(ctx, 0x1E0EB0, {uint32_t(type), buf, buf + 64, buf + 80, 300});
+    ctx.eax = eax;
+    for (int i = 0; i < 64; i++) {
+        const uint32_t rec = pm + uint32_t(i) * kPickupSize;
+        if (used[i] || !G<uint8_t>(pm + kPickupsUsed + uint32_t(i))) continue;
+        LOGR("range: %s on the rack, pickup %d", code.c_str(), i);
+        std::memcpy(HostPtr(rec + kPickupPlace - 48), m, 64);
+        return i;
+    }
+    return LOGR("range: %s: the drop made none", code.c_str()), -1;
+}
+bool RackHolds(int i, const float* m) {
+    const uint32_t pm = R32(0x2D0D64);
+    if (!pm || i < 0 || i >= 64) return false;
+    const uint32_t rec = pm + uint32_t(i) * kPickupSize;
+    if (!G<uint8_t>(pm + kPickupsUsed + uint32_t(i)) || G<uint8_t>(rec + kPickupTaken)) return false;
+    std::memcpy(HostPtr(rec + kPickupPlace - 48), m, 64);
+    return true;
+}
+// the guns lying about (a swap drops one): a bit a pickup
+uint64_t RackLoose() {
+    const uint32_t pm = R32(0x2D0D64);
+    uint64_t out = 0;
+    for (uint32_t i = 0; pm && i < 64; i++)
+        if (G<uint8_t>(pm + kPickupsUsed + i) && R32(pm + i * kPickupSize + 0x140) == 2 && !G<uint8_t>(pm + i * kPickupSize + kPickupTaken))
+            out |= uint64_t(1) << i;
+    return out;
+}
+// the spare rounds of the gun in hand (and its launcher's) never under four magazines: the controller's reserves
+// (+0xFC, a word a kind), which a reload takes from; the magazine still runs dry
+void RackSpares() {
+    const uint32_t gun = HeldWeapon(), pool = gun ? R32(gun + 0xFC) : 0;
+    if (!pool) return;
+    for (uint32_t at : {0xF4u, 0xF8u}) {
+        const uint32_t ammo = R32(gun + at), kind = ammo ? R32(ammo + 0x08) : 0;
+        if (!kind) continue;
+        const uint32_t size = R32(kind + 0x60);
+        if (size == 0 || size >= 1000) continue;
+        uint16_t& spare = G<uint16_t>(pool + R32(kind + 0x64) * 2);
+        spare = uint16_t(std::max<uint32_t>(spare, std::max(size * 4, 12u)));
+    }
+}
+void RackClear(int i) {  // gone, as one taken is
+    if (const uint32_t pm = R32(0x2D0D64)) G<uint8_t>(pm + uint32_t(i) * kPickupSize + kPickupTaken) = 1, G<uint8_t>(pm + kPickupsUsed + uint32_t(i)) = 0;
+}
+// a gone pickup's record is never used again by the game (0x1CE380 wants both its bytes 0, its removal 0x1BED90 leaves the
+// taken one 1): 64 swaps and it took the rack's own guns for new ones (user's log 2026-12-25: "the drop made none")
+void RackReclaim() {
+    const uint32_t pm = R32(0x2D0D64);
+    for (uint32_t i = 0; pm && i < 64; i++)
+        if (!G<uint8_t>(pm + kPickupsUsed + i)) G<uint8_t>(pm + i * kPickupSize + kPickupTaken) = 0;
+}
+}  // namespace weapons
+
 // dev (the control channel's droppickup <CODE>): the game's own drop of that gun as a pickup 1.5 m ahead of the eye,
 // as the player's swap drops one (0x1E2A45: eax the pickup manager *0x2D0D64; type, &position, &velocity,
 // &direction, rounds): its world model to see and dump (dev_dumpworld; the G36C's stock, user 2026-12-01)
@@ -1469,9 +1561,187 @@ namespace weapons {
 int64_t LastDropMs() { return g_drop_ms.load(); }
 }  // namespace weapons
 
+// The guns on the floor, on the range's wall and in others' hands (BG1_<code>_LOD) are the hand's own, with its texture
+// (world_guns.h; user 2026-12-25), put in the game's models as a Guns.bin comes in: each model's draws pointed at
+// vertices and indices of ours, its texture's header at the hand's texture (the same bytes, so the HD pack's goes on
+// too). A model in a Guns.bin: +0 its sphere {x, y, z, size}, +0x1C its draws' records of 28 {1, vertices' place, ..,
+// +20 a vertex's size (24)}, +0x24 how many (its sizes for near and far, the most triangles near), then on a 16, 48
+// each: its box's far and near corners, {6 a strip or 5 a list, indices' count, their place}. A texture: +4 its texels'
+// place, +0xC its format word, +0x34 {format, width, height}, +0x44 its name
+namespace game {
+bool VrWorldStock(const std::string& code, worldguns::Stock& s);  // vr_gun.cpp
+}
+namespace {
+int g_world_level = 0;
+struct WorldGun {
+    uint32_t va = 0, size = 0, tex = 0, word = 0, w = 0, h = 0, fmt = 0;
+    struct Part {
+        uint32_t v = 0, i = 0, n = 0;
+        float lo[3] = {}, hi[3] = {};
+    } near_, far_;
+    int level = 0;
+};
+std::map<std::string, WorldGun> g_world_guns;
+constexpr uint32_t kWorldGunsRoom = 6u << 20;   // at most this much of the game's 64 MB
+constexpr uint32_t kWorldGunsSpare = 4u << 20;  // and only with this much left besides
+
+WorldGun* MakeWorldGun(const std::string& code, const std::string& skin, uint32_t model) {
+    WorldGun& g = g_world_guns[skin];
+    if (g.va) return g.level = g_world_level, &g;
+    std::vector<uint8_t> db;
+    if (!weapons::GunDb(skin, db)) return nullptr;
+    game::worldguns::Stock stock;
+    std::vector<float> pos, nrm;
+    std::vector<uint16_t> idx;
+    if (!game::VrWorldStock(code, stock)) {
+        if (code == "HVY") {
+            for (const auto& v : game::kM249WorldStock) {
+                pos.insert(pos.end(), v.p, v.p + 3);
+                nrm.insert(nrm.end(), {float(int32_t(v.n << 21) >> 21) / 1023, float(int32_t(v.n << 10) >> 21) / 1023, float(int32_t(v.n) >> 22) / 511});
+            }
+            idx.assign(std::begin(game::kM249WorldStockIdx), std::end(game::kM249WorldStockIdx));
+        } else if (code == "SM3") {
+            // the MAC-10's silencer, off the game's own model (it has one there and none in the hand)
+            const auto* p = game::worldguns::PlaceOf(code);
+            const uint32_t rec = model + R32(model + 0x1C), box = (rec + 28 + 15) & ~15u, n = R32(box + 36);
+            const uint8_t* vb = static_cast<const uint8_t*>(HostPtr(rec + R32(rec + 4)));
+            const uint16_t* ix = static_cast<const uint16_t*>(HostPtr(box + R32(box + 40)));
+            for (uint32_t k = 0; k + 2 < n && n < 4000; k++) {
+                float q[3][3];
+                for (int j = 0; j < 3; j++) std::memcpy(q[j], vb + ix[k + j] * 24, 12);
+                if (ix[k] == ix[k + 1] || ix[k + 1] == ix[k + 2] || ix[k] == ix[k + 2] || std::min({q[0][2], q[1][2], q[2][2]}) < 0.12f) continue;
+                for (int j = 0; j < 3; j++) {
+                    uint32_t w;
+                    std::memcpy(&w, vb + ix[k + j] * 24 + 12, 4);
+                    pos.insert(pos.end(), {q[j][0] / p->size, (q[j][1] - p->y) / p->size, (q[j][2] - p->z) / p->size});
+                    nrm.insert(nrm.end(), {float(int32_t(w << 21) >> 21) / 1023, float(int32_t(w << 10) >> 21) / 1023, float(int32_t(w) >> 22) / 511});
+                    idx.push_back(uint16_t(idx.size()));
+                }
+            }
+        }
+        stock = {pos.data(), nrm.data(), idx.data(), pos.size() / 3, idx.size()};
+    }
+    game::worldguns::Made m;
+    if (!game::worldguns::Make(code, db, stock, m)) {
+        LOGR("weapons: %s's world model left the game's: its .db isn't as known", skin.c_str());
+        return nullptr;
+    }
+    auto round = [](size_t n) { return uint32_t((n + 0x7F) & ~size_t(0x7F)); };
+    const uint32_t tex = round(m.tex.size()), nv = round(m.near_.v.size() * 24), ni = round(m.near_.i.size() * 2), fv = round(m.far_.v.size() * 24),
+                   size = tex + nv + ni + fv + round(m.far_.i.size() * 2);
+    // room: the ones no longer about go first
+    auto total = [] { uint32_t t = 0; for (auto& [k, o] : g_world_guns) t += o.size; return t; };
+    auto fits = [&] {
+        if (total() + size > kWorldGunsRoom) return false;
+        const uint32_t probe = mem::AllocContiguous(size + kWorldGunsSpare, 0, 0xFFFFFFFF, 0x1000);
+        if (probe) mem::FreeContiguous(probe);
+        return probe != 0;
+    };
+    for (auto it = g_world_guns.begin(); it != g_world_guns.end() && !fits();) {
+        if (it->second.va && it->second.level < g_world_level) mem::FreeContiguous(it->second.va), it->second = {};
+        ++it;
+    }
+    if (!fits() || !(g.va = mem::AllocContiguous(size, 0, 0xFFFFFFFF, 0x1000))) {
+        LOGR("weapons: no room for %s's world model (%u KB, %u KB in use): left the game's", skin.c_str(), size / 1024, total() / 1024);
+        return nullptr;
+    }
+    g.size = size, g.tex = g.va, g.word = m.word, g.w = m.w, g.h = m.h, g.fmt = m.fmt, g.level = g_world_level;
+    std::memcpy(HostPtr(g.tex), m.tex.data(), m.tex.size());
+    uint32_t at = g.va + tex;
+    for (auto [mesh, part] : {std::pair{&m.near_, &g.near_}, std::pair{&m.far_, &g.far_}}) {
+        part->v = at, at += round(mesh->v.size() * 24);
+        part->i = at, at += round(mesh->i.size() * 2);
+        part->n = uint32_t(mesh->i.size());
+        std::memcpy(HostPtr(part->v), mesh->v.data(), mesh->v.size() * 24);
+        std::memcpy(HostPtr(part->i), mesh->i.data(), mesh->i.size() * 2);
+        for (int c = 0; c < 3; c++) part->lo[c] = 1e9f, part->hi[c] = -1e9f;
+        for (const auto& v : mesh->v)
+            for (int c = 0; c < 3; c++) part->lo[c] = std::min(part->lo[c], v.p[c]), part->hi[c] = std::max(part->hi[c], v.p[c]);
+    }
+    LOGR("weapons: %s's world model is the hand's: %zu and %zu triangles, a %u x %u texture, %u KB (%u KB for all)", skin.c_str(),
+         m.near_.i.size() / 3, m.far_.i.size() / 3, m.w, m.h, size / 1024, total() / 1024);
+    return &g;
+}
+
+void SetWorldGun(const WorldGun& g, uint32_t model, uint32_t texture, uint32_t texels) {
+    const uint32_t recs = model + (R32(model + 0x1C) >= model ? R32(model + 0x1C) - model : R32(model + 0x1C)), n = R32(model + 0x24);
+    const uint32_t boxes = (recs + n * 28 + 15) & ~15u;
+    uint32_t most = 0;
+    for (uint32_t k = 0; k < n; k++) most = std::max(most, R32(boxes + k * 48 + 36));
+    float far_off = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint32_t rec = recs + k * 28, box = boxes + k * 48;
+        const WorldGun::Part& p = R32(box + 36) == most ? g.near_ : g.far_;
+        W32(rec + 4, p.v & 0x7FFFFFFF);
+        W32(box + 32, 5), W32(box + 36, p.n), W32(box + 40, p.i);
+        for (int c = 0; c < 3; c++) {
+            G<float>(box + c * 4) = p.hi[c], G<float>(box + 16 + c * 4) = p.lo[c];
+        }
+        float d = 0;
+        for (int c = 0; c < 3; c++) {
+            const float m = G<float>(model + c * 4), e = std::max(std::fabs(p.hi[c] - m), std::fabs(p.lo[c] - m));
+            d += e * e;
+        }
+        far_off = std::max(far_off, std::sqrt(d));
+    }
+    G<float>(model + 0xC) = std::max(G<float>(model + 0xC), far_off);
+    // (its place as the game wrote it: with or without the top bit)
+    W32(texture + 4, R32(texture + 4) == texels ? g.tex : g.tex & 0x7FFFFFFF);
+    W32(texture + 0xC, g.word), W32(texture + 0x10, 0);
+    if (R32(texture + 0x34) == 0x0E || R32(texture + 0x34) == 0x0C || R32(texture + 0x34) == 0x0F)
+        W32(texture + 0x34, g.fmt), W32(texture + 0x38, g.w), W32(texture + 0x3C, g.h);
+}
+}  // namespace
+
+// a Guns.bin in memory, eax (the level's, or one of ours: EnsureModel), its places still from its start
+X86_EXTERN_FUNC(__imp__sub_000B5F20);
+X86_FUNC(sub_000B5F20) {
+    struct Job {
+        const WorldGun* g;
+        uint32_t model, texture, texels;
+    };
+    std::vector<Job> jobs;
+    static const bool off = std::filesystem::exists(app::ExeDir() / "dev_worldguns_off");  // (to compare)
+    const uint32_t texs = ctx.eax + R32(ctx.eax), dict = ctx.eax + R32(ctx.eax + 4), n = R32(dict + 8), entries = dict + R32(dict + 0xC);
+    static constexpr const char* kSilver[][2] = {{"AK1", "AK5"}, {"ASR", "AS5"}, {"GK1", "GK5"}, {"HVY", "HV5"}, {"M16", "M45"}, {"SM3", "MC5"},
+                                                 {"MGN", "MG5"}, {"MP1", "MP5"}, {"P90", "P95"}, {"PST", "PS5"}, {"RM1", "RM5"}, {"SHG", "SH5"},
+                                                 {"SMG", "SM5"}, {"SNR", "SN5"}};
+    for (uint32_t i = 0; i < n && n <= 64 && !off; i++) {
+        const uint64_t key = R32(entries + i * 16) | uint64_t(R32(entries + i * 16 + 4)) << 32;
+        for (const auto& p : game::worldguns::kPlaces) {
+            const std::string code = p.code;
+            if (Encode("BG1_" + code + "_LOD") != key) continue;
+            const uint32_t model = dict + R32(entries + i * 16 + 8);
+            // its texture here, black or silver, and the hand's gun it goes with
+            std::string skin;
+            uint32_t texture = 0;
+            for (uint32_t t = 0, tn = R32(texs + 8); t < tn && tn <= 64; t++) {
+                const uint32_t o = texs + R32(texs + R32(texs + 0xC) + t * 16 + 8);
+                char name[20] = {};
+                std::memcpy(name, HostPtr(o + 0x44), 19);
+                for (char& c : name) c = char(std::toupper(uint8_t(c)));
+                std::string other;
+                for (auto& s : kSilver) if (code == s[0]) other = s[1];
+                const std::string s = name;
+                if (s == "BG1_" + code + "_LOD") skin = code, texture = o;
+                else if (!other.empty() && s == "BG1_" + other + "_LOD") skin = other, texture = o;
+            }
+            const uint32_t recs = model + R32(model + 0x1C), draws = R32(model + 0x24);
+            if (!texture || R32(model + 0x1C) > 0x400 || !draws || draws > 4 || R32(recs + 20) != 24 || R32(((recs + draws * 28 + 15) & ~15u) + 32) != 6) {
+                LOGR("weapons: %s's world model isn't as known: left the game's", p.code);
+                continue;
+            }
+            if (const WorldGun* g = MakeWorldGun(code, skin, model)) jobs.push_back({g, model, texture, texture + R32(texture + 4)});
+        }
+    }
+    __imp__sub_000B5F20(ctx, base);
+    for (const Job& j : jobs) SetWorldGun(*j.g, j.model, j.texture, j.texels);
+}
+
 // a level's Guns.bin is in: the world models added for the last level go first
 X86_EXTERN_FUNC(__imp__sub_001D3790);
 X86_FUNC(sub_001D3790) {
+    g_world_level++;
     ForgetExtraGuns();
     __imp__sub_001D3790(ctx, base);
 }
@@ -1531,5 +1801,13 @@ void KeepSlots(int n) { g_slots_kept = n > 0 ? n : kDictSlotsKept; }
 bool EnsureGunModel(X86Context& ctx, const std::string& code) {
     uint32_t world = R32(kWorld);
     return world && EnsureWorldModel(ctx, "BG1_" + code, G<uint8_t>(world + kWorldSilver) != 0);
+}
+// the co-op partner's: one more of the dictionaries' places than a dropped gun may take (a level loads one at most later)
+bool EnsurePartnerGunModel(X86Context& ctx, const std::string& code) {
+    const int was = g_slots_kept;
+    g_slots_kept = std::min(was, 2);
+    const bool ok = EnsureGunModel(ctx, code);
+    g_slots_kept = was;
+    return ok;
 }
 }  // namespace weapons

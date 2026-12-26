@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "game/dev_file.h"
 #include "app/app.h"
 #ifndef __ANDROID__
 #include <SDL3/SDL_filesystem.h>
@@ -31,8 +32,11 @@
 #include "common/options.h"
 #include "core/log.h"
 #include "d3d/stereo.h"
+#include "game/gun_mesh.h"
+#include "game/world_guns.h"
 #include "game/layout.h"
 #include "game/ragdoll.h"
+#include "game/stock_bake.h"
 #include "game/vr_lights.h"
 #include "game/vr_stocks.h"
 #include "xdk/hle.h"
@@ -116,7 +120,7 @@ int VrPartRoot();          // vr_reload.cpp: the held gun's root where its parts
 bool VrRevolver();
 float VrCylOut();
 float VrCylSpin();
-bool VrCylRounds();
+int VrCylRounds();
 void VrReloadTick();
 bool VrMagFromHand();
 int VrHandMagRounds();  // vr_reload.cpp: the rounds in the magazine in the off hand
@@ -220,6 +224,9 @@ static_assert(sizeof(Frame) == 11 * 4);
 
 std::mutex g_lock;
 Frame g_frame{};      // the latest, for the game thread's mapping
+// what's on the game's own gun (its muzzle, the flash) goes to the hand from that gun's frame as the game has it now:
+// the magnum's is held at rest while the game's gun rocks (its bullets started up to 40 deg round from the barrel)
+Frame g_frame_live{};
 // metres the gun is pulled back along its barrel from a wall ahead (VrWallTick), the gun hand's grip
 std::atomic<float> g_wall_pull{0};
 std::atomic<float> g_kick{0};  // degrees, the game's latest (game thread), read by the render thread too
@@ -615,8 +622,9 @@ bool HandInCamera(float yaw, float pitch, int hand, float* AC, float* hc, bool k
                                    !opt.vr_gunstock
                                ? kOneHandKick : 1.0f;
     float deg = std::min(std::fabs(g_kick.load(std::memory_order_relaxed)) * one_hand, kKickMax * one_hand);
-    // (the walther and the magnum: still in the hand after a shot, the reticle with them, user 2026-12-09)
-    if (const std::string kc = weapons::HeldCode(); kc == "SNR" || kc == "SN5" || kc == "MGN" || kc == "MG5") deg = 0;
+    // (the walther: still in the hand after a shot, the reticle with it, user 2026-12-09. The magnum kicks as every
+    // pistol, user 2026-12-25: it was still with it, and what it seemed to kick by at first was the game's own rock)
+    if (const std::string kc = weapons::HeldCode(); kc == "SNR" || kc == "SN5") deg = 0;
     if (kick && hand == 1 && deg > 0.01f) {
         // (the walther: its kick is the game's biggest, and tipping it up read as the gun rocking in the hand, user)
         const bool turn = !g_kick_no_turn.load(std::memory_order_relaxed);
@@ -829,14 +837,19 @@ struct RootRest {
 RootRest g_root_rest;
 std::mutex g_root_lock;
 // the magnum's rest kept for the session (user: a game animation still took over the hands: each time it came out, its
-// arms, root and muzzle were the game's own for the 1.5 s before they were held): on from its next first draw
+// arms, root and muzzle were the game's own for the 1.5 s before they were held): on from its next first draw.
+// (user 2026-12-25: the root, the arms and the muzzle's frame were each taken on their own clock, up to 5 s apart, with
+// the game's fire animation going between them: the gun was left 11 deg down and 24 rolled in the hand for good. Now
+// all of one draw: the root and the arms on it with the gun idle, the frame worked out from that root)
 struct MagnumRest {
-    bool root_ok = false, arms_ok = false, frame_ok = false;
-    Aff root{}, arms[44]{};
-    float grip[3], fwd[3], up[3];
+    bool root_ok = false, arms_ok = false;
+    Aff root{}, arms[44]{};  // the arms against the root
 };
 std::map<std::string, MagnumRest> g_magnum_rest;  // by code; g_root_lock
 bool Magnum(const std::string& code) { return code == "MGN" || code == "MG5"; }
+// where the frame's grip (kGrips back and down from the game's muzzle) is on the magnum's root, its own axes (measured
+// at rest, the same each time: the muzzle's locator is fixed to the root)
+constexpr float kMagnumGrip[3] = {0.0f, -0.0369f, 0.0174f};
 int64_t SteadyMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -2057,6 +2070,19 @@ bool WaltherCradle(const ArmRig& a, const HandFingers& hf, float* Q) {
     return true;
 }
 
+// tests (coop_control.cpp gunstate): the gun and its hand as last drawn, in the gun controller's axes (x right, y up, z
+// back; no kick on them): the gun's root's turn and place, the hand bone's turn and its palm, the kick's angle (render thread)
+std::mutex g_dev_drawn_lock;
+float g_dev_gun[12], g_dev_hand[12], g_dev_palm[3];
+void NoteDrawnFor(float yaw, float pitch, const Aff& a, float* out, const float* at = nullptr, float* at_out = nullptr) {
+    float AC[9], hc[3];
+    if (!HandInCamera(yaw, pitch, 1, AC, hc, false)) return;
+    const Aff o = Compose(Inverse(FromRotPos(AC, hc)), a);
+    std::lock_guard lock(g_dev_drawn_lock);
+    std::memcpy(out, o.m, sizeof(o.m));
+    if (at) Apply(o, at, at_out);
+}
+
 bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const uint8_t* vb, uint32_t stride,
                 const void* indices, bool index16, uint32_t index_count, int32_t base_vertex) {
     float kr[9], kp[3];
@@ -2105,7 +2131,7 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
         hand_log.right_raw = Compose(Inverse(Bone(c, GunRoot(code))), Bone(c, rig[1].hand));
     }
     // dev_lefthand: the game's left hand on each gun, relative to the gun's root (once a gun, 2 s after it's out)
-    if (std::filesystem::exists(app::ExeDir() / "dev_lefthand")) {
+    if (DevFile("dev_lefthand")) {
         static std::map<std::string, int64_t> first;
         static std::set<std::string> told;
         if (!first.count(code)) first[code] = SteadyMs();
@@ -2288,41 +2314,56 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
     const bool magnum = code == "MGN" || code == "MG5";
     if (magnum) {
         // the magnum (user: a game animation took over at times, the off hand spinning the cylinder, the gun brought
-        // up): its arms as they were once it settled (the gun draw's root held), relative to the gun hand, always
-        static Aff rel[44];
-        bool settled;
+        // up): its arms as they were with the gun idle, against its root, always
+        // (every bone as it was, the gun hand's too: the shot's hammer pull turned the gun hand, and the arms went with
+        // it, user 2026-11-29. The hammer's own bone, the gun's, still moves, and its sound plays)
+        const Aff root = Bone(c, 111), inv = Inverse(root);
+        Aff on = root;
+        Aff arms[44];
+        bool have;
         {
             std::lock_guard lock(g_root_lock);
-            settled = g_root_rest.ok && g_root_rest.code == code;
-        }
-        if (settled) {
-            static bool have = false;
-            static std::string had;
-            if (had != code) {
-                have = false, had = code;
-                std::lock_guard lock(g_root_lock);
-                if (auto m = g_magnum_rest.find(code); m != g_magnum_rest.end() && m->second.arms_ok)
-                    std::copy(m->second.arms, m->second.arms + 44, rel), have = true;
-            }
-            // (every bone as it was, the gun hand's too: the shot's hammer pull turned the gun hand, and the arms
-            // went with it, user 2026-11-29; the gun's root is held at rest, so they stay on it. The hammer's own
-            // bone, the gun's, still moves, and its sound plays)
-            if (!have) {
-                for (int k = 3; k < 44; k++) rel[k] = Bone(c, 3 * k);
-                have = true;
-                {
-                    std::lock_guard lock(g_root_lock);
-                    std::copy(rel, rel + 44, g_magnum_rest[code].arms);
-                    g_magnum_rest[code].arms_ok = true;
+            MagnumRest& m = g_magnum_rest[code];
+            if (!m.arms_ok) {
+                // taken with the game's idle on, no shot in the last 1.5 s, once the gun hand has sat still on the root
+                // for 0.12 s; root and arms of this one draw
+                static Aff was{};
+                static int64_t still = 0;
+                static std::string of;
+                const Aff now = Compose(inv, Bone(c, rig[1].hand));
+                float off = 0;
+                for (int i = 0; i < 12; i++) off = std::max(off, std::fabs(now.m[i] - was.m[i]));
+                const int64_t t = SteadyMs();
+                // (001 the idle of every gun, whatever the silver one's is called)
+                const std::string clip = g_player_clip;
+                const bool idle = clip.ends_with("_S_001") && t - g_shot_ms.load() > 1500;
+                if (of != code || off > 1e-3f || !idle) was = now, still = t, of = code;
+                if (t - still > 120) {
+                    for (int k = 3; k < 44; k++) m.arms[k] = Compose(inv, Bone(c, 3 * k));
+                    m.root = root, m.arms_ok = m.root_ok = true;
+                    Frame f;
+                    std::memcpy(&f, frame, sizeof(f));
+                    float g[3], fw[3], y[3], z[3];
+                    const float o[3] = {-f.grip[0], f.grip[1], -f.grip[2]};  // C before K into G
+                    Apply(inv, o, g);
+                    const float yu[3] = {0, 1, 0}, zf[3] = {0, 0, 1};
+                    RotOf(root, zf, z), RotOf(root, yu, y);
+                    fw[0] = -f.fwd[0] * z[0] + f.fwd[1] * z[1] - f.fwd[2] * z[2];
+                    LOGR("vr gun: %s rest taken: root and arms of one draw; the grip on the root %.4f %.4f %.4f, forwards' "
+                         "dot %.5f, ups' %.5f", code.c_str(), g[0], g[1], g[2], fw[0],
+                         -f.up[0] * y[0] + f.up[1] * y[1] - f.up[2] * y[2]);
                 }
-                LOGR("vr arms: %s arms held as settled", code.c_str());
             }
+            have = m.arms_ok;
+            if (g_root_rest.ok && g_root_rest.code == code) on = m.root;  // (where the gun's draws have it)
+            if (have) std::copy(m.arms, m.arms + 44, arms);
+        }
+        if (have)
             // (not the off hand: it's ours, the glock's hold or the free hand, set above)
             for (int k = 3; k < 44; k++) {
                 if (3 * k >= rig[0].hand && 3 * k <= rig[0].finger_hi) continue;
-                SetBone(c, 3 * k, rel[k]);
+                SetBone(c, 3 * k, Compose(on, arms[k]));
             }
-        }
     } else if (WorkedGun(code, worked_root, worked_slide)) {
         static Aff rel[44];
         static bool have = false;
@@ -2962,6 +3003,7 @@ bool VrPoseArms(float yaw, float pitch, const float* frame, float (*c)[4], const
         SetBone(c, a.hand, Compose(hand_b, hd));
         for (int fb = a.finger_lo; fb <= a.finger_hi; fb += 3) SetBone(c, fb, Compose(hand_b, Compose(D, Bone(c, fb))));
     }
+    NoteDrawnFor(yaw, pitch, Compose(D, Bone(c, rig[1].hand)), g_dev_hand, rig[1].palm, g_dev_palm);
     if (HandLogOn()) {
         hand_log.left = Compose(D, Bone(c, rig[0].hand)), hand_log.right = Compose(D, Bone(c, rig[1].hand));
         Apply(hand_log.left, rig[0].palm, hand_log.palm);
@@ -3346,8 +3388,6 @@ bool g_partner_ok = false;
 float g_partner_feet[3];
 
 // game thread: a hand's grip point and its velocity in the game's world (metres, m/s), for a throw (vr_grenade.cpp)
-// steady ms of the player's last shot (vulkan.cpp: both eyes drawn round its muzzle flash, the eyes in turns)
-int64_t VrShotMs() { return g_shot_ms.load(std::memory_order_relaxed); }
 bool VrHandWorld(int hand, float* pos, float* vel) {
     float yaw, pitch, AC[9], hc[3], head[3];
     xr::Hand h[2];
@@ -3360,7 +3400,7 @@ bool VrHandWorld(int hand, float* pos, float* vel) {
     if (!VrLookAngles(yaw, pitch) || !xr::Hands(h[0], h[1], head) || !h[hand].ok ||
         !HandInCamera(yaw, pitch, hand, AC, hc, false)) {
         // dev_throw with the controllers asleep on the desk: from half a metre ahead of the eyes, 8 m/s on and up
-        if (!std::filesystem::exists(app::ExeDir() / "dev_throw")) return false;
+        if (!DevFile("dev_throw")) return false;
         // (its content a speed, m/s, to try harder throws: 8 when empty)
         static const float speed = [] {
             std::ifstream f(app::ExeDir() / "dev_throw");
@@ -3576,7 +3616,7 @@ void NoteGun(int bone, int slide, float travel, const float* mid, const float* u
 
 // ---- stocks: the viewmodels of the M16 (and its M203 and silver ones) and the M249 end at the receiver, a first
 // person gun never showing its stock; in vr it's in view, so one is added: the M16 a carbine's 6-position stock on
-// its buffer tube, the M249 its fixed stock (vr_stocks.h, lofted by tools/stocks.py from the user's photos), real
+// its buffer tube, the M249 its para stock (vr_stocks.h, modelled by tools/stocks.py and tools/m249stock.py), real
 // size in the gun's mesh, on its root bone, with a texture of its own painted from the gun's (VrStockBake). Drawn as a second draw of the
 // gun's, both windings (the gun draw's culling either way; vulkan.cpp turns it into a strip when the gun's is one)
 struct StockMesh {
@@ -4060,46 +4100,19 @@ StockMesh Merge(const StockMesh& a, const StockMesh& b) {
     for (uint16_t i : b.idx) m.idx.push_back(uint16_t(i + base));
     return m;
 }
-// a stock's vertices scaled about its mount (user 2026-12-04: the M16's 10% smaller, the M249's 10% smaller and 30%
-// shorter): x and y by `across` about the line (0, y0), z by `along` from z0, the receiver's back; only vertices behind
-// `behind` (the M249's mesh carries its right side too, from z -0.140 on)
-std::vector<float> Scaled(const float* pos, size_t n, float y0, float z0, float across, float along, float behind) {
-    std::vector<float> v(pos, pos + n * 3);
-    for (size_t i = 0; i < n; i++) {
-        float* p = &v[i * 3];
-        if (p[2] >= behind) continue;
-        p[0] *= across;
-        p[1] = y0 + (p[1] - y0) * across;
-        p[2] = z0 + (p[2] - z0) * along;
-    }
-    return v;
-}
-// the M16's stock (and the M16+M203's: user 2026-12-04) about its bore (y 0.0715) at the receiver's end (z -0.12)
-constexpr float kM16StockScale = 0.9f;
-// the M249's about its back plate's middle (y 0.072, z -0.144); its right side (z -0.140 on) left alone
-constexpr float kM249StockAcross = 0.9f, kM249StockAlong = 0.7f;
 const StockMesh* StockOf(const std::string& code) {
-    static const std::vector<float> m16_pos = Scaled(kM16StockPos, std::size(kM16StockPos) / 3, 0.0715f, -0.12f,
-                                                     kM16StockScale, kM16StockScale, 1e9f);
-    static const StockMesh m16 = MakeStock(m16_pos.data(), kM16StockNrm, kM16StockUv, std::size(kM16StockPos) / 3,
+    // (the M16's is modelled at its size in the hand on the game's own buffer tube: tools/stocks.py)
+    static const StockMesh m16 = MakeStock(kM16StockPos, kM16StockNrm, kM16StockUv, std::size(kM16StockPos) / 3,
                                            kM16StockIdx, std::size(kM16StockIdx), 75);
-    // the M249's para stock and its right side (tools/m249stock.py): the atlas's v squeezed into the stock's rows,
-    // the game's own texture (256 rows) baked under them (BakeStock)
-    static const StockMesh m249 = [] {
-        const float h = float(kM249StockAtlas[1]), all = h + 256;
-        std::vector<float> uv(kM249StockUv, kM249StockUv + std::size(kM249StockUv));
-        for (size_t i = 1; i < uv.size(); i += 2) uv[i] *= h / all;
-        const std::vector<float> pos = Scaled(kM249StockPos, std::size(kM249StockPos) / 3, 0.072f, -0.144f,
-                                              kM249StockAcross, kM249StockAlong, -0.1405f);
-        return MakeStock(pos.data(), kM249StockNrm, uv.data(), std::size(kM249StockPos) / 3, kM249StockIdx,
-                         std::size(kM249StockIdx), 90);
-    }();
+    // the M249's para stock, at its size on the gun too (tools/m249stock.py)
+    static const StockMesh m249 = MakeStock(kM249StockPos, kM249StockNrm, kM249StockUv, std::size(kM249StockPos) / 3,
+                                            kM249StockIdx, std::size(kM249StockIdx), 90);
     // the M16+M203: its stock and the grenade, the stock's atlas with the grenade's strip below it (BakeStock)
     static const StockMesh bns = [] {
         const float h = float(kM16StockAtlas[1]), all = h + kM433TexH;
         std::vector<float> uv(kM16StockUv, kM16StockUv + std::size(kM16StockUv));
         for (size_t i = 1; i < uv.size(); i += 2) uv[i] *= h / all;
-        StockMesh stock = MakeStock(m16_pos.data(), kM16StockNrm, uv.data(), std::size(kM16StockPos) / 3, kM16StockIdx,
+        StockMesh stock = MakeStock(kM16StockPos, kM16StockNrm, uv.data(), std::size(kM16StockPos) / 3, kM16StockIdx,
                                     std::size(kM16StockIdx), 75);
         StockMesh round = Merge(stock, MakeM203Grenade(float(kM433TexW) / kM16StockAtlas[0], h / all, 1.0f, kM433Z0,
                                                        0.0055f, kM203RoundBone));
@@ -4267,14 +4280,15 @@ bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], con
             std::lock_guard lock(g_root_lock);
             RootRest& r = g_root_rest;
             if (r.code != wc) r = RootRest{wc, SteadyMs(), false, {}};
-            if (!r.ok && Magnum(wc))
-                if (auto m = g_magnum_rest.find(wc); m != g_magnum_rest.end() && m->second.root_ok && m->second.arms_ok && m->second.frame_ok)
+            if (Magnum(wc))
+                if (auto m = g_magnum_rest.find(wc); !r.ok && m != g_magnum_rest.end() && m->second.root_ok && m->second.arms_ok) {
                     r.root = m->second.root, r.ok = true;
+                    LOGR("vr gun: %s held at its rest", wc.c_str());
+                }
             // (the walther's handle never sits on its root even at rest: settled by time alone after 3 s)
             int64_t out = SteadyMs() - r.since;
-            if (!r.ok && ((!cycling && out > 1500) || out > 3000)) {
+            if (!r.ok && !Magnum(wc) && ((!cycling && out > 1500) || out > 3000)) {
                 r.root = Bone(c, worked_root), r.ok = true;
-                if (Magnum(wc)) g_magnum_rest[wc].root = r.root, g_magnum_rest[wc].root_ok = true;
                 LOGR("vr gun: %s root held at rest", wc.c_str());
             }
             if (r.ok) hold = r.root, held = true;
@@ -4321,6 +4335,7 @@ bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], con
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) krs[i * 3 + j] = kr[i * 3 + j] * (j == 1 ? 1.0f : -1.0f);  // K · S
     Aff D = FromRotPos(krs, kp), Dinv = Inverse(D);
+    if (count < 2880 || count > 2970) NoteDrawnFor(yaw, pitch, Compose(D, Bone(c, GunRoot(HeldGunCode()))), g_dev_gun);
     if (HandLogOn() && (count < 2880 || count > 2970)) {
         g_log_root = Compose(D, Bone(c, GunRoot(HeldGunCode())));
         if (slide >= 0) MeasureMag(slide, vb, stride, vbytes, indices, index16, count, base);  // (its box in the log)
@@ -4396,7 +4411,7 @@ bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], con
         } else {
             gone(bone);
             for (int k = 12; k <= 27; k += 3) {
-                if (VrCylRounds() && state != 2) SetBone(c, k, Compose(cyl, SSp));
+                if ((k - 12) / 3 < VrCylRounds() && state != 2) SetBone(c, k, Compose(cyl, SSp));
                 else gone(k);
             }
         }
@@ -4576,290 +4591,86 @@ bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], con
     return true;
 }
 
-// render thread, once per gun texture: the stock's own texture (vulkan.cpp uploads it and binds it for the stock's
-// draw alone), painted the way the game's guns are (user: shadows in the crevices, darkened edges): each triangle's
-// cell (tools/stocks.py lays them out) filled with the receiver patch tiled at its point on the stock, mirrored at
-// each repeat, shaded down to the gun's own plastic (its pistol grip's mean; user: the bare patch read too light; the
-// M249's a little darker again), then darkened by how much of the stock is near and in front of it (disks of its own surface within 3 cm)
-// and by nearness to a sharp edge. From the game's texture at run time: no texel of it is kept in the source.
-// tex: the gun's texture, BGRA texels, 512 x 256
-struct StockSrc {
-    const float *pos, *nrm, *uv, *st;
-    const uint8_t* edge;
-    size_t tris;
-    uint32_t aw, ah;
-    int patch[4], tone[4];  // texels of the gun's texture
-    float px_per_m;         // the patch's scale on the stock
-    float darker;           // and on top of the tone
-    uint32_t tw = 512, th = 256;  // the gun's texture's size
-    const uint8_t* mat = nullptr;  // a whole gun's: each triangle's material (its look: kParaLook)
-    float atlas_ppm = 600;         // tools/stocks.py's ATLAS_PX_PER_M for it
+// once per gun texture: the stock's own texture (vulkan.cpp uploads it and binds it for the stock's draw alone), painted
+// the way the game's guns are (user: shadows in the crevices, darkened edges) by stock_bake.h, from the game's texture
+// at run time: no texel of it is kept in the source
+// the M16's, the G36C's and the M249's (stock_bake.h): polymer, metal, rubber, dark, each {the patch, the tone's part,
+// the worn edges' part (texels of the gun's texture, read off dumps), texels a metre, gain, grain, wear}
+const stockbake::Look kM16Look[] = {
+    {{292, 6, 337, 30}, {60, 108, 95, 140}, {240, 120, 460, 250}, 1000, 0.95f, 1.0f, 0.45f},
+    {{292, 6, 337, 30}, {300, 100, 400, 112}, {240, 120, 460, 250}, 1000, 0.9f, 1.0f, 0.6f},
+    {{292, 6, 337, 30}, {60, 108, 95, 140}, {240, 120, 460, 250}, 1000, 0.75f, 1.0f, 0},
+    {{292, 6, 337, 30}, {60, 108, 95, 140}, {240, 120, 460, 250}, 1000, 0.3f, 0.4f, 0}};
+// (the M16+M203's texture: 256 x 256, the rifle's at half the size)
+const stockbake::Look kBnsLook[] = {
+    {{50, 10, 75, 30}, {34, 108, 44, 130}, {110, 165, 235, 250}, 500, 0.95f, 1.0f, 0.3f},
+    {{180, 198, 208, 208}, {180, 198, 208, 208}, {110, 165, 235, 250}, 500, 1.0f, 1.0f, 0.4f},
+    {{50, 10, 75, 30}, {34, 108, 44, 130}, {110, 165, 235, 250}, 500, 0.75f, 1.0f, 0},
+    {{50, 10, 75, 30}, {34, 108, 44, 130}, {110, 165, 235, 250}, 500, 0.3f, 0.4f, 0}};
+const stockbake::Look kG36Look[] = {
+    {{112, 60, 196, 128}, {112, 60, 196, 128}, {0, 46, 90, 175}, 1000, 1.0f, 1.0f, 0.75f},
+    {{112, 60, 196, 128}, {10, 52, 85, 86}, {0, 46, 90, 175}, 1000, 1.0f, 1.0f, 1.0f},
+    {{112, 60, 196, 128}, {112, 60, 196, 128}, {0, 46, 90, 175}, 1000, 0.7f, 0.8f, 0},
+    {{112, 60, 196, 128}, {112, 60, 196, 128}, {0, 46, 90, 175}, 1000, 0.3f, 0.4f, 0}};
+// (the M249's steel is its receiver's, the flat at the back of it, worn as its long edges are; its first is that steel,
+// its second the darker one of its tubes, its third the pistol grip's)
+const stockbake::Look kM249Look[] = {
+    {{132, 74, 222, 102}, {132, 74, 222, 102}, {0, 70, 390, 112}, 1000, 0.95f, 1.0f, 0.5f},
+    {{132, 74, 222, 102}, {132, 74, 222, 102}, {0, 70, 390, 112}, 1000, 0.72f, 1.0f, 0.3f},
+    {{245, 175, 280, 195}, {245, 175, 280, 230}, {0, 70, 390, 112}, 1000, 0.95f, 1.0f, 0},
+    {{132, 74, 222, 102}, {132, 74, 222, 102}, {0, 70, 390, 112}, 1000, 0.3f, 0.4f, 0}};
+struct StockPaint {
+    stockbake::Model m;
+    const stockbake::Look* looks;
+    uint32_t tw, th;  // the game's texture's size (the pack's: a whole number of times that)
 };
-// a stock's materials (tools/m249stock.py): from the game's texture, a patch of it (texels) at its scale and
-// gain, or painted (patch empty: the box's green, the rounds' brass, the dark of slots and links); paint is also
-// every material's colour for our own texture (dev_m249own: no texel of the game's)
-struct Look {
-    int patch[4];
-    float px_per_m, gain;
-    uint8_t paint[3];  // RGB
-    uint8_t alpha;     // the game's guns' alpha is their shine (its dull metal 15-30, its brass rounds 200)
-};
-const Look kParaLook[] = {
-    {{248, 120, 296, 152}, 1200, 1.0f, {52, 54, 56}, 31},   // metal: the receiver's flat
-    {{240, 175, 280, 210}, 1200, 1.0f, {40, 40, 42}, 18},   // polymer: the pistol grip's
-    {{60, 130, 230, 186}, 1200, 1.0f, {42, 43, 45}, 14},    // the handguard: its grooved side
-    {{248, 120, 296, 152}, 1200, 0.75f, {40, 41, 43}, 31},  // the barrel's steel, the stock's tubes
-    {{0, 0, 0, 0}, 0, 1.0f, {66, 76, 44}, 16},              // the box: green (user), matte
-    {{0, 0, 0, 0}, 0, 1.0f, {136, 107, 66}, 200},           // the rounds' brass (the game's round's tone, shine)
-    {{0, 0, 0, 0}, 0, 1.0f, {24, 24, 26}, 8},               // slots, holes, links
-};
-const StockSrc* StockSrcOf(const std::string& code) {
-    static const StockSrc m16 = {kM16StockPos, kM16StockNrm, kM16StockUv, kM16StockSt, kM16StockEdge,
-                                 std::size(kM16StockEdge), kM16StockAtlas[0], kM16StockAtlas[1],
-                                 {358, 192, 390, 207}, {35, 120, 85, 200}, 600, 0.36f};
-    // the para stock (tools/m249stock.py): its parts each with a look (kParaLook: the receiver's metal, the grip's
-    // polymer, the dark steel)
-    static const StockSrc m249 = [] {
-        StockSrc s = {kM249StockPos, kM249StockNrm, kM249StockUv, kM249StockSt, kM249StockEdge, std::size(kM249StockEdge),
-                      kM249StockAtlas[0], kM249StockAtlas[1], {248, 120, 296, 152}, {248, 120, 296, 152}, 1200, 1.0f};
-        s.mat = kM249StockMat, s.atlas_ppm = kM249StockPxPerM;
-        return s;
-    }();
-    // the M16+M203's own texture is 256 x 256, at half the M16's (its receiver's flat at 180..208 x 198..208, its
-    // pistol grip at 20..30 x 150..175: read off a dump, dev_dumptex)
-    static const StockSrc bns = {kM16StockPos, kM16StockNrm, kM16StockUv, kM16StockSt, kM16StockEdge,
-                                 std::size(kM16StockEdge), kM16StockAtlas[0], kM16StockAtlas[1],
-                                 {180, 198, 208, 208}, {20, 150, 30, 175}, 300, 0.36f, 256, 256};
-    // the G36C: all polymer, the handguard's flat underside (texels 350..380 x 185..205 of its 512 x 256, off a
-    // dump) for both the patch and the tone
-    static const StockSrc g36 = {kG36StockPos, kG36StockNrm, kG36StockUv, kG36StockSt, kG36StockEdge,
-                                 std::size(kG36StockEdge), kG36StockAtlas[0], kG36StockAtlas[1],
-                                 {350, 185, 380, 205}, {350, 185, 380, 205}, 600, 0.9f};
-    if (code == "BNS") return &bns;
-    if (code == "M16" || code == "M45") return &m16;
-    if (code == "HVY" || code == "HV5") return &m249;
-    if (code == "ASR" || code == "AS5") return &g36;
+const StockPaint* StockPaintOf(const std::string& code) {
+    static const stockbake::Model m16 = {kM16StockPos, kM16StockNrm, kM16StockUv, kM16StockIdx, kM16StockMat,
+                                         std::size(kM16StockMat), kM16StockEdge, std::size(kM16StockEdge) / 7,
+                                         kM16StockAtlas[0], kM16StockAtlas[1], kM16StockPxPerM};
+    static const stockbake::Model g36 = {kG36StockPos, kG36StockNrm, kG36StockUv, kG36StockIdx, kG36StockMat,
+                                         std::size(kG36StockMat), kG36StockEdge, std::size(kG36StockEdge) / 7,
+                                         kG36StockAtlas[0], kG36StockAtlas[1], kG36StockPxPerM};
+    static const stockbake::Model m249 = {kM249StockPos, kM249StockNrm, kM249StockUv, kM249StockIdx, kM249StockMat,
+                                          std::size(kM249StockMat), kM249StockEdge, std::size(kM249StockEdge) / 7,
+                                          kM249StockAtlas[0], kM249StockAtlas[1], kM249StockPxPerM};
+    static const StockPaint rifle = {m16, kM16Look, 512, 256}, launcher = {m16, kBnsLook, 256, 256}, g36c = {g36, kG36Look, 512, 256},
+                            para = {m249, kM249Look, 512, 256};
+    if (code == "M16" || code == "M45") return &rifle;
+    if (code == "BNS") return &launcher;
+    if (code == "ASR" || code == "AS5") return &g36c;
+    if (code == "HVY" || code == "HV5") return &para;
     return nullptr;
+}
+bool PaintStock(const std::string& code, const StockPaint& s, const uint8_t* tex, uint32_t pitch, uint32_t tw, uint32_t th,
+                std::vector<uint8_t>& out, uint32_t& ow, uint32_t& oh) {
+    if (tw < s.tw || uint64_t(tw) * s.th != uint64_t(th) * s.tw) {
+        LOGR("vr gun: no stock bake for %s (its texture %ux%u)", code.c_str(), tw, th);
+        return false;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const bool m433 = code == "BNS";  // the M203's grenade painted below the stock (its uvs are scaled for it)
+    ow = s.m.w, oh = s.m.h + (m433 ? kM433TexH : 0);
+    out.assign(size_t(ow) * oh * 4, 0);
+    stockbake::Bake(s.m, s.looks, 4, tex, pitch, float(tw) / float(s.tw), out.data(), ow);
+    if (m433) PaintM433(out.data(), ow, s.m.h);
+    LOGR("vr gun: %s stock painted, %ux%u, from its texture at %ux%u, in %.0f ms", code.c_str(), ow, oh, tw, th,
+         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    return true;
 }
 bool BakeStock(const std::string& code, const uint8_t* tex, uint32_t pitch, uint32_t tw, uint32_t th,
                std::vector<uint8_t>& out, uint32_t& ow, uint32_t& oh) {
-    const StockSrc* s = StockSrcOf(code);
     // dev_dumptex: the gun's texture saved (BGRA rows, tw x th) to pick its patches from
     if (std::filesystem::exists(app::ExeDir() / "dev_dumptex")) {
         std::ofstream f(app::ExeDir() / ("tex_" + code + ".bgra"), std::ios::binary);
         for (uint32_t y = 0; y < th; y++) f.write(reinterpret_cast<const char*>(tex + size_t(y) * pitch), tw * 4);
     }
-    if (!s || tw != s->tw || th != s->th) {
-        LOGR("vr gun: no stock bake for %s (its texture %ux%u)", code.c_str(), tw, th);
-        return false;
-    }
-    const auto started = std::chrono::steady_clock::now();
-    auto texel = [&](int x, int y) { return tex + size_t(y) * pitch + size_t(x) * 4; };
-    auto mean = [&](const int* r) {
-        double sum = 0;
-        int n = 0;
-        for (int y = r[1]; y < r[3]; y++)
-            for (int x = r[0]; x < r[2]; x++, n++) sum += (texel(x, y)[0] + texel(x, y)[1] + texel(x, y)[2]) / 3.0;
-        return n ? sum / n : 0.0;
-    };
-    const float tone = s->mat ? 1.0f : (mean(s->patch) > 0 ? float(mean(s->tone) / mean(s->patch)) : 1.0f) * s->darker;
-    static const bool own = std::filesystem::exists(app::ExeDir() / "dev_m249own");
-    using V3 = std::array<float, 3>;
-    auto P = [&](size_t i) { return V3{s->pos[i * 3], s->pos[i * 3 + 1], s->pos[i * 3 + 2]}; };
-    auto N = [&](size_t i) { return V3{s->nrm[i * 3], s->nrm[i * 3 + 1], s->nrm[i * 3 + 2]}; };
-    auto dot = [](const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
-    auto unit = [&](V3 a) {
-        float l = std::sqrt(dot(a, a));
-        if (l > 1e-9f)
-            for (float& c : a) c /= l;
-        return a;
-    };
-    // the occluders: each triangle cut into disks about 1 cm across, facing out as its corners' normals do
-    struct Disk {
-        V3 c, n;
-        float area;
-    };
-    std::vector<Disk> disks;
-    for (size_t t = 0; t < s->tris; t++) {
-        V3 a = P(t * 3), b = P(t * 3 + 1), c = P(t * 3 + 2);
-        V3 ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, ac{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
-        V3 x{ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]};
-        float area = 0.5f * std::sqrt(dot(x, x));
-        if (area < 1e-9f) continue;
-        V3 n = unit({N(t * 3)[0] + N(t * 3 + 1)[0] + N(t * 3 + 2)[0], N(t * 3)[1] + N(t * 3 + 1)[1] + N(t * 3 + 2)[1],
-                     N(t * 3)[2] + N(t * 3 + 1)[2] + N(t * 3 + 2)[2]});
-        float longest = std::max({std::sqrt(dot(ab, ab)), std::sqrt(dot(ac, ac)),
-                                  std::hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2])});
-        // by area (a long thin strip a few disks, not one every centimetre of its length)
-        int k = std::clamp(int(std::ceil(std::sqrt(2 * area) / 0.010f)), 1, int(std::ceil(longest / 0.010f)));
-        for (int i = 0; i < k; i++)
-            for (int j = 0; j < k - i; j++)
-                for (int up = 0; up < 2; up++) {
-                    if (up && j == k - i - 1) continue;
-                    // the small triangle's middle in barycentric steps of 1/k
-                    float u = (i + (up ? 2 : 1) / 3.0f) / k, v = (j + (up ? 2 : 1) / 3.0f) / k;
-                    disks.push_back({{a[0] + ab[0] * u + ac[0] * v, a[1] + ab[1] * u + ac[1] * v,
-                                      a[2] + ab[2] * u + ac[2] * v},
-                                     n, area / float(k * k)});
-                }
-    }
-    constexpr float kReach = 0.03f;
-    // a flat grid of kReach cells over the stock's box
-    V3 lo{1e9f, 1e9f, 1e9f};
-    for (const Disk& d : disks)
-        for (int c = 0; c < 3; c++) lo[c] = std::min(lo[c], d.c[c]);
-    auto cell = [&](const V3& p) {
-        return std::array<int, 3>{int(std::floor((p[0] - lo[0]) / kReach)), int(std::floor((p[1] - lo[1]) / kReach)),
-                                  int(std::floor((p[2] - lo[2]) / kReach))};
-    };
-    std::array<int, 3> dim{1, 1, 1};
-    for (const Disk& d : disks) {
-        auto g = cell(d.c);
-        for (int c = 0; c < 3; c++) dim[c] = std::max(dim[c], g[c] + 1);
-    }
-    std::vector<std::vector<uint32_t>> grid(size_t(dim[0]) * dim[1] * dim[2]);
-    for (uint32_t i = 0; i < disks.size(); i++) {
-        auto g = cell(disks[i].c);
-        grid[(size_t(g[2]) * dim[1] + g[1]) * dim[0] + g[0]].push_back(i);
-    }
-    auto occlusion = [&](const V3& p, const V3& n) {
-        std::array<int, 3> g = cell(p);
-        float occ = 0;
-        for (int dx = -1; dx <= 1; dx++)
-            for (int dy = -1; dy <= 1; dy++)
-                for (int dz = -1; dz <= 1; dz++) {
-                    int gx = g[0] + dx, gy = g[1] + dy, gz = g[2] + dz;
-                    if (gx < 0 || gy < 0 || gz < 0 || gx >= dim[0] || gy >= dim[1] || gz >= dim[2]) continue;
-                    for (uint32_t i : grid[(size_t(gz) * dim[1] + gy) * dim[0] + gx]) {
-                        const Disk& d = disks[i];
-                        V3 to{d.c[0] - p[0], d.c[1] - p[1], d.c[2] - p[2]};
-                        float r2 = dot(to, to);
-                        if (r2 < 1e-8f || r2 > kReach * kReach) continue;
-                        float r = std::sqrt(r2);
-                        float cr = dot(n, to) / r, ce = -dot(d.n, to) / r;
-                        if (cr <= 0.05f || ce <= 0) continue;
-                        occ += d.area * cr * ce / (3.14159265f * r2 + d.area);
-                    }
-                }
-        return occ;
-    };
-    // the patch: mirrored at each repeat, bilinear
-    const float pw = float(s->patch[2] - s->patch[0] - 1), ph = float(s->patch[3] - s->patch[1] - 1);
-    const float wm = (pw + 1) / s->px_per_m, hm = (ph + 1) / s->px_per_m;
-    auto fold = [](float t) {
-        t = std::fmod(std::fabs(t), 2.0f);
-        return t < 1 ? t : 2 - t;
-    };
-    // a whole gun's: each material's patch, or its paint (with a little grain, so it isn't flat)
-    auto sample_look = [&](const Look& k, float sx, float sy, float* o) {
-        if (own || !k.patch[2]) {
-            uint32_t h = uint32_t(int(sx * 4000) * 73856093) ^ uint32_t(int(sy * 4000) * 19349663);
-            h ^= h >> 13, h *= 0x5bd1e995, h ^= h >> 15;
-            float n = (float(h & 255) / 255.0f - 0.5f) * 10;
-            for (int c = 0; c < 3; c++) o[c] = k.paint[2 - c] + n;  // BGRA
-            o[3] = k.alpha;
-            return;
-        }
-        const float kw = float(k.patch[2] - k.patch[0] - 1), kh = float(k.patch[3] - k.patch[1] - 1);
-        float fx = k.patch[0] + fold(sx / ((kw + 1) / k.px_per_m)) * kw;
-        float fy = k.patch[1] + fold(sy / ((kh + 1) / k.px_per_m)) * kh;
-        int x0 = int(fx), y0 = int(fy);
-        int x1 = std::min(x0 + 1, k.patch[2] - 1), y1 = std::min(y0 + 1, k.patch[3] - 1);
-        float ax = fx - x0, ay = fy - y0;
-        for (int c = 0; c < 4; c++)
-            o[c] = ((texel(x0, y0)[c] * (1 - ax) + texel(x1, y0)[c] * ax) * (1 - ay) +
-                    (texel(x0, y1)[c] * (1 - ax) + texel(x1, y1)[c] * ax) * ay) * (c < 3 ? k.gain : 1.0f);
-    };
-    auto sample = [&](float sx, float sy, float* o) {
-        float fx = s->patch[0] + fold(sx / wm) * pw, fy = s->patch[1] + fold(sy / hm) * ph;
-        int x0 = int(fx), y0 = int(fy);
-        int x1 = std::min(x0 + 1, s->patch[2] - 1), y1 = std::min(y0 + 1, s->patch[3] - 1);
-        float ax = fx - x0, ay = fy - y0;
-        for (int c = 0; c < 4; c++)
-            o[c] = (texel(x0, y0)[c] * (1 - ax) + texel(x1, y0)[c] * ax) * (1 - ay) +
-                   (texel(x0, y1)[c] * (1 - ax) + texel(x1, y1)[c] * ax) * ay;
-    };
-    const bool m433 = code == "BNS";  // the M203's grenade painted below the stock (its uvs are scaled for it)
-    // the M249: its own texture under the stock's rows, for its right side's panels (their uvs onto the left's
-    // texels: VrStock)
-    const bool game_tex = code == "HVY" || code == "HV5";
-    const uint32_t sh = s->ah;          // the stock's rows
-    ow = std::max(s->aw, game_tex ? tw : 0u), oh = sh + (m433 ? kM433TexH : 0) + (game_tex ? th : 0);
-    out.assign(size_t(ow) * oh * 4, 0);
-    {  // the gaps between cells: the patch's mean, so filtering at a cell's rim never pulls in black
-        float m[4];
-        sample(0.5f * wm, 0.5f * hm, m);
-        for (size_t i = 0; i < size_t(ow) * oh; i++)
-            for (int c = 0; c < 4; c++) out[i * 4 + c] = uint8_t(std::clamp(m[c] * (c < 3 ? tone : 1.0f), 0.0f, 255.0f));
-    }
-    constexpr float kEdge = 0.35f, kEdgeWidth = 0.0015f, kOcc = 1.1f;
-    const float px_m = 1.0f / s->atlas_ppm;  // tools/stocks.py ATLAS_PX_PER_M
-    for (size_t t = 0; t < s->tris; t++) {
-        float U[3][2];
-        for (int k = 0; k < 3; k++) U[k][0] = s->uv[(t * 3 + k) * 2] * ow, U[k][1] = s->uv[(t * 3 + k) * 2 + 1] * sh;
-        float den = (U[1][1] - U[2][1]) * (U[0][0] - U[2][0]) + (U[2][0] - U[1][0]) * (U[0][1] - U[2][1]);
-        if (std::fabs(den) < 1e-6f) continue;
-        int x0 = std::max(0, int(std::floor(std::min({U[0][0], U[1][0], U[2][0]}))) - 2);
-        int x1 = std::min(int(ow) - 1, int(std::ceil(std::max({U[0][0], U[1][0], U[2][0]}))) + 1);
-        int y0 = std::max(0, int(std::floor(std::min({U[0][1], U[1][1], U[2][1]}))) - 2);
-        int y1 = std::min(int(sh) - 1, int(std::ceil(std::max({U[0][1], U[1][1], U[2][1]}))) + 1);
-        // the occlusion worked out once a 3 x 3 block of texels (at the block's first texel), the rest share it
-        const int bw = (x1 - x0) / 3 + 1;
-        std::vector<float> occ_block(size_t(bw) * ((y1 - y0) / 3 + 1), -1.0f);
-        for (int y = y0; y <= y1; y++)
-            for (int x = x0; x <= x1; x++) {
-                float px = x + 0.5f, py = y + 0.5f;
-                float b[3];
-                b[0] = ((U[1][1] - U[2][1]) * (px - U[2][0]) + (U[2][0] - U[1][0]) * (py - U[2][1])) / den;
-                b[1] = ((U[2][1] - U[0][1]) * (px - U[2][0]) + (U[0][0] - U[2][0]) * (py - U[2][1])) / den;
-                b[2] = 1 - b[0] - b[1];
-                // past the triangle (its cell's rim): its nearest point's values
-                for (float& v : b) v = std::max(v, 0.0f);
-                float sum = b[0] + b[1] + b[2];
-                for (float& v : b) v /= sum;
-                V3 p{}, n{};
-                float st[2] = {0, 0};
-                for (int k = 0; k < 3; k++) {
-                    size_t i = t * 3 + k;
-                    for (int c = 0; c < 3; c++) p[c] += b[k] * s->pos[i * 3 + c], n[c] += b[k] * s->nrm[i * 3 + c];
-                    st[0] += b[k] * s->st[i * 2], st[1] += b[k] * s->st[i * 2 + 1];
-                }
-                n = unit(n);
-                float col[4];
-                if (s->mat) {
-                    // (the right side's: 7 the left's texels always, 10 on a look of its own for option B)
-                    int mt = s->mat[t] >= 10 ? s->mat[t] - 10 : s->mat[t] == 7 ? 0 : s->mat[t];
-                    sample_look(kParaLook[std::min<size_t>(mt, std::size(kParaLook) - 1)], st[0], st[1], col);
-                } else {
-                    sample(st[0], st[1], col);
-                }
-                float& ob = occ_block[size_t((y - y0) / 3) * bw + (x - x0) / 3];
-                if (ob < 0) ob = occlusion(p, n);
-                float shade = std::clamp(1.0f - kOcc * ob, 0.35f, 1.0f);
-                for (int k = 0; k < 3; k++) {
-                    if (!(s->edge[t] >> k & 1)) continue;
-                    const float* a = U[k];
-                    const float* e = U[(k + 1) % 3];
-                    float ex = e[0] - a[0], ey = e[1] - a[1];
-                    float f = std::clamp(((px - a[0]) * ex + (py - a[1]) * ey) / std::max(ex * ex + ey * ey, 1e-6f), 0.0f, 1.0f);
-                    float d = std::hypot(px - a[0] - ex * f, py - a[1] - ey * f) * px_m;
-                    shade *= 1 - kEdge * std::exp(-d / kEdgeWidth);
-                }
-                uint8_t* o = &out[(size_t(y) * ow + x) * 4];
-                for (int c = 0; c < 3; c++) o[c] = uint8_t(std::clamp(col[c] * tone * shade, 0.0f, 255.0f));
-                o[3] = uint8_t(std::clamp(col[3] * shade, 0.0f, 255.0f));
-            }
-    }
-    if (m433) PaintM433(out.data(), ow, sh);
-    if (game_tex)
-        for (uint32_t y = 0; y < th; y++) std::memcpy(&out[(size_t(sh + y) * ow) * 4], texel(0, y), size_t(tw) * 4);
-    LOGR("vr gun: stock texture baked, %ux%u, %zu disks, the patch shaded by %.2f, in %.0f ms", ow, oh, disks.size(),
-         tone, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
-    return true;
+    const StockPaint* p = StockPaintOf(code);
+    return p && PaintStock(code, *p, tex, pitch, tw, th, out, ow, oh);
 }
 
 // the bake on a thread of its own (a second or so on the headset: the render thread never waits for it). Start: the
-// gun's texture (BGRA) for the held gun, once per key (the texture's address); take: 0 still baking, 1 done (out
+// gun's texture (BGRA) for the held gun, once per key; take: 0 still baking, 1 done (out
 // filled, once), -1 none for this gun. Render thread
 struct StockBakeJob {
     std::atomic<int> state{0};
@@ -4869,11 +4680,13 @@ struct StockBakeJob {
 };
 std::set<std::string> g_baked;  // guns whose bake the renderer has taken (render thread)
 std::map<uint64_t, std::shared_ptr<StockBakeJob>> g_bakes;
-// a bake's key: the texture's address and the held gun (every gun's texture loads at one address in turn: keyed by the
-// address alone, the M16's bake stood in for the M249's, its right side's panels a plain grey: user 2026-12-02)
-uint64_t VrStockKey(uint32_t address) {
-    return uint64_t(uint32_t(std::hash<std::string>{}(HeldGunCode()))) << 32 | address;
+// a bake's key: the texture's content and the held gun (0: the gun alone). Not its address: every gun's texture loads at
+// one address in turn, and one gun's at several
+uint64_t VrStockKey(uint64_t content) {
+    return (uint64_t(uint32_t(std::hash<std::string>{}(HeldGunCode()))) << 32 | 1) ^ content * 0x9E3779B97F4A7C15ull;
 }
+// the held gun's stock is painted from the texture it's drawn with, the HD pack's too
+bool VrStockFromPack() { return StockPaintOf(HeldGunCode()) != nullptr; }
 void VrStockBakeStart(uint64_t key, std::vector<uint8_t> tex, uint32_t pitch, uint32_t tw, uint32_t th) {
     if (g_bakes.count(key)) return;
     auto job = std::make_shared<StockBakeJob>();
@@ -4881,6 +4694,7 @@ void VrStockBakeStart(uint64_t key, std::vector<uint8_t> tex, uint32_t pitch, ui
     std::string code = HeldGunCode();
     job->code = code;
     std::thread([job, code, tex = std::move(tex), pitch, tw, th] {
+        perf::Background();
         bool ok = BakeStock(code, tex.data(), pitch, tw, th, job->out, job->w, job->h);
         if (ok) TestEvent("stock:" + code);
         job->state = ok ? 1 : -1;
@@ -4901,175 +4715,6 @@ int VrStockBakeTake(uint64_t key, std::vector<uint8_t>& out, uint32_t& w, uint32
 
 // render thread: the stock drawn with this gun draw, if the held gun gets one and this is the draw its pistol grip is
 // in (the stock takes that texture's black): vertices as the gun's (36 bytes), 16 bit indices
-// the M249's right side (tools/m249stock.py, the stock's mesh): each panel triangle's uvs onto the game's own
-// texels where the left has the same surface, mirrored (the game's way: every gun's right side is drawn from its
-// left's texels): the left triangle under its middle's (z, y), the nearest the mirrored wall; its uv map carried on
-// to the panel's corners, into the copy of the game's texture under the stock's rows (BakeStock): every panel (the
-// user's option A; B, the receiver's own baked cells, is gone).
-// Once, from the game's draw (its strip's or list's triangles)
-StockMesh M249RightSide(const StockMesh& base, const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices,
-                        bool index16, uint32_t count, int32_t base_v, bool strip) {
-    StockMesh m = base;
-    struct Left {
-        float z[3], y[3], u[3], v[3], x;
-    };
-    std::vector<Left> left;
-    const uint32_t nv = vbytes / stride;
-    auto at = [&](uint32_t k) {
-        return int64_t(index16 ? static_cast<const uint16_t*>(indices)[k] : static_cast<const uint32_t*>(indices)[k]) +
-               base_v;
-    };
-    for (uint32_t k = 0; k + 2 < count; k += strip ? 1 : 3) {
-        int64_t t[3] = {at(k), at(k + 1), at(k + 2)};
-        if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) continue;
-        if (t[0] < 0 || t[1] < 0 || t[2] < 0 || t[0] >= nv || t[1] >= nv || t[2] >= nv) continue;
-        float p[3][3], uv[3][2];
-        for (int j = 0; j < 3; j++) {
-            std::memcpy(p[j], vb + size_t(t[j]) * stride, 12);
-            std::memcpy(uv[j], vb + size_t(t[j]) * stride + 28, 8);
-        }
-        float e1[3], e2[3], n[3];
-        for (int c = 0; c < 3; c++) e1[c] = p[1][c] - p[0][c], e2[c] = p[2][c] - p[0][c];
-        n[0] = e1[1] * e2[2] - e1[2] * e2[1], n[1] = e1[2] * e2[0] - e1[0] * e2[2], n[2] = e1[0] * e2[1] - e1[1] * e2[0];
-        float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        float cx = (p[0][0] + p[1][0] + p[2][0]) / 3;
-        if (l < 1e-10f || std::fabs(n[0]) < 0.6f * l || cx < 0.004f) continue;
-        Left L;
-        for (int j = 0; j < 3; j++) L.z[j] = p[j][2], L.y[j] = p[j][1], L.u[j] = uv[j][0], L.v[j] = uv[j][1];
-        L.x = cx;
-        left.push_back(L);
-    }
-    auto bary = [](const Left& L, float z, float y, float* b) {
-        float den = (L.y[1] - L.y[2]) * (L.z[0] - L.z[2]) + (L.z[2] - L.z[1]) * (L.y[0] - L.y[2]);
-        if (std::fabs(den) < 1e-12f) return false;
-        b[0] = ((L.y[1] - L.y[2]) * (z - L.z[2]) + (L.z[2] - L.z[1]) * (y - L.y[2])) / den;
-        b[1] = ((L.y[2] - L.y[0]) * (z - L.z[2]) + (L.z[0] - L.z[2]) * (y - L.y[2])) / den;
-        b[2] = 1 - b[0] - b[1];
-        return true;
-    };
-    const float sh = float(kM249StockAtlas[1]), all = sh + 256, aw = float(std::max(kM249StockAtlas[0], 512u));
-    const size_t tris = std::size(kM249StockMat);
-    int done = 0, missed = 0;
-    for (size_t t = 0; t < tris; t++) {
-        uint8_t mt = kM249StockMat[t];
-        if (mt != 7 && mt < 10) continue;
-        float c[3] = {};
-        for (int j = 0; j < 3; j++)
-            for (int k = 0; k < 3; k++) c[k] += kM249StockPos[(t * 3 + j) * 3 + k] / 3;
-        // the left triangle under the middle, the nearest the mirrored wall (else the nearest at all)
-        const Left* best = nullptr;
-        float best_d = 1e9f;
-        for (const Left& L : left) {
-            float b[3];
-            if (!bary(L, c[2], c[1], b)) continue;
-            float out = std::max({-b[0], -b[1], -b[2], 0.0f});
-            float d = std::fabs(L.x + c[0]) + out * 0.05f;
-            if (d < best_d) best_d = d, best = &L;
-        }
-        if (!best) {
-            missed++;
-            continue;
-        }
-        float mu = (best->u[0] + best->u[1] + best->u[2]) / 3, mv = (best->v[0] + best->v[1] + best->v[2]) / 3;
-        float fu = std::floor(mu), fv = std::floor(mv);
-        for (int j = 0; j < 3; j++) {
-            size_t vi = t * 3 + j;
-            float b[3];
-            bary(*best, kM249StockPos[vi * 3 + 2], kM249StockPos[vi * 3 + 1], b);
-            float u = std::clamp(b[0] * best->u[0] + b[1] * best->u[1] + b[2] * best->u[2] - fu, 0.0f, 1.0f);
-            float v = std::clamp(b[0] * best->v[0] + b[1] * best->v[1] + b[2] * best->v[2] - fv, 0.0f, 1.0f);
-            float uv[2] = {u * 512 / aw, (sh + v * 256) / all};
-            std::memcpy(&m.verts[vi * 36 + 28], uv, 8);
-        }
-        done++;
-    }
-    LOGR("vr gun: M249 right side: %d panel triangles on the left's texels (%d none), %zu left faces", done, missed,
-         left.size());
-    return m;
-}
-
-// the WA2000's right side (user: option A, as the M249's; the game modelled 21% of it, its wooden stock's and
-// fore-end's sides missing, their outline cut through by the thumbhole and the cheek's triangle): every left side
-// face of the gun's own bone (75) with nothing across from it on the right (no right face under its (z, y) within
-// 5 mm of its mirrored x) copied there: x turned, its normal's x turned, its own uvs (the left's texels at the
-// mirrored spot, the game's way), both windings. Drawn with the gun's own texture. Once, from the game's draw
-StockMesh WaRightSide(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices, bool index16,
-                      uint32_t count, int32_t base_v, bool strip) {
-    StockMesh m;
-    struct Face {
-        int64_t v[3];
-        float z[3], y[3], x;
-        int16_t bone;
-    };
-    std::vector<Face> left, right;
-    const uint32_t nv = vbytes / stride;
-    auto at = [&](uint32_t k) {
-        return int64_t(index16 ? static_cast<const uint16_t*>(indices)[k] : static_cast<const uint32_t*>(indices)[k]) +
-               base_v;
-    };
-    for (uint32_t k = 0; k + 2 < count; k += strip ? 1 : 3) {
-        int64_t t[3] = {at(k), at(k + 1), at(k + 2)};
-        if (t[0] == t[1] || t[1] == t[2] || t[0] == t[2]) continue;
-        if (t[0] < 0 || t[1] < 0 || t[2] < 0 || t[0] >= nv || t[1] >= nv || t[2] >= nv) continue;
-        float p[3][3];
-        for (int j = 0; j < 3; j++) std::memcpy(p[j], vb + size_t(t[j]) * stride, 12);
-        float e1[3], e2[3], n[3];
-        for (int c = 0; c < 3; c++) e1[c] = p[1][c] - p[0][c], e2[c] = p[2][c] - p[0][c];
-        n[0] = e1[1] * e2[2] - e1[2] * e2[1], n[1] = e1[2] * e2[0] - e1[0] * e2[2], n[2] = e1[0] * e2[1] - e1[1] * e2[0];
-        float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        if (l < 1e-10f || std::fabs(n[0]) < 0.6f * l) continue;
-        Face f;
-        for (int j = 0; j < 3; j++) f.v[j] = t[j], f.z[j] = p[j][2], f.y[j] = p[j][1];
-        f.x = (p[0][0] + p[1][0] + p[2][0]) / 3;
-        std::memcpy(&f.bone, vb + size_t(t[0]) * stride + 16, 2);
-        if (f.x > 0.004f && f.bone == 75) left.push_back(f);
-        else if (f.x < -0.004f) right.push_back(f);
-    }
-    auto inside = [](const Face& f, float z, float y) {
-        float den = (f.y[1] - f.y[2]) * (f.z[0] - f.z[2]) + (f.z[2] - f.z[1]) * (f.y[0] - f.y[2]);
-        if (std::fabs(den) < 1e-12f) return false;
-        float a = ((f.y[1] - f.y[2]) * (z - f.z[2]) + (f.z[2] - f.z[1]) * (y - f.y[2])) / den;
-        float b = ((f.y[2] - f.y[0]) * (z - f.z[2]) + (f.z[0] - f.z[2]) * (y - f.y[2])) / den;
-        return a >= -0.01f && b >= -0.01f && a + b <= 1.01f;
-    };
-    std::map<int64_t, uint16_t> copied;  // a left vertex: its copy
-    size_t filled = 0;
-    for (const Face& f : left) {
-        float cz = (f.z[0] + f.z[1] + f.z[2]) / 3, cy = (f.y[0] + f.y[1] + f.y[2]) / 3;
-        bool covered = false;
-        for (const Face& r : right)
-            if (std::fabs(r.x + f.x) < 0.005f && inside(r, cz, cy)) {
-                covered = true;
-                break;
-            }
-        if (covered) continue;
-        uint16_t c[3];
-        for (int j = 0; j < 3; j++) {
-            auto it = copied.find(f.v[j]);
-            if (it == copied.end()) {
-                size_t o = m.verts.size();
-                if (o / 36 >= 0xFFFF) return m;
-                m.verts.insert(m.verts.end(), vb + size_t(f.v[j]) * stride, vb + size_t(f.v[j]) * stride + 36);
-                float x;
-                std::memcpy(&x, &m.verts[o], 4);
-                x = -x;
-                std::memcpy(&m.verts[o], &x, 4);
-                uint32_t pn;
-                std::memcpy(&pn, &m.verts[o + 24], 4);
-                pn = (pn & ~0x7FFu) | (uint32_t(-int32_t(pn & 0x7FF)) & 0x7FF);
-                std::memcpy(&m.verts[o + 24], &pn, 4);
-                it = copied.emplace(f.v[j], uint16_t(o / 36)).first;
-            }
-            c[j] = it->second;
-        }
-        m.idx.insert(m.idx.end(), {c[0], c[1], c[2], c[0], c[2], c[1]});
-        filled++;
-    }
-    LOGR("vr gun: WA2000 right side: %zu of %zu left faces copied across (%zu right faces there)", filled, left.size(),
-         right.size());
-    return m;
-}
-
 bool VrStock(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices, bool index16, uint32_t count,
              int32_t base, bool strip, const uint8_t*& verts, uint32_t& vbytes_out, const uint16_t*& idx,
              uint32_t& icount) {
@@ -5084,14 +4729,6 @@ bool VrStock(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* in
         static const StockMesh m67 = MakeM67();
         verts = m67.verts.data(), vbytes_out = uint32_t(m67.verts.size());
         idx = m67.idx.data(), icount = uint32_t(m67.idx.size());
-        return true;
-    }
-    if ((code == "SNR" || code == "SN5") && count > 3000) {
-        // the WA2000's right side (its main draw: the gun's), with the gun's own texture
-        static const StockMesh wa = WaRightSide(vb, stride, vbytes, indices, index16, count, base, strip);
-        if (wa.idx.empty()) return false;
-        verts = wa.verts.data(), vbytes_out = uint32_t(wa.verts.size());
-        idx = wa.idx.data(), icount = uint32_t(wa.idx.size());
         return true;
     }
     const StockMesh* m = StockOf(code);
@@ -5116,10 +4753,6 @@ bool VrStock(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* in
         LOGR("vr gun: %s stock %s the draw of %u indices", code.c_str(), found ? "with" : "not with", count);
     }
     if (!it->second) return false;
-    if (code == "HVY" || code == "HV5") {
-        static const StockMesh right = M249RightSide(*m, vb, stride, vbytes, indices, index16, count, base, strip);
-        m = &right;
-    }
     verts = m->verts.data(), vbytes_out = uint32_t(m->verts.size());
     idx = m->idx.data(), icount = uint32_t(m->idx.size());
     // dev_stockcut in the app folder: index ranges "from to" (fractions of the stock's triangles, both windings
@@ -5207,6 +4840,60 @@ bool MirrorAk(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* i
     return true;
 }
 
+// our stocks' shapes, for the guns others hold (weapons.cpp WorldGuns)
+bool VrWorldStock(const std::string& code, worldguns::Stock& s) {
+    if (code == "M16" || code == "BNS") s = {kM16StockPos, kM16StockNrm, kM16StockIdx, std::size(kM16StockPos) / 3, std::size(kM16StockIdx)};
+    else if (code == "ASR") s = {kG36StockPos, kG36StockNrm, kG36StockIdx, std::size(kG36StockPos) / 3, std::size(kG36StockIdx)};
+    else return false;
+    return true;
+}
+
+// the held gun's draw with what the game left out or put in our stock's way (gun_mesh.h), kept per gun and draw: the
+// M249's and the WA2000's right sides from their left's faces, and the G36C's own bar (32 triangles, its stock folded)
+// taken away, which stood in our stock's windows
+bool MendGun(const std::string& code, const uint8_t* vb, uint32_t vbytes, const void* indices, bool index16, uint32_t count,
+             int32_t base, bool strip, const uint8_t*& out_v, uint32_t& out_vbytes, const void*& out_i,
+             uint32_t& out_icount) {
+    const bool m249 = code == "HVY" || code == "HV5", wa = code == "SNR" || code == "SN5", g36 = code == "ASR" || code == "AS5";
+    if ((!m249 && !wa && !g36) || count < 3000) return false;
+    struct Mended {
+        uint64_t sig = 0;
+        bool ok = false;
+        gunmesh::Added a;
+    };
+    static std::map<std::tuple<std::string, uint32_t, uint32_t>, Mended> kept;
+    // (the code runs a few frames ahead of the gun drawn: another gun's mesh is another entry, or another sig, and left
+    // alone: far fewer triangles found on it, 0 to 590 where the WA2000 has 1597, the M249 637, the G36C 32)
+    uint64_t sig = 1469598103934665603ull;
+    for (uint32_t k = 0; k < std::min<uint32_t>(vbytes, 4096); k++) sig = (sig ^ vb[k]) * 1099511628211ull;
+    Mended& m = kept[{code, vbytes, count}];
+    if (m.sig != sig) {
+        m = {}, m.sig = sig;
+        size_t n = 0;
+        if (g36) {
+            const float lo[3] = {-0.0135f, 0.031f, -0.26f}, hi[3] = {0.0135f, 0.0695f, -0.1105f};
+            m.a.v.assign(vb, vb + vbytes);
+            n = gunmesh::Fold(m.a.v, indices, index16, count, base, strip, 75, lo, hi);
+            m.ok = n >= 20;
+        } else {
+            // the WA2000's writing: its receiver's plate, its fore-end's carving
+            static const gunmesh::Writing kWa[] = {{-0.0340f, 0.0297f, 0.0139f, 0.0365f}, {0.1375f, 0.0080f, 0.1835f, 0.0232f}};
+            // the M249's gun and its cover; the WA2000's gun, and its ejection port's rim but not the bolt's handle
+            m.ok = gunmesh::Fill(vb, vbytes, indices, index16, count, base, strip, [&](int bone, const float* c) {
+                return m249 ? bone == 90 || bone == 93 : bone == 75 || (bone == 84 && c[0] < 0.0135f);
+            }, m.a, kWa, wa ? 2 : 0);
+            n = m.a.filled, m.ok = m.ok && n >= (wa ? 1000 : 300);
+        }
+        LOGR("vr gun: %s mended (a draw of %u indices, %s): %zu triangles %s%s", code.c_str(), count, strip ? "strip" : "list",
+             n, g36 ? "of its folded bar gone" : "copied across", m.ok ? "" : ": not this gun's, left as it is");
+    }
+    if (!m.ok) return false;
+    out_v = m.a.v.data(), out_vbytes = uint32_t(m.a.v.size());
+    if (g36) out_i = indices, out_icount = count;
+    else out_i = m.a.i.data(), out_icount = m.a.icount;
+    return true;
+}
+
 bool VrMirror(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* indices, bool index16, uint32_t count,
               int32_t base, bool strip, const uint8_t*& out_v, uint32_t& out_vbytes, const void*& out_i,
               uint32_t& out_icount) {
@@ -5218,10 +4905,9 @@ bool VrMirror(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* i
         return true;
     }
     static const bool dump = std::filesystem::exists(app::ExeDir() / "dev_dumpgun");
-    if (!dump) return false;
-    std::string code = HeldGunCode();
+    const std::string code = HeldGunCode();
     static std::set<std::pair<std::string, uint32_t>> dumped;
-    if (dumped.insert({code, count}).second) {
+    if (dump && dumped.insert({code, count}).second) {
         std::filesystem::create_directories(app::ExeDir() / "dumps");
         std::ofstream f(app::ExeDir() / "dumps" / ("gun_" + code + "_" + std::to_string(count) + ".bin"),
                         std::ios::binary);
@@ -5231,7 +4917,7 @@ bool VrMirror(const uint8_t* vb, uint32_t stride, uint32_t vbytes, const void* i
         f.write(static_cast<const char*>(indices), std::streamsize(count) * (index16 ? 2 : 4));
         LOGR("vr gun: dev_dumpgun %s draw of %u indices", code.c_str(), count);
     }
-    return false;
+    return MendGun(code, vb, vbytes, indices, index16, count, base, strip, out_v, out_vbytes, out_i, out_icount);
 }
 
 // render thread, each gun draw: the held gun's parts noted (a new gun's measured shapes start again)
@@ -5756,7 +5442,7 @@ void VrGunFrame(X86Context& ctx) {
         g_cam.feet = Row(3)[1] - (G<float>(Player() + kStance) - 0.2f);
         g_cam.ok = true;
     }
-    Frame f{};
+    Frame f{}, live;
     float mc[3], left[3];
     ToCamera(m + 12, true, mc);
     ToCamera(m + 0, false, left);
@@ -5775,6 +5461,7 @@ void VrGunFrame(X86Context& ctx) {
     f.fore = g.back - g.fore;
     static const bool dev_two = std::filesystem::exists(app::ExeDir() / "dev_twohand");  // split any gun's arms
     f.flags = 1 + (g.two || dev_two ? 2 : 0) + 4 * CodeId(code);
+    live = f;
     {
         // a worked gun once it's settled (its root held, g_root_rest): its frame as it was then, away from a shot.
         // The frame is the game's muzzle, which the game rocks with the gun after each shot; holding the gun's bones
@@ -5794,31 +5481,20 @@ void VrGunFrame(X86Context& ctx) {
             }
             // (and not before the game's raise animation is done: a gun switched back to had its root's rest from
             // before, so the frame was held mid-raise, 45 degrees up for good, user 2026-11-26)
-            // (the magnum: its draw is skipped, so it's at rest as soon as it's settled; taken before its first shot,
-            // which came before the 2 s and left the frame taken after it off, user 2026-12-09: it moved for good)
-            if (!have && settled && Magnum(code)) {
+            if (Magnum(code)) {
+                // (the magnum's worked out from its held root: the two can't differ)
                 std::lock_guard rl(g_root_lock);
-                if (auto m = g_magnum_rest.find(code); m != g_magnum_rest.end() && m->second.frame_ok) {
+                if (auto m = g_magnum_rest.find(code); !have && settled && m != g_magnum_rest.end()) {
+                    const Aff& r = m->second.root;
+                    const float zf[3] = {0, 0, 1}, yu[3] = {0, 1, 0};
                     held = f, have = true;
-                    std::memcpy(held.grip, m->second.grip, 12);
-                    std::memcpy(held.fwd, m->second.fwd, 12);
-                    std::memcpy(held.up, m->second.up, 12);
-                    LOGR("vr gun: %s at rest from its first draw", code.c_str());
+                    Apply(r, kMagnumGrip, held.grip), RotOf(r, zf, held.fwd), RotOf(r, yu, held.up);
+                    for (float* v : {held.grip, held.fwd, held.up}) v[0] = -v[0], v[2] = -v[2];  // G into C before K
+                    LOGR("vr gun: %s frame held at rest", code.c_str());
                 }
-            }
-            const bool quick = (code == "MGN" || code == "MG5") && g_shot_ms.load() < came_ms;
-            if (!have && settled &&
-                (quick || (SteadyMs() - g_shot_ms.load() > 1500 && SteadyMs() - came_ms > 2000))) {
+            } else if (!have && settled && SteadyMs() - g_shot_ms.load() > 1500 && SteadyMs() - came_ms > 2000) {
                 held = f, have = true;
                 LOGR("vr gun: %s frame held at rest", code.c_str());
-                if (Magnum(code)) {
-                    std::lock_guard rl(g_root_lock);
-                    MagnumRest& m = g_magnum_rest[code];
-                    std::memcpy(m.grip, f.grip, 12);
-                    std::memcpy(m.fwd, f.fwd, 12);
-                    std::memcpy(m.up, f.up, 12);
-                    m.frame_ok = true;
-                }
             }
             if (have) {
                 std::memcpy(f.grip, held.grip, 12);
@@ -5830,6 +5506,7 @@ void VrGunFrame(X86Context& ctx) {
     {
         std::lock_guard lock(g_lock);
         g_frame = f;
+        g_frame_live = Magnum(code) ? live : f;
         if (code != g_code) {
             g_code = code;
             g_gun_fingers_open.store(false);  // a new weapon comes out held
@@ -5874,7 +5551,7 @@ bool VrGunMap(float* m, bool axes) {
     Frame f;
     {
         std::lock_guard lock(g_lock);
-        f = g_frame;
+        f = g_frame_live;
     }
     if (!VrGunPose(yaw, pitch, &f.grip[0], 1, rot, pos)) return false;
     for (int r = axes ? 0 : 3; r < 4; r++) {
@@ -6032,6 +5709,33 @@ bool VrGrenadeAim(X86Context& ctx, uint32_t& matrix, uint32_t& vel) {
 bool VrScopeAimPoint(float dist, float* world);  // below: the scope's line this far out, in the world
 bool VrReticleWay(float* w);                       // below: the reticle's line's way, in the world
 bool VrScopeAtEye();                               // below: the scope's eyepiece at an eye (aiming through it)
+
+// tests (coop_control.cpp gunstate): this player's gun as it's really held: its code, the eye, the feet, the gun hand's
+// grip and axes (right, up, ahead), the muzzle as drawn, both controllers and whether the off hand's on the gun
+std::string VrDevGunTrue(X86Context& ctx) {
+    float m[16] = {}, p[3] = {}, r[3] = {}, u[3] = {}, f[3] = {}, l[3] = {}, lr[3] = {}, lu[3] = {}, lf[3] = {};
+    const bool ok = Muzzle(ctx, m) && VrGunMap(m, true) && VrHandAxesWorld(1, p, r, u, f);
+    VrHandAxesWorld(0, l, lr, lu, lf);
+    float fc[3] = {}, fw[3] = {};
+    if (VrForeAt(fc)) ToWorld(fc, true, fw);  // where the off hand takes it
+    char b[900];
+    const float *e = Row(3), *t = &G<float>(Player() + 0xA0);
+    std::snprintf(b, sizeof b, "true ok=%d code=%s on=%d eye=%.4f,%.4f,%.4f feet=%.4f,%.4f,%.4f grip=%.4f,%.4f,%.4f right=%.4f,%.4f,%.4f "
+                  "up=%.4f,%.4f,%.4f fwd=%.4f,%.4f,%.4f muzzle=%.4f,%.4f,%.4f mfwd=%.4f,%.4f,%.4f mup=%.4f,%.4f,%.4f left=%.4f,%.4f,%.4f fore=%.4f,%.4f,%.4f\n", ok, weapons::HeldCode().c_str(),
+                  int(VrLeftOnGun()), e[0], e[1], e[2], t[0], t[1], t[2], p[0], p[1], p[2], r[0], r[1], r[2], u[0], u[1], u[2],
+                  f[0], f[1], f[2], m[12], m[13], m[14], m[8], m[9], m[10], m[4], m[5], m[6], l[0], l[1], l[2], fw[0], fw[1], fw[2]);
+    std::string s = b;
+    {
+        std::lock_guard lock(g_dev_drawn_lock);
+        auto put = [&](const char* name, const float* v, int n) {
+            s += name;
+            for (int i = 0; i < n; i++) std::snprintf(b, sizeof b, "%s%.4f", i ? "," : "", v[i]), s += b;
+        };
+        put("drawn gun=", g_dev_gun, 12), put(" hand=", g_dev_hand, 12), put(" palm=", g_dev_palm, 3);
+    }
+    std::snprintf(b, sizeof b, " kick=%.3f shot_ms=%lld clip=%.15s\n", g_kick.load(), (long long)(SteadyMs() - g_shot_ms.load()), g_player_clip);
+    return s + b;
+}
 
 }  // namespace game
 
@@ -6208,7 +5912,7 @@ namespace {
 // it had to be held too close to the eye; then 70% smaller, 1.3 cm, user 2026-12-04: too big, unseen until far out;
 // then back to the first 2.2 cm, user: too small. Seen right up at the eye either way: VrScopeLens's kLensNear)
 struct ScopeFit {
-    float up = 0.14f, back = -0.04f, radius = 0.022f, side = -0.025f;
+    float up = 0.149f, back = -0.014f, radius = 0.022f, side = -0.029f;  // (kScopeMesh there, 2026-12-24; till a draw gives it)
 };
 const ScopeFit& Fit() {
     static const ScopeFit f = [] {
@@ -6221,6 +5925,11 @@ const ScopeFit& Fit() {
     }();
     return f;
 }
+// the eyepiece's middle on the WA2000's own mesh (root 75: x the player's left, y up, z forward), measured on it: the
+// ocular's rim is a ring of 32 vertices, x -0.0167..0.0180, y 0.0992..0.1339, at z -0.044 (user 2026-12-24: the glass
+// sat down and to the right of the scope, and the shots off by as much: the fitted spot is 6.5 mm right and 9 mm under
+// the tube's middle, and it came out up to 1.5 mm apart from one start to the next)
+constexpr float kScopeMesh[3] = {0.0006f, 0.1165f, -0.0440f};
 constexpr float kScopeHalfTan = 0.06f;  // the view's half height (about 3.4 degrees: some 4x in the glass)
 std::atomic<bool> g_scoped{false};      // a scoped gun in the hand (from the gun's per-frame update)
 
@@ -6322,13 +6031,15 @@ const EjectPort* PortOf(const std::string& code) {
     static const EjectPort kM249Port = {{-0.021f, 0.040f, 0.076f}, {-0.85f, -0.20f, -0.25f}};
     static const EjectPort kSpasPort = {{-0.020f, 0.060f, 0.150f}, {-0.85f, 0.45f, -0.25f}};
     static const EjectPort kRemPort = {{-0.020f, 0.070f, 0.150f}, {-0.85f, 0.45f, -0.25f}};
+    // the magnum's cylinder's back, its middle (a chamber's place about it: hooks.cpp), on the swung-out cylinder
+    static const EjectPort kCylPort = {{0.001f, 0.045f, -0.012f}, {0.0f, 0.0f, -1.0f}};
     static const std::map<std::string, const EjectPort*> kPorts = {
         {"AK1", &kLeft},     {"AK5", &kLeft},     {"M16", &kM16Port},  {"M45", &kM16Port},  {"BNS", &kM16Port},
         {"PST", &kBeretta},  {"PS5", &kBeretta},  {"GK1", &kGlockPort}, {"GK5", &kGlockPort}, {"ASR", &kG36Port},
         {"AS5", &kG36Port},  {"MP1", &kMp5Port},  {"MP5", &kMp5Port},  {"P90", &kP90Port},  {"P95", &kP90Port},
         {"SMG", &kUziPort},  {"SM5", &kUziPort},  {"SM3", &kMac10Port}, {"MC5", &kMac10Port}, {"SNR", &kWaPort},
         {"SN5", &kWaPort},   {"HVY", &kM249Port}, {"HV5", &kM249Port}, {"SHG", &kSpasPort}, {"SH5", &kSpasPort},
-        {"RM1", &kRemPort},  {"RM5", &kRemPort}};
+        {"RM1", &kRemPort},  {"RM5", &kRemPort},  {"MGN", &kCylPort},  {"MG5", &kCylPort}};
     auto it = kPorts.find(code);
     if (it == kPorts.end()) return nullptr;
     if (IsAk(code) && AkMirrored()) {
@@ -6353,7 +6064,8 @@ void NotePort(float yaw, float pitch, const float* frame, float (*c)[4]) {
     float krs[9];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) krs[i * 3 + j] = kr[i * 3 + j] * (j == 1 ? 1.0f : -1.0f);  // K · S
-    const Aff G = Compose(FromRotPos(krs, kp), Bone(c, BarrelRoot(code)));  // the mesh to C, as drawn
+    Aff G = Compose(FromRotPos(krs, kp), Bone(c, BarrelRoot(code)));  // the mesh to C, as drawn
+    if (Magnum(code)) G = Compose(FromRotPos(krs, kp), Bone(c, 120));  // (its cylinder, swung and turned)
     float pc[3], wc[3], ax[3][3];
     Apply(G, port->at, pc);
     RotOf(G, port->way, wc);
@@ -6862,34 +6574,13 @@ bool VrScopeLens(int eye, float* lens) {
     lens[6] = std::cos(roll), lens[7] = std::sin(roll);
     return true;
 }
-// the scope's glass on the gun as drawn (user 2026-12-02: it wandered around the scope). The eyepiece's point on the
-// worked root's mesh is taken once the gun has settled (its root held at rest), from the fitted spot by the grip;
-// then each draw carries it, and the drawn gun's turn, from the posed root (K and the bone) into the gun hand's frame
+// the scope's glass on the gun as drawn (user 2026-12-02: it wandered around the scope): each draw carries the eyepiece's
+// middle on the mesh (kScopeMesh) and the tube's way from the posed root (K and the bone) into the gun hand's frame
 namespace {
-// a 3x4 affine's inverse, its 3x3 not only a rotation (the bones may scale)
-bool InverseAny(const Aff& a, Aff& o) {
-    const float* m = a.m;
-    float c0 = m[5] * m[10] - m[6] * m[9], c1 = m[6] * m[8] - m[4] * m[10], c2 = m[4] * m[9] - m[5] * m[8];
-    float det = m[0] * c0 + m[1] * c1 + m[2] * c2;
-    if (std::fabs(det) < 1e-12f) return false;
-    float d = 1 / det;
-    float R[9] = {c0 * d, (m[2] * m[9] - m[1] * m[10]) * d, (m[1] * m[6] - m[2] * m[5]) * d,
-                  c1 * d, (m[0] * m[10] - m[2] * m[8]) * d, (m[2] * m[4] - m[0] * m[6]) * d,
-                  c2 * d, (m[1] * m[8] - m[0] * m[9]) * d, (m[0] * m[5] - m[1] * m[4]) * d};
-    float t[3];
-    for (int i = 0; i < 3; i++) t[i] = -(R[i * 3] * m[3] + R[i * 3 + 1] * m[7] + R[i * 3 + 2] * m[11]);
-    o = FromRotPos(R, t);
-    return true;
-}
 void ScopeFromDraw(float yaw, float pitch, const float* frame, const float (*c)[4]) {
     const std::string code = HeldGunCode();
     int root, slide;
     if (!WorkedGun(code, root, slide)) return;
-    bool settled;
-    {
-        std::lock_guard lock(g_root_lock);
-        settled = g_root_rest.ok && g_root_rest.code == code;
-    }
     float kr[9], kp[3], AC[9], hc[3];
     if (!VrGunPose(yaw, pitch, frame, 1, kr, kp) || !HandInCamera(yaw, pitch, 1, AC, hc)) return;
     float krs[9];
@@ -6901,42 +6592,21 @@ void ScopeFromDraw(float yaw, float pitch, const float* frame, const float (*c)[
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
             Q[i * 3 + j] = AC[0 * 3 + i] * D.m[0 * 4 + j] + AC[1 * 3 + i] * D.m[1 * 4 + j] + AC[2 * 3 + i] * D.m[2 * 4 + j];
-    struct Cal {
-        float mesh[3];
-        Aff q0inv;
-    };
-    static std::map<std::string, Cal> cal;
-    auto it = cal.find(code);
-    if (it == cal.end()) {
-        if (!settled) return;
-        Aff inv;
-        float qa[9] = {};
-        Aff q0 = FromRotPos(Q, qa);
-        Aff q0inv;
-        if (!InverseAny(D, inv) || !InverseAny(q0, q0inv)) return;
-        const ScopeFit& f = Fit();
-        float e[3], m[3];
-        for (int i = 0; i < 3; i++) e[i] = hc[i] + AC[i * 3] * f.side + AC[i * 3 + 1] * f.up + AC[i * 3 + 2] * f.back;
-        Apply(inv, e, m);
-        it = cal.emplace(code, Cal{{m[0], m[1], m[2]}, q0inv}).first;
-        LOGR("vr gun: %s scope glass put on the drawn gun (root %d's mesh %.4f %.4f %.4f)", code.c_str(), root, m[0],
-             m[1], m[2]);
-    }
     float e[3], fit[3], turn[9];
-    Apply(D, it->second.mesh, e);
+    Apply(D, kScopeMesh, e);
     for (int i = 0; i < 3; i++) {
         float d[3] = {e[0] - hc[0], e[1] - hc[1], e[2] - hc[2]};
         fit[i] = AC[0 * 3 + i] * d[0] + AC[1 * 3 + i] * d[1] + AC[2 * 3 + i] * d[2];
     }
-    // the turn since it settled: Q · Q0⁻¹, its scale taken out column by column
-    const float* qi = it->second.q0inv.m;
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) turn[i * 3 + j] = Q[i * 3] * qi[j] + Q[i * 3 + 1] * qi[4 + j] + Q[i * 3 + 2] * qi[8 + j];
-    for (int j = 0; j < 3; j++) {
-        float l = std::sqrt(turn[j] * turn[j] + turn[3 + j] * turn[3 + j] + turn[6 + j] * turn[6 + j]);
-        if (l > 1e-6f)
-            for (int i = 0; i < 3; i++) turn[i * 3 + j] /= l;
-    }
+    // the tube's own way: the drawn mesh's axes in the hand's (Q), its z the way it looks, x turned to the right (it was
+    // the hand's -z with only the turn since the gun settled, so whatever the drawn gun was off the hand then was lost)
+    float up[3], bk[3], rt[3];
+    for (int i = 0; i < 3; i++) up[i] = Q[i * 3 + 1], bk[i] = -Q[i * 3 + 2];
+    Normalize(bk);
+    Cross(up, bk, rt);
+    Normalize(rt);
+    Cross(bk, rt, up);
+    for (int i = 0; i < 3; i++) turn[i * 3] = rt[i], turn[i * 3 + 1] = up[i], turn[i * 3 + 2] = bk[i];
     {
         std::lock_guard lock(g_scope_lock);
         std::memcpy(g_scope_fit, fit, sizeof(fit));

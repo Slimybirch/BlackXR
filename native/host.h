@@ -26,6 +26,7 @@ bool Foreground();
 uint32_t SurfaceEpoch();
 // the game thread, before a present: returns once the app is in front again
 void WaitForeground();
+bool WaitForeground(uint32_t ms);  // or this long: false, still not in front
 // the window's size in pixels
 void WindowPixels(int& w, int& h);
 
@@ -36,14 +37,14 @@ namespace dynres {
 uint32_t Percent();  // the render resolution in use, percent of the screen's: RENDER RESOLUTION's while it is off
 void Frame();        // vulkan thread, each present
 bool On();           // it's following the frame rate (DYNAMIC RESOLUTION, or in vr DYNAMIC RESOLUTION)
-bool AltEyes();      // vr: the eyes drawn in turns now (EYES DRAWN)
 }  // namespace dynres
 
 // the frame's measures (vulkan.cpp), the vulkan thread's
 namespace perf {
 bool Governed();  // the resolution goes by them (the Quest)
+bool Threads();   // threads marked and ordered for the headset (Android, Lean 'm')
+int TitleThread();  // the game's thread id, 0 before its first present (Android)
 bool Take(float& gpu, float& cpu);  // ms a frame since the last call: the gpu's, the render thread's cpu; false: too few
-float EyesDrawn();  // a frame since the last call, 1 (in turns) to 2
 }  // namespace perf
 
 // controllers through SDL (input.cpp): the main thread hands over their plug events
