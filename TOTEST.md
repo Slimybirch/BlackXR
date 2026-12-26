@@ -12,6 +12,11 @@ fixed, its line here gets `retest N` in its parenthesis (e.g. `(confirm; retest 
 Checked here (`- [x]`) means confirmed and left out of the card. Lines must stay one item each.
 
 ## Newest first (user 2026-12-01: reordered, most recent to oldest)
+- [ ] Melee on an enemy: a clean hit sound, no static (confirm)
+- [ ] Melee with the Uzi or the AK breaks windows, crates and shelves of things; a wall takes a mark (auto: vr_melee_strike) (confirm)
+- [ ] Pausing with the Walther or the RPG in hand: no scope, nor the next time the Walther is grabbed (confirm)
+- [ ] Shooting range: the score line is whole and easy to read (confirm)
+- [ ] Shooting range: spare ammo runs down, then fills up again; the shotgun takes shells by hand (confirm)
 - [ ] Shooting range: the car in the middle, behind the first targets, is gone, and shots go through where it stood (confirm)
 - [ ] Shooting range: the steel rings with your own metal hits: higher on the head, lower on the body, the small targets higher than the big, quieter the further off; 50 m still heard, a burst and a shotgun sound right (confirm)
 - [ ] Shooting range: the tables, the gun wall and the concrete walls are solid, and you can't get into the range (confirm)

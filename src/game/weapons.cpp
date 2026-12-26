@@ -1248,8 +1248,9 @@ uint64_t RackLoose() {
             out |= uint64_t(1) << i;
     return out;
 }
-// the spare rounds of the gun in hand (and its launcher's) never under four magazines: the controller's reserves
-// (+0xFC, a word a kind), which a reload takes from; the magazine still runs dry
+// the range's rounds: the magazine holds what it should (the rack's drop put its 300 in it: never empty, and a shotgun
+// took no shell, "waiting 292 of 8", user 2026-12-25) and the spares (the controller's reserves, +0xFC, a word a kind)
+// run down to a magazine's worth, then are four magazines again
 void RackSpares() {
     const uint32_t gun = HeldWeapon(), pool = gun ? R32(gun + 0xFC) : 0;
     if (!pool) return;
@@ -1259,7 +1260,12 @@ void RackSpares() {
         const uint32_t size = R32(kind + 0x60);
         if (size == 0 || size >= 1000) continue;
         uint16_t& spare = G<uint16_t>(pool + R32(kind + 0x64) * 2);
-        spare = uint16_t(std::max<uint32_t>(spare, std::max(size * 4, 12u)));
+        const uint32_t full = std::max(size * 4, 12u);
+        if (at == 0xF4u && G<uint16_t>(ammo + 0x18) > size + 1) {
+            LOGR("range: %s's magazine %u rounds, made %u", HeldCode().c_str(), uint32_t(G<uint16_t>(ammo + 0x18)), size);
+            G<uint16_t>(ammo + 0x18) = uint16_t(size);
+        }
+        if (spare > full || spare < size || !spare) spare = uint16_t(full);
     }
 }
 void RackClear(int i) {  // gone, as one taken is

@@ -1,0 +1,5 @@
+- Melee no longer makes a burst of static when it lands.
+- Melee by hand breaks windows, crates and other things a bullet would break.
+- The scope no longer comes up when you pause with the Walther or the RPG in hand.
+- Shooting range: the score line fits its box.
+- Shooting range: guns hold their real magazine and spare ammo runs down before it's refilled, so the shotgun can be reloaded.

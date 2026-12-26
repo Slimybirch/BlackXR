@@ -1040,6 +1040,8 @@ bool HeadAngles(float& yaw, float& pitch) {
     pitch = g_head_pitch.load(std::memory_order_relaxed);
     return true;
 }
+std::atomic<uint32_t> g_score_w{0};  // SetScoreWidth
+void SetScoreWidth(uint32_t w) { g_score_w.store(w, std::memory_order_relaxed); }
 std::atomic<bool> g_dollar{false};
 void SetDollar(bool on) { g_dollar.store(on, std::memory_order_relaxed); }
 void SetDevView(bool on, float yaw, float pitch) {
@@ -1558,11 +1560,14 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
                                                0.5f * (a.position.z + b.position.z) + o.z}};
             };
             strip.pose = at(0, kUp);
-            strip.subImage.imageRect = {{0, int32_t(kScoreY)}, {int32_t(kScoreW), int32_t(kScoreH)}};
-            strip.size = {kWidth, kWidth * kScoreH / kScoreW};
+            const uint32_t long_w = g_score_w.load(std::memory_order_relaxed), sw = long_w ? long_w : kScoreW;
+            const float per = kWidth / kScoreW * (long_w ? kScoreLong : 1.0f);  // metres a pixel
+            strip.subImage.imageRect = {{0, int32_t(kScoreY)}, {int32_t(sw), int32_t(kScoreH)}};
+            strip.size = {per * sw, per * kScoreH};
             lives.pose = at(kLivesLeft, kLivesUp);
             lives.subImage.imageRect = {{int32_t(kLivesX), int32_t(kScoreY)}, {int32_t(kLivesW), int32_t(kScoreH)}};
             lives.size = {kLivesWidth, kLivesWidth * kScoreH / kLivesW};
+            if (long_w) lives.size = {};
             if (g_dollar.load(std::memory_order_relaxed)) {
                 // (the banks in the game's fonts, ons_hud.cpp: the strips off, the dollar left of the cash, the hud's
                 // 285,44 in the top middle's item, grown 1.25 and pulled: as big as the grenade icon, 0.072 m)

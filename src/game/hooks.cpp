@@ -683,6 +683,12 @@ X86_EXTERN_FUNC(__imp__sub_001EEFD0);
 X86_FUNC(sub_001EEFD0) {
     uint32_t weapon = R32(ctx.esp + 4);
     game::VrLogicTick();  // the game's logic ran (none while it's paused: the renderer fixes the pause menu's plane)
+    // vr: a gun with a scope of the game's (the Walther, the RPG) never takes its own aim (its zoom and flat scope): the right stick's click toggles it, and
+    // pcvr's pause is both sticks clicked (user 2026-12-25: the scope up over the pause menu, and on the first Walther
+    // taken after a pause with another gun, the aim left on)
+    if (stereo::Eyes() == 2 && R32(weapon + kWeaponOwner) == Player())
+        if (const uint32_t data = R32(weapon + kWeaponData), control = R32(Player() + 0x324); data && control && (G<uint8_t>(data + 0xC0) || G<uint8_t>(data + 0xC5)))
+            G<uint8_t>(control + 0x45) = 0, ctx.eax &= ~0xFFu;  // (al: the aim wanted this tick)
     // phase 5: reloading by hand: every way the game starts a reload (0x1EF4D7, FUN_001BB340 at 0x1BB35E, both
     // called from in here) needs reserve rounds, so the player's gun shows none while this runs; the reserve comes
     // back after, with whatever the call added (a pickup)

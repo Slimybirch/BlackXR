@@ -25,7 +25,7 @@ bool RackHolds(int rec, const float* m);  // still there and not taken: held to 
 uint64_t RackLoose();   // the guns lying about, a bit a pickup
 void RackClear(int rec);
 void RackReclaim();      // the gone pickups' records made free again
-void RackSpares();       // the gun in hand's spare rounds topped up
+void RackSpares();       // the gun in hand's magazine and spare rounds kept in bounds
 std::vector<std::string> RackCodes();     // the level's table of guns
 }  // namespace weapons
 

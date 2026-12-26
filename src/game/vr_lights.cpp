@@ -253,6 +253,11 @@ X86_EXTERN_FUNC(__imp__sub_001E0970);
 X86_FUNC(sub_001E0970) {
     const uint32_t at = R32(ctx.esp + 8);
     const float r = ctx.xmm[2].f[0];
+    // (kind 0x0D: the melee's, 0x1E2F2D: no explosion, no light)
+    if (ctx.eax == 0x0D) {
+        __imp__sub_001E0970(ctx, base);
+        return;
+    }
     // (the shooting range's cars: the place put back after, it may be the level's own data)
     float was[3];
     if (at) std::memcpy(was, &G<float>(at), sizeof was);

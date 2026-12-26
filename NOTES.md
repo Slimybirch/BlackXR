@@ -5469,3 +5469,23 @@ objects of build-steamframe. Never run: no device.
   `rangeobjects bang <x y z> [part] [volume]`, `rangeobjects quiet <0|1>` (only our own sounds).
 - The level's car at (-68.78, 29.91), behind the first targets: taken away (user), made again 200 m under the street (range_props.cpp LevelCars, `away`);
   its collision goes with it. Four of the level's explode, and our two.
+
+## Melee's static and what it breaks, the scope on pause, the range's ammo and score line (2026-12-25, after v0.10.0)
+
+- **Static on every melee hit** (since v0.7.0): Sound\Banks\Anim.awd is 16-bit PCM, not Xbox ADPCM. A wave entry's word at +8 is its kind: 1 PCM (all of
+  this bank), 4 ADPCM (the guns' .wdd). MeleeSound now uses CuePcm. Found by decoding the bank both ways: read as ADPCM half the block headers are nonsense.
+- The user's log: 14 swings in Naszran Town, all noticed, no enemy alive or the nearest 104-113 m off. Nothing else took a hit since the gesture stopped pressing B.
+- `0x1E2D80` (esi the gun, plain ret): the game's strike at the end of the player's melee clip (from the event 0x1E89A5): from the eye (+0x100) along the
+  forward (+0xF0) a sweep of characters (0xCC1F0, callback 0x1B5540), a line test, mark and sound 0x146260, alert 0x1C2880, then the blast 0x1E0970 of
+  kind 0x0D (200, 1.5 m). 0x1CD7A0 (the blast on one entity) gives kind 0x0D only to entities of kind 0 (+0xC4), never props (3, 4, 7).
+- Props' TakeDamage: vtable +0x20, the arguments of the characters' (0x1E8D80 kind 3, 0x1E5710 kind 4). Kind 3: health a float at +0x1A0, state +0x1A4;
+  kind 4: +0x1A0 a list by part, 12 bytes each (health, state). A state's rules: [+0x118]+0x48 + state*0xD0, +0x58: bits 8 and 1 = the player's shots break it.
+- A swing that meets no enemy: five lines (0x1DAFF0, 0x47, the player passed through; without that it meets the player's own body) from the eyes past the
+  hand, 14 cm to each side; a prop takes the held gun's shot (100), the level the game's strike. Simulator, mission 0: each pane touched broke (rules 013F);
+  the museum's exhibits (rules 00B1) take neither melee nor bullets. Not seen in a headset.
+- **Scope on pause**: PCVR pauses with both sticks clicked, and the right one's click toggles the game's aim ([player+0x324]+0x45, in al into 0x1EEFD0). Cleared
+  there, and in al, while a gun with a scope is held (weapon data +0xC0; +0xC5 the RPG's optic). Controller: +0x105 aiming in, 0x1BB110 the state 0x13.
+- **Range ammo**: the pickup 0x1E0EB0's last argument (300) goes to the magazine (+0x18): cut to the gun's size (RackSpares), spares full at four
+  magazines, filled again below one. RM1 seen: 8, one shot 7 and the pump, 32 spare. A shell loaded by hand there: not seen.
+- **Score line**: the strip is as wide as its text (xr.h SetScoreWidth, kScoreMaxW 1440, kScoreLong 0.72 m).
+- Dev: `props <n> shot` lists only what the player's bullets break.

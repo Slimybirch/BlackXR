@@ -1599,7 +1599,7 @@ bool VrPlayerWorld(float* eye, float* fwd, float* floor_y);  // vr_gun.cpp
 void TestEvent(const std::string& name);                // vr_totest.cpp
 }
 namespace weapons { bool DiscFile(const std::string& path, std::vector<uint8_t>& out); }  // weapons.cpp
-namespace sound { void CueAdpcm(const uint8_t* p, uint32_t len, uint32_t rate, float gain); }  // mixer.cpp
+namespace sound { void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain, float l, float r); }  // mixer.cpp
 
 namespace coop::world {
 
@@ -1608,7 +1608,7 @@ namespace coop::world {
 // hand within kReach takes the game's melee hit 0x1DFA90 (as a B press's), along the hand's way; the frame of play's
 // bullet step (0x1E28C0) calls this
 // the game's own melee sound, "meleeGun" in the character foley bank Sound\Banks\Anim.awd (its entries as a gun's
-// .db: 0x0043CDC0, +4 the rate, +12 the adpcm bytes, +0x40 their place in the file, +0x60 the name), read once
+// .db: 0x0043CDC0, +4 the rate, +8 the kind (1 16-bit pcm, all of this bank; the guns' banks 4, adpcm), +12 the bytes, +0x40 their place in the file, +0x60 the name), read once
 void MeleeSound() {
     static std::vector<uint8_t> awd;
     static uint32_t at = 0, len = 0, rate = 0;
@@ -1623,17 +1623,18 @@ void MeleeSound() {
                 std::memcpy(&rate, &awd[o + 4], 4);
                 std::memcpy(&len, &awd[o + 12], 4);
                 std::memcpy(&at, &awd[o + 0x40], 4);
-                len -= len % 36;
+                len &= ~1u;
                 if (uint64_t(at) + len > awd.size()) len = 0;
                 break;
             }
         LOGR("vr melee: the game's meleeGun sound %s (%u bytes at %u Hz)", len ? "found" : "not found", len, rate);
     }
-    if (len) sound::CueAdpcm(awd.data() + at, len, rate, 0.9f);
+    // (user 2026-12-25: static with every melee: the pcm was decoded as adpcm)
+    if (len) sound::CuePcm(reinterpret_cast<const int16_t*>(awd.data() + at), len / 2, rate, 0.9f, 1.0f, 1.0f);
 }
 
 // nothing of the static world between (the line test 0x1DAFF0, as onslaught.cpp's ClearLine)
-bool MeleeClear(X86Context& ctx, const float* from, const float* to) {
+bool MeleeClear(X86Context& ctx, const float* from, const float* to, uint32_t what = 1, uint32_t* hit = nullptr) {
     static uint32_t buf = 0;
     if (!buf) buf = mem::AllocSystem(256, 16);
     std::memset(HostPtr(buf), 0, 256);
@@ -1641,7 +1642,49 @@ bool MeleeClear(X86Context& ctx, const float* from, const float* to) {
     std::memcpy(HostPtr(buf + 16), to, 12);
     static constexpr hle::Map kMap =
         hle::Make({hle::eax, hle::ecx, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack});
-    return !(hle::Call(ctx, 0x1DAFF0, kMap, {buf, buf + 16, R32(kWorld), 1, 0, 0, buf + 32}) & 0xFF);
+    if (hit) *hit = buf + 32;
+    return !(hle::Call(ctx, 0x1DAFF0, kMap, {buf, buf + 16, R32(kWorld), what, what == 1 ? 0 : Player(), what == 1 ? 0u : 1u, buf + 32}) & 0xFF);
+}
+
+// the game's own strike at the end of its melee clip (0x1E2D80, esi the gun): from the eye along the view, the mark and
+// sound where it lands and its blast of kind 0x0D within 1.5 m, which 0x1CD7A0 gives only to the entities of kind 0 (panes).
+// Made from the hand along its way instead: the player's axes and eye (+0xD0..+0x10F) swapped for the call. Props (kinds 3,
+// 4, 7: crates, doors, cabinets) the game's melee never broke: here one touched takes a shot of the gun in hand's (their
+// TakeDamage, vtable +0x20, by its rules for that gun: a door for explosives stays)
+void MeleeStrike(X86Context& ctx, const float* at, const float* way, uint32_t rec) {
+    const uint32_t me = Player(), gun = R32(me + 0x29C);
+    if (!gun) return;
+    float was[16], m[16] = {};
+    std::memcpy(was, HostPtr(me + 0xD0), 64);
+    std::memcpy(m, was, 64);
+    float r[3] = {way[2], 0, -way[0]};
+    const float l = std::sqrt(r[0] * r[0] + r[2] * r[2]);
+    if (l > 1e-3f) {
+        for (float& x : r) x /= l;
+        const float u[3] = {way[1] * r[2] - way[2] * r[1], way[2] * r[0] - way[0] * r[2], way[0] * r[1] - way[1] * r[0]};
+        for (int i = 0; i < 3; i++) m[i] = r[i], m[4 + i] = u[i];
+    }
+    for (int i = 0; i < 3; i++) m[8 + i] = way[i], m[12 + i] = at[i];
+    std::memcpy(HostPtr(me + 0xD0), m, 64);
+    static constexpr hle::Map kStrikeMap = hle::Make({hle::esi});
+    hle::Call(ctx, 0x1E2D80, kStrikeMap, {gun});
+    std::memcpy(HostPtr(me + 0xD0), was, 64);
+    const uint32_t what = R32(rec + 0x24), kind = what ? R32(what + 0xC4) : 0;
+    if (kind != 3 && kind != 4 && kind != 7) return;
+    if (!g_dir) g_dir = mem::AllocSystem(16, 16);
+    const float dir[4] = {way[0], way[1], way[2], 0};
+    std::memcpy(HostPtr(g_dir), dir, 16);
+    static constexpr hle::Map kHitMap = hle::Make({hle::ecx, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack});
+    // what it takes: its state's rules +0x58 (8 and 1: the player's shots). Kind 3 holds its health and state itself
+    // (+0x1A0, +0x1A4), kind 4 by part (+0x1A0 a list of 12 bytes each)
+    if (kind != 7) {
+        const uint32_t part = G<uint8_t>(rec + 0x2C), hp = kind == 3 ? what + 0x1A0 : R32(what + 0x1A0) + part * 12;
+        const uint32_t state = R32(hp + 4), data = R32(what + 0x118);
+        LOGR("vr melee: its part %u, state %d, rules %04X, health %.1f", part, int(state),
+             state != ~0u && data ? G<uint16_t>(R32(data + 0x48) + state * 0xD0 + 0x58) : 0, G<float>(hp));
+    }
+    hle::Call(ctx, R32(R32(what) + 0x20), kHitMap,
+              {what, rec, g_dir, std::bit_cast<uint32_t>(100.0f), G<uint8_t>(rec + 0x2C), G<uint8_t>(gun), me, 0});
 }
 
 // (user 2026-12-23: melee never hit. It was tried once, as the hand reached its speed, still by the body, and only within
@@ -1702,7 +1745,32 @@ void HandMelee(X86Context& ctx) {
         }
         best_d = d, best = n.ch;
     }
-    if (!best) return;
+    if (!best) {
+        // no enemy: a door, a pane, a crate or a wall in the swing's way (user 2026-12-25: nothing there took a swing
+        // since the gesture stopped pressing B)
+        const float tip[3] = {at[0] + way[0] * on, at[1] + way[1] * on, at[2] + way[2] * on};
+        // five lines a frame of the swing, as wide as a gun (kWide): the first thing met, else the level on the middle one
+        constexpr float kWide = 0.14f;
+        const float fl = std::max(std::hypot(way[0], way[2]), 1e-3f), side[3] = {way[2] / fl, 0, -way[0] / fl};
+        const float spread[6][2] = {{0, 0}, {kWide, 0}, {-kWide, 0}, {0, kWide}, {0, -kWide}, {0, 0}};
+        uint32_t rec = 0, what = 0, kind = 0;
+        bool met = false;
+        for (int i = 0; i < 6 && !what; i++) {
+            const float to[3] = {tip[0] + side[0] * spread[i][0], tip[1] + spread[i][1], tip[2] + side[2] * spread[i][0]};
+            met = !MeleeClear(ctx, eye, to, 0x47, &rec);
+            what = met ? R32(rec + 0x24) : 0;
+            kind = what ? R32(what + 0xC4) : 0;
+            if (kind == 1 || kind == 2) return;  // (one of the team, or a body)
+        }
+        if (!met) return;
+        LOGR("vr melee: %s hand, a strike at %.1f %.1f %.1f on %s (kind %u)", which, G<float>(rec), G<float>(rec + 4),
+             G<float>(rec + 8), what ? "a thing" : "the level", kind);
+        h = -1;
+        MeleeStrike(ctx, at, way, rec);
+        MeleeSound();
+        game::TestEvent("vr_melee_strike");
+        return;
+    }
     LOGR("vr melee: %s hand, a hit (%.2f m off the swing, %lld ms into it)", which, best_d,
          (long long)(now - (until - kSwingMs)));
     h = -1;  // one enemy a swing

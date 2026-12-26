@@ -335,7 +335,7 @@ std::string Triggers(bool all, bool units = false) {
 }
 
 // the loaded units' kind 3 and kind 4 props nearest the eye: id, kind, state, health, where (their matrix row +0xA0)
-std::string Props(int max) {
+std::string Props(int max, bool shot) {  // (shot: only what the player's bullets break, its state's rules 8 and 1)
     uint32_t world = R32(kWorld);
     if (!world) return "none";
     const float* eye = &G<float>(Player() + kPlayerEye);
@@ -358,6 +358,9 @@ std::string Props(int max) {
                 float d[3] = {pos[0] - eye[0], pos[1] - eye[1], pos[2] - eye[2]};
                 float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 int state = kind == 3 ? int(int32_t(R32(p + 0x1A4))) : int(int32_t(R32(R32(p + 0x1A0) + 4)));
+                const uint32_t data = R32(p + 0x118);
+                const uint16_t rules = state >= 0 && data ? G<uint16_t>(R32(data + 0x48) + uint32_t(state) * 0xD0 + 0x58) : 0;
+                if (shot && (rules & 9) != 9) continue;
                 float hp = kind == 3 ? G<float>(p + 0x1A0) : G<float>(R32(p + 0x1A0));
                 std::snprintf(buf, sizeof buf, "%08X%08X k%u u%u state=%d hp=%.0f at=%.1f,%.1f,%.1f d=%.1f\n", R32(p + 0x0C),
                               R32(p + 0x08), kind, slot, state, double(hp), double(pos[0]), double(pos[1]),
@@ -603,7 +606,7 @@ std::string Run(const std::string& line) {
         return result.empty() ? "none" : result;
     }
     if (c == "triggers") return Triggers(a.size() > 1 && (a[1] == "all" || a[1] == "units"), a.size() > 1 && a[1] == "units");
-    if (c == "props") return Props(std::clamp(a.size() > 1 ? std::atoi(a[1].c_str()) : 12, 1, 60));
+    if (c == "props") return Props(std::clamp(a.size() > 1 ? std::atoi(a[1].c_str()) : 12, 1, 60), a.size() > 2 && a[2] == "shot");
     if (c == "stand") {
         // stand <list.index | id hex> [frames]
         if (a.size() < 2) return "error stand <list.index|id> [frames]";

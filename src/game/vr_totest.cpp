@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include "common/options.h"
 #include "core/log.h"
 #include "game/onslaught.h"
+#include "game/range.h"
 #include <cfloat>
 #include "game/vr_totest_md.h"  // generated from TOTEST.md (tools/embed.py)
 #include "xr.h"
@@ -240,7 +242,16 @@ void DrawScore() {
     }
     std::string score, award;
     OnslaughtScoreLine(score, award);
-    const float W = float(xr::kScoreW), H = float(xr::kScoreH);
+    const float H = float(xr::kScoreH);
+    float W = float(xr::kScoreW);
+    if (range::Active()) {
+        // (user 2026-12-25: the range's line cut off at both ends)
+        ImFont* font = ImGui::GetFont();
+        W = std::min(float(xr::kScoreMaxW), std::ceil(font->CalcTextSizeA(54.0f, FLT_MAX, 0, score.c_str()).x + 48));
+        xr::SetScoreWidth(uint32_t(W));
+    } else {
+        xr::SetScoreWidth(0);
+    }
     ImGui::SetNextWindowPos(ImVec2(0, float(xr::kScoreY)));
     ImGui::SetNextWindowSize(ImVec2(W, H));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18.0f);

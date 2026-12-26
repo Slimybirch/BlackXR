@@ -135,6 +135,11 @@ void SetIcons(const float (*at)[3], const float* size);
 // onslaught's score (vr_totest.cpp): a strip drawn by imgui into the same swapchain at (0, kScoreY), kScoreW x kScoreH,
 // in the card's pass; EndFrame (score) shows it head-locked at the hud's top middle, between health and ammo
 constexpr uint32_t kScoreY = 870, kScoreW = 640, kScoreH = 120;
+// the shooting range's longer line: a strip as wide as it needs (to kScoreMaxW), shown at kScoreLong the size (no lives
+// beside it then); 0 the usual one
+constexpr uint32_t kScoreMaxW = 1440;
+constexpr float kScoreLong = 0.72f;
+void SetScoreWidth(uint32_t w);
 // and its lives (user 2026-12-10) beside it in the swapchain, shown under the hud's health
 constexpr uint32_t kLivesX = 660, kLivesW = 320;
 // the cash's green dollar (vr_totest.cpp, from the user's picture) at (kDollarX, 0), kDollarPx square, in the card's
