@@ -418,6 +418,14 @@ bool OffHandOnGun(V at, const PartnerGun& g, Mat& hold, V& back) {
     return true;
 }
 
+// how far the body's moved so its eye is over the partner's
+struct BodyShift {
+    V v{0, 0, 0};
+    int64_t at = 0;
+};
+BodyShift g_shift[coop::kMaxPlayers];
+constexpr float kShiftMs = 150, kShiftMost = 0.6f;
+
 void PartnerArms(uint32_t ch, uint32_t pose, int player) {
     int parent[128], count = 0;
     if (!Skeleton(pose, parent, count)) {
@@ -442,9 +450,26 @@ void PartnerArms(uint32_t ch, uint32_t pose, int player) {
             shift = Sub(body_eye, model(eye));
             static int told = 0;
             if (told++ < 3)
-                LOGR("coop: the partner's eye %.2f m over its feet, the body's %.2f: its hands moved %.2f m up", double(model(eye).y),
-                     double(body_eye.y), double(shift.y));
+                LOGR("coop: the partner's eye %.2f m over its feet, the body's %.2f: its hands moved %.2f m up, the body %.2f m level",
+                     double(model(eye).y), double(body_eye.y), double(shift.y), double(std::hypot(shift.x, shift.z)));
         }
+    }
+    // the body is stood on the partner's feet, but its stances lean: aiming, its eye is some 23 cm from over them, and the
+    // hands and the gun went with it. The whole body goes back under the partner's real eye instead, and the hands stay
+    // level where they really are (only the height is still the body's). Eased, so a step's sway stays in the body and
+    // not in its feet
+    {
+        BodyShift& s = g_shift[player];
+        V want{-shift.x, 0, -shift.z};
+        if (const float l = Len(want); l > kShiftMost) want = Mul(want, kShiftMost / l);
+        const float dt = float(std::min<int64_t>(now - s.at, 250));
+        s.v = s.at && now - s.at < 1000 ? Add(s.v, Mul(Sub(want, s.v), 1 - std::exp(-dt / kShiftMs))) : want;
+        s.at = now;
+        for (int b = 0; b < count; b++) {
+            G<float>(bones + uint32_t(b) * 64 + 48) += s.v.x;
+            G<float>(bones + uint32_t(b) * 64 + 56) += s.v.z;
+        }
+        shift.x = shift.z = 0;
     }
     PartnerGun& pg = g_guns[player];
     pg.ok = false;
@@ -597,9 +622,20 @@ X86_FUNC(sub_00097410) {
     Pose(ch, pose);
 }
 
+namespace game {
+// a place on the partner's gun as it's drawn (attachment 0's world rows +0x40), in the world; false: none drawn by us
+bool PartnerGunPoint(int player, const float on[3], float out[3]) {
+    if (player < 0 || player >= coop::kMaxPlayers || !g_guns[player].ok) return false;
+    coop::PartnerScope scope(player);
+    const uint32_t ch = coop::npcs::Body(), anim = ch ? R32(ch + kCharAnim) : 0, at = anim ? R32(anim + 0x30) : 0;
+    if (!at) return false;
+    const V p = Add(Add(Row(at + 0x40, 3), Mul(Row(at + 0x40, 0), on[0])), Add(Mul(Row(at + 0x40, 1), on[1]), Mul(Row(at + 0x40, 2), on[2])));
+    out[0] = p.x, out[1] = p.y, out[2] = p.z;
+    return std::isfinite(p.x + p.y + p.z);
+}
+
 // tests (coop_control.cpp gunstate): the partner's body as drawn: its matrix, its eye's place, the joints of both arms
 // (model space), its gun's matrix (slot 0: model space and world) and the gun model
-namespace game {
 std::string DevPartnerGun() {
     std::string s;
     char b[1600];

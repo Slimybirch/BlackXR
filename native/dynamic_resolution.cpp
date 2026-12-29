@@ -97,6 +97,9 @@ void Frame() {
         g_changed = now;
         Restart(now);
     }
+    // the headset's own menu, message or boundary over the game: it slows the frames then, whatever they cost (the user's
+    // run, 2026-12-27: 28 fps for 6 s with the gpu at 12 ms, and the resolution lowered for it). Not measured, nor just after
+    if (Vr() && !xr::Focused()) Restart(now + kSettle);
     // the panel open, or a frame that waited on a load or the background: no measure of the game's frame rate
     if (app::MenuOpen() || since > kHitch || now < g_start) {
         Restart(std::max(now, g_start));

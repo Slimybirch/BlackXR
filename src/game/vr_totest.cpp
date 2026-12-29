@@ -223,23 +223,10 @@ void DrawTip() {
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar(2);
 }
-// onslaught's score strip (xr.cpp shows it at the hud's top middle): the score and cash, white on a dark band, the
+// onslaught's score strip (xr.cpp shows it at the hud's top middle): the score, white on a dark band, the
 // last award ("+200 HEADSHOT") in amber beside it for a moment
 void DrawScore() {
-    xr::SetDollar(false);
     if (!xr::Stereo() || !OnslaughtScoreWanted()) return;
-    if (OnslaughtGameFont()) {
-        // the banks are the game's (ons_hud.cpp): only the cash's green dollar, from the user's picture
-        if (!OnslaughtCash()) return;
-        // (user 2026-12-10: the "$" of the first strips, a little bigger, green; the picture's one dropped)
-        ImDrawList* dl = ImGui::GetForegroundDrawList();
-        ImFont* font = ImGui::GetFont();
-        const float px = float(xr::kDollarPx);
-        const ImVec2 ts = font->CalcTextSizeA(px, FLT_MAX, 0, "$");
-        dl->AddText(font, px, ImVec2(xr::kDollarX + (px - ts.x) / 2, (px - ts.y) / 2), IM_COL32(70, 220, 90, 255), "$");
-        xr::SetDollar(true);
-        return;
-    }
     std::string score, award;
     OnslaughtScoreLine(score, award);
     const float H = float(xr::kScoreH);

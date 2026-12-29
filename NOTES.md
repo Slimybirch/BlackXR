@@ -5489,3 +5489,181 @@ objects of build-steamframe. Never run: no device.
   magazines, filled again below one. RM1 seen: 8, one shot 7 and the pump, 32 spare. A shell loaded by hand there: not seen.
 - **Score line**: the strip is as wide as its text (xr.h SetScoreWidth, kScoreMaxW 1440, kScoreLong 0.72 m).
 - Dev: `props <n> shot` lists only what the player's bullets break.
+
+## 2026-12-26: Co-op measured, a Quest 3 (v0.10.1) joined to a PC host in the simulator
+- How: `--coop-port` is also the host's port for a joining copy (`--join` takes no port). `gunstate` and `npcs` over both controls, the shooter's real eye, feet, grip and
+  muzzle against the other copy's drawn body; dev_hits logs each bullet's hit (whose, part, type, worth, health). A flat copy ignores `view`.
+- **Partner's body** (vr_ally_arms.cpp PartnerArms): the feet were right (0.0 cm), its head 15-24 cm and its gun 16-25 cm off, the same both ways. Cause: the aiming
+  stances lean the body's eye (head bone + 0, 9, 9 cm) from over its feet (another stance: 15 cm), and the hands were moved by the whole difference to stay with the head.
+  Now the skeleton's bones go back level so its eye is over the real one (150 ms ease, 0.6 m at most), the hands take the height only. After: head 0-1 cm, gun 0 level,
+  4-6 cm in height as before (12 once with the Uzi), barrel 0 deg, arms reach.
+- **Guest's shotgun**: the same on both: 9 of 9 pellets sent, spawned, the spread (3.5-6 deg), 51 a pellet on a type 36 soldier and 34 on a type 37, the pump. (With the
+  host's INFINITE AMMO on, the host's needs no pump and the guest's does: each copy has its own cheats.) Different: ragdoll::Hit knew only this copy's own player's gun.
+  On the host a guest's pellet (attacker = the partner's body) counted as a soldier's rifle, power 0.8-0.9 at one place; on the guest a host's enemy took no Hit at all
+  (0x1E74B0 returned first): no flinch, and its death fell the "death's way". Now the gun is the bullet's type's ([esp+0x14] of 0x1E74B0, weapons::TypeCode) and a
+  player's hits on another copy's enemies go to Hit too, kept 0.7 s for the kill to come back. Two PC copies: 3 guest kills old, "head/shoulder" there and "death's way"
+  here; 3 new, "shotgun" on both.
+- 0x1E74B0's damage is a table's (0x1CC1A0, by part and weapon type), not its worth argument; an AI victim is hurt only if [attacker+0x324]+0x4D is set.
+- **Others' muzzle flash**: 0x176BD0 puts it on attachment 0 (the gun, world rows +0x40) at a place of the weapon's type, [type entry +8] +0x80 (x y z, read at 0x176D0E
+  and nowhere else). Against the hand's meshes' barrel ends: SMG 0.450 / 0.365, MP1 0.450 / 0.492 (short, not past): both put on the end (weapons.cpp WorldMuzzles, logged
+  a gun a level). Left alone: PST 0.215 / 0.221, SHG 0.720 / 0.705, ASR 0.610 / 0.594, AK1 0.780 / 0.771, SM3 0.400 / 0.377, GK1 0.215 / 0.200, M16 0.800 / 0.807,
+  SNR 0.890 / 0.920, P90 0.340 / 0.375, HVY 1.020 / 0.963, RM1 0.720 / 0.801, BNS 0.610 / 0.781, RPG 1.200 / 0.872, MGN and GRL none (0).
+- A partner's flash was at the sender's real muzzle, 6-7 cm from the gun as drawn: now on the drawn barrel's end (PartnerGunPoint); its bullets still leave from the real one.
+
+## 2026-12-26: MSAA (PCVR, Steam Frame)
+After blackVR's (6e6f829, MIT, Daniele Pusceddu: src/d3d/vulkan.cpp). `anti_aliasing` keeps 0 OFF, 1 FXAA, 2 SSAA 2X; new 3 MSAA 2X, 4 MSAA 4X. On the
+Quest build MsaaWanted is 1, the menu doesn't offer them and a saved 3 or 4 goes back to OFF (game_info.cpp Init).
+- **Targets**: only colour and depth of the guest's frame size are multisampled (EnsureTarget; Image::samples), an eye's and the scope's alike. Whatever
+  reads one takes Flat(t), its one-sample copy in Target::fb: colour resolved, depth its first sample (kDepthMsHlsl), never averaged. Image::flat says the
+  copy still matches; Transition clears it when the image is about to be written, so it is made once a write. 8 a frame seen, both eyes (perf: line).
+- **Pipelines**: PsoKey::msaa (was pad) is 0 at one sample, so the keys and the warm cache with it off are as they were.
+- **Cut-outs**: the shader gives the coverage (CoverageHlsl, SV_Coverage), not the pipeline's alpha to coverage: the game's glow reads the alpha written.
+  The forest's leaves are blended too (src alpha, GREATER 128, depth written), so blended draws count as cut-outs at a reference of 64 up with depth on.
+- **Lighting**: run on the resolved colour it drew bright dotted rims (an edge pixel's sky, lit as the beam before it). Now pslightup runs a sample at a time
+  (#define MS, SV_SampleIndex, feature sampleRateShading) from a multisampled copy of the colour (light_ms_, an eye each) and the multisampled depth; the
+  half-size factor is made as before. dev_lightfull with MSAA still takes the old way (rims).
+- **Cost** (RTX 3060 Ti, simulator, 1440x1080 an eye, lighting held at 3, two runs each; gpu ms off / 2X / 4X / SSAA): forest 3.8 / 4.5 / 5.5 / 9.2; the
+  first level 3.1-3.6 / 4.4 / 4.9 / 8.5. Off against the build before: 3.0-3.4 against 3.0-3.3. The simulator falls to 36 fps from about 5.5 ms on, the old
+  build with a higher resolution as well: its fps say nothing here.
+- **Validation layer**: the same 8 messages (the simulator's swapchain) before and after, with dynamic rendering and with render passes.
+- Dev: `aa <0-4>` in the co-op control, not saved; dev_renderpass takes the render pass way on a driver that has both.
+
+## 2026-12-26: the pause menu alone in the dark (user, as blackVR; built, simulator only)
+
+- vulkan.cpp Present: while `VrPausePage` (vr_body.cpp: a PauseMenu* page up, or what it opened, ConfirmWarning, and the weapons' logic stopped 120 ms) and the
+  world still drawn, the frame goes to the theater screen. `pause_` is set at the end of a present for the next frame, whose draws outside the 2d layer are
+  skipped (`Draw`; still counted in `frame_world_`), so a frame is never shown the wrong way: neither the world on the screen nor an empty eye.
+- The menu gets the hud's gain (kHudGain) there too. The interrogation room stays off for it. `xr::PauseScreen` tells it from the title's menus (VrPad's panel:
+  the CHEATS beside it at the theater's size, no first launch setup, co-op page or update prompt).
+- MissionFailed isn't one: the game runs on behind it, its logic only stopped a moment, the dark screen came for one frame.
+- dev_pauseover: over the frozen level, as before. In the simulator the pause lets go by itself after 3 s or so (known since dev_pause, not new).
+
+## 2026-12-26: Screen shake really off (the default), RECOIL a setting
+- **The old option did nothing** (corrects 2026-12-08): it compared the render view with the player's camera, sent by VrViewUsed in transform 5, but StateRanges
+  (render_thread.cpp) sends the draws' thread transforms 2-4 only: always zeros there, so no correction and no "vr shake:" line ever. Taken out.
+- **The shake**: 0x202080, the camera's shake modifier (vtable 0x28C1A0, slot 0x28C1B0; found from blackVR's hook at 0x2020ED, MIT, Daniele Pusceddu). ecx it: +4 age,
+  +8 length, +0xC strength, +0x10 kind (1-8, jump table 0x202824); [esp+4] the camera's state: +0x10 field of view, +0x20 turn, +0x30 place; [esp+8] the time.
+  0x1F2960 ends it. It comes after the player's own view, so shots never had it.
+- OFF: run on a copy of the state (ages and ends as ever, the camera untouched). ON: its strength x0.88 for the call. Both in hooks.cpp sub_00202080, no recompile.
+- The setting's new key is `screen_shake_on` (false); the old `vr_screen_shake`, saved true, is no longer read, so everyone gets OFF once.
+- **Numbers** (simulator, `explode` ahead, head still; the eye as drawn, dev_shakelog; the same in both eyes): before, whatever the option said, 4.4-4.9 deg at 3 m, 3.9-4.2 at
+  8 m, 2-5 mm; now OFF 0.000 deg, 0.0 mm; ON 4.3-4.6 and 3.6-3.7. The scope's picture: ON 3.9 deg and 31 mm, OFF nothing. The kinds of shake differ a little a blast.
+  Firing the AK: 0.13 deg before, none now. Walking, and a fall of 2.5 m: none, on or off. The gun in the hand stays put in a blast either way.
+- dev_shakelog's g lines are the gun list's matrix, which makes up for the game's gun animation: they move while the gun as drawn doesn't (gunstate's "drawn gun").
+- **RECOIL** (VR SETTINGS, COMFORT; ON by default): the same setting as the cheat NO RECOIL (`no_recoil`), whose rows are gone from both cheats pages; RESTORE DEFAULTS of the
+  cheats leaves it. OFF: hooks.cpp RecoilDecay ends the game's kick (+0x4C4), and VrGunTick's g_kick is 0, so neither the gun nor its line climbs. Held one-handed, barrel up
+  on / off: PST 2.5 / 0 deg, AK1 and M16 9.3 / 0, RM1 kick 8.6 / 0. Kept: flash, haptics (less the little they grow with the kick), slide, spread, one-handed scatter, the
+  rifles' own cones, the game's fire clip (the drawn gun's root 0-4 mm).
+- Dev: `shake <0|1>`, `recoil <0|1>` in the co-op control, not saved; dev_shakelog.
+
+## 2026-12-26: Both eyes in one pass (multiview), after blackVR's; MSAA on the Quest (letters, off until measured there)
+Three new Lean letters (vulkan.cpp, dev_lean holds the letters instead of the default): **b** both eyes in one pass, **z** no needless discard or clip distance,
+**e** MSAA's one-sample copy made as the pass ends. None is on anywhere: without them the path is as it was. To try: dev_lean `sgcdtrvoqwmbze`.
+- **Why blackVR (6e6f829) is smoother on a Quest 3**, from its source: every draw is recorded once for both eyes, over two-layer targets with viewMask 3
+  (ours twice; the right eye's reuse, Lean 'r', still costs 3-4 ms of the render thread); half the renderings, so half the tile loads and stores begun; `discard` only
+  in shaders whose alpha test is on (ours has one in every pixel shader, which delays the depth write till the shader ran). Its default size is the
+  runtime's 1680x1760; no dynamic resolution (each step a hitch), no foveation. It splits the frame as ours does and always stores.
+- **b**: Image::both, two layers: `view` and `attach` hold both, `layer[2]` one each. render_thread.cpp Run: a batch is executed once (stereo::Together), then again for the
+  scope only while one is up, whose targets stay single. Draw makes the matrix for each eye; the push constants are 144 bytes (two matrices and the clip), the range's
+  176. Shaders by text: EyeHlsl picks a position by SV_ViewID (not a matrix: blackVR notes that doesn't compile on the Adreno), BothHlsl reads the eye's layer of a render
+  target; the right eye's way back for the explosion's light and the moon is in fixed-function light 6's slots (lt[42..45]), so a draw using lights 6 or 7 gets neither.
+  VR GRAPHICS' LIGHTING isn't drawn with b (a PC's; b is meant for the Quest). Needs multiview and 176 bytes of push constants, or it stays off and says so.
+- pipelines.keys is "PSY2" once it holds both eyes' pipelines: an older build then ignores it.
+- **e**: want_copy_ remembers which big rendering's colour or depth was read after it, last frame, and has it resolve as it ends (VkRenderingAttachmentInfo; depth and stencil by
+  sample zero). A rendering whose first draw reads the copy resolves into a second one, and the two trade places: into the same one was the validation layer's one complaint.
+- **The passes left, a frame**: 4 big (8 for two eyes before): the world; what's drawn after the game reads its depth; the glow put on; the hud, whose first draw reads the frame. Each
+  break is a read of what was just drawn, the game's own. blackVR has the same.
+- **Simulator** (RTX 3060 Ti, the first level's start, 150%, the Quest's letters, runs in turns, two each): gpu 2.7 -> 1.8 ms (scene 2.1 -> 1.4), the render thread's own
+  part 6.9 -> 5.5 ms, draws 1790 -> 900, big renderings 8 -> 4. With b, z and e MSAA 2X is 1.9 ms, 4X 2.05; without e 2.1 and 2.2, a fifth big rendering and 3 copies.
+  A desktop gpu isn't tiled: what the Quest gains is for the headset to say. Pictures old against new, each eye: 0.01-0.5 of 255 apart, as two runs of one build are.
+- When b (or e) goes on for players: TOTEST lines for the guns, hands, wrist hud, explosions, smoke, scope, range and menus in both eyes, and MSAA 2X and 4X in a big fight.
+- Co-op's name tags are the compositor's own layers: not touched.
+- Merged with the pause menu alone in the dark and the shake: play, pause, return in both eyes right with b z e, MSAA off and 4X, and with them off (simulator).
+
+### Measured on the Quest 3 (2026-12-27, dev_lean letters, a self-running Onslaught fight, 80 s each, cool: 32-40 C, plugged in)
+Medians of 5 s windows; 13.9 ms is 72 fps. Resolution held still.
+
+| run | eyes | fps (lowest) | gpu ms | render cpu ms | p99 frame ms |
+|---|---|---|---|---|---|
+| each eye in turn, 85% (twice) | 1791x1877 | 68.8 / 68.2 (62.0) | 14.1 / 14.3 | 11.8 / 11.9 | 17.0 |
+| one pass (b z e), 85% (twice) | 1791x1877 | 71.8 / 71.8 (68.5) | 12.9 / 12.9 | 9.3 / 9.1 | 14.9 |
+| one pass, 85%, MSAA 2X | 1791x1877 | 57.0 (54.6) | 16.8 | 9.3 | 22.8 |
+| one pass, 85%, MSAA 4X | 1791x1877 | 45.5 (43.0) | 20.9 | 9.7 | 33.2 |
+| one pass, 80% | 1686x1766 | 72.0 (71.8) | 12.1 | 9.3 | 14.5 |
+| one pass, 80%, MSAA 4X | 1686x1766 | 49.5 (44.8) | 19.2 | 9.7 | 29.9 |
+
+- One pass is worth having; MSAA isn't as it stands (4X: scene +6.2 ms, post +1.6). No crashes; nobody has looked at the one-pass picture in a headset yet.
+
+### blackVR's MSAA against ours (2026-12-27, its source 6e6f829 and the user's own session's log and settings on the headset)
+- It ran at MSAA 4X (its default), 1680x1760, 72 Hz asked for by nobody, sustained high clocks as ours; no dynamic resolution, no foveation. Its log has no frame rate (XBE_PERF only, an environment variable): how fast it really ran isn't known. The headset's own logcat line a second (VrApi: FPS=, clocks, App=) can tell, for any app.
+- Same method as ours: samples stored and loaded at every rendering, always STORE, a one-sample copy for readers; it resolves apart (vkCmdResolveImage, a depth pass), ours as the pass ends. Cut-outs by the pipeline's alpha to coverage, ours by SV_Coverage. No trick there to take.
+- The user's last session on our old drawing (settings backup's black.log) dipped to 35-50 fps with the render thread at 18-21 ms and the gpu at 16, 37 small renderings and 2500 draws: a third view, likely the scope's.
+- Idea for cheaper MSAA: the glow and the hud on the one-sample picture (post is 0.6 -> 2.2 ms at 4X), so only the world's renderings carry samples.
+
+### Measured: blackVR against ours, the user playing the first mission in both (2026-12-27, VrApi's line a second)
+Ours: one pass, 80% (1686x1766), MSAA 4X, no dynamic resolution. blackVR: its defaults, 1680x1760, MSAA 4X. Both at cpu 2208, gpu 640 MHz, 41-44 C, gpu 96% busy: gpu bound.
+- ours secs 308 fps mean 51.9 median 51 worst tenth 44 lowest 33 at 70+: 1% under 50: 38% app 17.0 tw 1.03 layers 2 stale/s 25 longest freeze median 2 max 12 app+tw 18.1
+- blackVR secs 357 fps mean 58.5 median 57 worst tenth 47 lowest 34 at 70+: 17% under 50: 16% app 15.4 tw 0.68 layers 1 stale/s 17 longest freeze median 2 max 96 app+tw 16.1
+
+### Closing the 2 ms to blackVR (2026-12-27; Lean 'i' and 'n', on by default on the Quest with b z e; not measured on a headset yet)
+- The compositor had 2 layers of ours to blackVR's 1 (VrApi LCnt, its own time 1.03 against 0.68 ms). The second was the body's icons (vr_icons.cpp): the 1920x1080 card picture drawn and handed over each frame for one or two icons.
+- **i**: the card's imgui is laid out first and hashed (UiHash); the same as last time, and nothing is acquired, drawn or released: a quad shows its swapchain's last released picture. Again once in 72 frames, after the theater screen (same swapchain) and after a new swapchain (xr::ScreenMade). An icon neither eye sees isn't sent (xr.cpp InView, a quarter of a tangent to spare). In Onslaught the cash's "$" keeps one layer up.
+- **n**: a big rendering whose depth the game has cleared whole before any use for 60 frames running isn't stored (depth_idle_); anything that wants it after all finds it far, and the count starts again. In practice the frame's last one, the gun and the hud.
+- Log: a "passes:" line every 5 s, each big rendering's gpu ms in order, the layers' picture and how often it was drawn, depths not stored. "headset" is the eyes' copies alone now.
+- Simulator, the Quest's letters: layers' picture 1.00 -> 0.01 a frame, 0.7 depths a frame not stored, pictures alike in both eyes, pausing and coming back too; validation layer: the 8 known messages.
+- Onslaught's hud (user 2026-12-27): the cash and its "$" layer gone, the score alone, centred on the hud's 320 by its digits (ons_hud.cpp); cash is still earned and shown in the store. So Onslaught too sends no strip layer once the hud's fonts are borrowed
+- Measured on the Quest (2026-12-27, Onslaught, 85%, MSAA off, 80 s each, 28 to 38 C, no crash), gpu ms: bze 13.1, 13.1; + i 12.7 (another run 13.8, slower in every rendering from start to end, cause unknown); + i n 12.7, 12.7. So i saves 0.4 (the layers' picture 0.35 -> 0.01; the compositor's own saving not recorded), **n nothing: off by default**. All about 72 fps, dips to 63..68 for 5 s with enemies near (draws 800 -> 820..870), with and without n
+- Where the 12.7 goes: the world 7.5, glow 0.7 + 0.6, gun and hud 1.3 (these with the small ones in between: scene 9.5, post 0.6, small 0.3), the copy to the two eyes 1.8
+
+### Anisotropic filtering on the Quest, measured (2026-12-27; user: is blackVR's distance crisper for its ambient occlusion?)
+- blackVR's saved settings on the user's headset: ambient_occlusion 0, anisotropic_filtering 8, msaa 4. Ours: filtering 0 (the game's own), MSAA off. Its AO (SSAO / GTAO from the depth, before the alpha list) is off by default.
+- A scripted heavy fight, 6 minutes a run, 85%, MSAA off, dynamic resolution held, 640 MHz, god mode: up to 9 enemies shooting, the M249 fired at the nearest, 2 blasts every 2 s, grenades, dropped to 41 C before each; the first 3 minutes standing: off 51.5 fps, gpu 18.7 ms, the world 8.2; 4X 48.3, 20.0, 9.5; 8X 47.3, 20.4, 10.0 (spread within a run 0.4). So 4X costs 1.3 ms, 8X 1.7, all in the world's rendering. The second 3 minutes walking: the smoke's rendering 4.8 -> 5.7..7.7 by where the player stood, not comparable to a tenth.
+- The compositor has 1 layer now (LCnt 1.00; it was 2), its time 1.02 ms: no lower than the 1.03 before.
+- The scripted fight: dev_control (coop_control.cpp, 127.0.0.1:45500 on the headset, nc -u) with explode, onslaught spawn, aim, yaw, pad, stick.
+
+### Quest: smoke and fire shaded by 2x2 pixels (2026-12-27; Lean 'p', on by default on the Quest only)
+- VK_KHR_fragment_shading_rate, the pipeline's rate (the Quest 3's Adreno 740 has it; without it nothing changes, a Quest 2 not checked): a dynamic state on the game's pipelines, set for each draw (Coarse). 2x2 for the world's draws outside its lists (the effects: `world && !listed`) that blend and don't write depth; all else 1x1. Coverage and the depth test stay by the pixel, so edges against walls are whole; the glass and decals in the lists too.
+- The scripted heavy fight, standing, 85 s each, 85%, the same build: off 50.8 fps, gpu 18.9 ms, the smoke's rendering 5.0; on 58.4 fps, 16.5 ms, 2.2. A usual frame has little smoke (0.7 ms) and gains little.
+- Simulator: smoke the same, fire and tiny debris a little blocky at 4x zoom and 1031 wide; validation: only the 8 known messages.
+
+### Quest: MSAA in the world's rendering alone, and the governor under a system screen (2026-12-27; Lean 'k', in the Quest's letters; 2X by default on the Quest 3)
+- User: "see how the edges are jagged on distant things? That's the main difference between us and blackvr" (its default is MSAA 4X, and it's softer to run there at 57 fps median). Ours whole-frame cost +3.9 ms at 2X, +8 at 4X.
+- **k**: the eyes' targets have one sample; the big rendering that begins with colour and depth both cleared whole (the world's, once a frame) draws into two transient pictures of 2 or 4 samples (ms_color_, ms_depth_: cleared on load, never stored) and resolves into the targets as it ends, the depth by its first sample. All after it (smoke, glow, gun, hud) is as without MSAA: so the gun's own edges aren't smoothed. If an upload ends the world's rendering early the rest of that frame has one sample a pixel (DrawFull makes its pipeline again: RendSamples).
+- Log: "msaa: the world's alone, 4x, in 1.00 renderings a frame". Simulator: edges and window bars smooth, blast and range right, validation the 8 known messages. Cost on the headset: below.
+- The governor (dynamic_resolution.cpp) doesn't measure while the session isn't focused, nor 0.5 s after: the user's run had two drops, 28 fps for 6 s and 57 for 3 s, in session state 4 (something of the system's over the game), gpu 11-12 ms as before, and the resolution was lowered for both.
+- That run, mission 0, sharpening off then STRONG: 71.6 / 71.9 fps, in windows of 550-650 draws 71.8 both; resolution 76% / 84% on average.
+- **Measured on the Quest 3** (2026-12-27 23:29-23:47, 25 to 42 C; the scripted Onslaught fight, 45 s, two runs of each, order off 4X 2X 2X 4X off; focused throughout, the gpu at 640 MHz in the fights but for a few seconds):
+  - resolution held at 85%: off 58.7 / 58.1 fps, gpu 16.1 / 16.3 ms; 2X 57.1 / 56.5, 16.6 / 16.8; 4X 52.5 / 52.1, 18.1 / 18.3. So 2X is +0.5 ms, 4X +2.0.
+  - IN HEAVY FIGHTS on (the player's own setting; all went to its floor, 70%): off 71.3 / 71.4 fps, lowest 5 s 69.7 / 70.8; 2X 69.4 / 69.1, 67.4 / 66.7; 4X 65.3 / 64.6, 62.9 / 62.5.
+  - The user's headset set to 2X (anti_aliasing = 3) by their word. Quest 2 not measured.
+- **The default** (user: "Yes, make it default"): game_info.cpp Quest3Default, by ro.product.model starting "Quest 3" (the 3S too: same chip, not measured), once a player (`msaa_default_done` in black.toml), only from OFF. Elsewhere still off. Confirmed on the headset 2026-12-28: given on the first start, and an OFF with the flag set stays off.
+
+### Quest: more picture for the same time (2026-12-28; Lean 'x', 'f' and 'y', on by default on the Quest only)
+- **f**: the world's draws shaded by place (VK_KHR_fragment_shading_rate's attachment, FoveaMap): whole to 40 degrees from straight ahead, 2x1 to 50,
+  2x2 past it (42 / 31 / 28% of the picture). Only in the world's rendering, not the gun, the hud, cut-outs or the passes over the frame.
+  `dev_fovea` holds other angles. At 85% held it saves 1.2 ms gpu; 35 45 1.5; 30 40 1.85, but softer and blockier at the far edge.
+- **y**: where the game mixes the eyes' picture with itself (a full-screen triangle, alpha blended or added) the picture and its copy trade places and the
+  shader mixes, where it was copied, loaded and blended (Trades). 0.7 ms at 85%. In the simulator at most 1 of 255 off the old way.
+- **x**: the eyes' images are 2128x2224 and our picture goes in at its own size, shown by imageRect, so the compositor alone resamples it. Headset's part -0.4 ms at 70%,
+  +0.5 at 85%. Far tiles and bricks a little clearer.
+- **Measured on the Quest 3** (q3, the scripted heavy fight, 40 s, MSAA 2X, automatic resolution, off on on off): old letters 69.1 / 67.7 fps, 13.8 / 14.2 ms;
+  with the three 71.9 / 71.9, 12.0 / 12.0; all at 70%. Earlier old-letter runs were 69.6 to 70.5, so about 70 -> 72. A quiet street's far view (q2, the same letters): 72 fps
+  either way, resolution 70 / 70% -> 80 / 80%. On battery the gpu ran at 545 MHz, not 640: measure on the charger.
+- Tried and taken out: the gamma ramp as a curve (no gain), the swapchains' formats told (the log: not here), anisotropy 4x on the base texture (1.7 ms), mips 0.3 sharper (no
+  clear gain in a still), MSAA for the gun (has it already).
+- Not measured: Quest 2 and 3S. Validation (simulator): only the 8 known messages.
+- Old behaviour without a rebuild: `dev_lean` with `sgcdtrvoqwmbzeipk`.
+
+### Round 2 (2026-12-28, after the user's play: "so much better", then enemies low-poly at first sight and after a ragdoll, dust blocky)
+- Enemy detail: CharacterDetail (hook 0x1C5655, hooks.cpp). The character's detail goes by its distance (+0xC0) x tan of half the view against 5 / 22, its level at +0xC8
+  (0 full, 1 medium, 2 lowest; forced by *(0x2D45D4)+0x5B24, -1 none). The 160 degree culling view made that x5.67, not the game's x0.68: the lowest model from about 4 m.
+  Now full to about 7 m, medium to about 32 m (simulator, the levels read from memory). All platforms. dev_lodold the old way, dev_lodlog the log. Ragdolls not measured apart.
+- Effects (Lean 'p', EffectRate, EffectsLoad): smoke, dust, fire and blasts by 2x1, by 2x2 while the frame's gpu time is over 90% of the headset's period, till it's under 79%
+  (a second at least), so they give way before the resolution. Whole at the top resolution (q5) held it at 70%: "distance resolution was considerably lower". dev_dust2x2: always 2x2.
+- The user's play, mission 0, Quest 3 at 43-44 C, gpu mostly 545 MHz, 275 s: 71.7 fps, lowest 5 s 69.4, resolution 78% on average; effects about half by 2x2, half by 2x1. (With the letters
+  alone, 400 s: 71.7, 68.6, 81%.) "Yes it did" (look good enough).
+
+### Shotguns: the reticle on the barrel (2026-12-28; user: "the shotgun reticle is off again, off to the side")
+- The shotguns' root (bone 108) and frame were each held on their own clock, the game's gun swaying or kicking between them, and its live muzzle was put on the held frame. Now the held frame is
+  worked out from the held root, as the magnum's (RootGrip; the locator is fixed to the root): kSpasGrip 0, -0.0465, 0.0607, kRemingtonGrip 0, -0.0213, 0.2099, measured with dev_retlog.
+- Simulator, standing, walking, shooting: before, the SPAS up to 0.9 deg off its drawn barrel, a Remington picked up while shooting 21 deg for good; now 0.00 both. dev_retold: the old way.

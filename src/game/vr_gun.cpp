@@ -227,6 +227,7 @@ Frame g_frame{};      // the latest, for the game thread's mapping
 // what's on the game's own gun (its muzzle, the flash) goes to the hand from that gun's frame as the game has it now:
 // the magnum's is held at rest while the game's gun rocks (its bullets started up to 40 deg round from the barrel)
 Frame g_frame_live{};
+Frame g_frame_now{};  // the game's own, never held (dev_retlog)
 // metres the gun is pulled back along its barrel from a wall ahead (VrWallTick), the gun hand's grip
 std::atomic<float> g_wall_pull{0};
 std::atomic<float> g_kick{0};  // degrees, the game's latest (game thread), read by the render thread too
@@ -850,6 +851,18 @@ bool Magnum(const std::string& code) { return code == "MGN" || code == "MG5"; }
 // where the frame's grip (kGrips back and down from the game's muzzle) is on the magnum's root, its own axes (measured
 // at rest, the same each time: the muzzle's locator is fixed to the root)
 constexpr float kMagnumGrip[3] = {0.0f, -0.0369f, 0.0174f};
+// and the shotguns' (dev_retlog, 2026-12-28; the same to half a millimetre idle, their locators fixed to the root too)
+constexpr float kSpasGrip[3] = {0.0f, -0.0465f, 0.0607f}, kRemingtonGrip[3] = {0.0f, -0.0213f, 0.2099f};
+// a worked gun whose held frame comes from its held root, null for the walther. (user 2026-12-28: "the shotgun reticle is
+// off again, off to the side": the shotguns' frame and root were each held on their own clock, the game's gun swaying or
+// kicking between them, and its muzzle, still moving, was put on the held frame: the reticle wandered about the barrel)
+const float* RootGrip(const std::string& code) {
+    static const bool old = std::filesystem::exists(app::ExeDir() / "dev_retold");
+    if (Magnum(code)) return kMagnumGrip;
+    if (old) return nullptr;
+    if (code == "SHG" || code == "SH5") return kSpasGrip;
+    return code == "RM1" || code == "RM5" ? kRemingtonGrip : nullptr;
+}
 int64_t SteadyMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -4223,6 +4236,7 @@ void LogMuzzleTip(const float* frame, float (*c)[4], const uint8_t* vb, uint32_t
          d[0] * right[0] + d[1] * right[1] + d[2] * right[2], count);
 }
 
+float VrDevReticleOff(const float* frame, const float* barrel, float* off);  // below
 bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], const uint8_t* vb, uint32_t stride,
                   uint32_t vbytes, const void* indices, bool index16, uint32_t count, int32_t base) {
     {
@@ -4312,6 +4326,30 @@ bool PoseGunInner(float yaw, float pitch, const float* frame, float (*c)[4], con
                  "cam yaw %.2f pitch %.2f head yaw %.2f pitch %.2f",
                  (long long)(SteadyMs() - g_shot_ms.load()), held, dr, cycling, g_kick.load(), p ? kr[2] : 0,
                  p ? kr[5] : 0, p ? kr[8] : 0, kp[0], kp[1], kp[2], yaw * 57.3f, pitch * 57.3f, hy * 57.3f, hpch * 57.3f);
+        }
+        // dev_retlog: the reticle's way (the game's muzzle now) against the barrel as drawn (the held root's), and where the
+        // frame's grip is on the game's root
+        static const bool retlog = std::filesystem::exists(app::ExeDir() / "dev_retlog");
+        if (static int64_t at = 0; retlog && SteadyMs() - at > 200) {
+            at = SteadyMs();
+            Frame n;
+            {
+                std::lock_guard lock(g_lock);
+                n = g_frame_now;
+            }
+            const float zf[3] = {0, 0, 1};
+            float hz[3], rz[3], g[3] = {-n.grip[0], n.grip[1], -n.grip[2]}, gl[3];
+            RotOf(held ? hold : Bone(c, worked_root), zf, hz), RotOf(Bone(c, worked_root), zf, rz);
+            const float hl = std::sqrt(hz[0] * hz[0] + hz[1] * hz[1] + hz[2] * hz[2]);
+            Normalize(hz), Normalize(rz);
+            Apply(Inverse(Bone(c, worked_root)), g, gl);
+            auto deg = [](const float* a, const float* b) {
+                return std::acos(std::clamp(-a[0] * b[0] + a[1] * b[1] - a[2] * b[2], -1.0f, 1.0f)) * 57.2958f;
+            };
+            float off[3];
+            const float turn = VrDevReticleOff(frame, hz, off);
+            LOGR("dev_retlog: %s (length %.6f) held %d shot %lld ms: reticle off the drawn barrel %.2f deg, its line from %.3f %.3f %.3f of the hand; drawn barrel to the game's %.2f deg, to the frame's %.2f; the game's root to its muzzle %.2f; grip on the root %.4f %.4f %.4f",
+                 wc.c_str(), hl, held, (long long)(SteadyMs() - g_shot_ms.load()), turn, off[0], off[1], off[2], deg(hz, n.fwd), deg(hz, frame + 3), deg(rz, n.fwd), gl[0], gl[1], gl[2]);
         }
         if (held) {
             Aff delta = Compose(hold, Inverse(Bone(c, worked_root)));
@@ -5481,15 +5519,16 @@ void VrGunFrame(X86Context& ctx) {
             }
             // (and not before the game's raise animation is done: a gun switched back to had its root's rest from
             // before, so the frame was held mid-raise, 45 degrees up for good, user 2026-11-26)
-            if (Magnum(code)) {
-                // (the magnum's worked out from its held root: the two can't differ)
+            if (const float* grip = RootGrip(code)) {
+                // (the magnum's and the shotguns' worked out from the held root: the two can't differ)
                 std::lock_guard rl(g_root_lock);
-                if (auto m = g_magnum_rest.find(code); !have && settled && m != g_magnum_rest.end()) {
-                    const Aff& r = m->second.root;
+                if (!have && settled && g_root_rest.ok && g_root_rest.code == code) {
+                    const Aff r = g_root_rest.root;
                     const float zf[3] = {0, 0, 1}, yu[3] = {0, 1, 0};
                     held = f, have = true;
-                    Apply(r, kMagnumGrip, held.grip), RotOf(r, zf, held.fwd), RotOf(r, yu, held.up);
+                    Apply(r, grip, held.grip), RotOf(r, zf, held.fwd), RotOf(r, yu, held.up);
                     for (float* v : {held.grip, held.fwd, held.up}) v[0] = -v[0], v[2] = -v[2];  // G into C before K
+                    Normalize(held.fwd), Normalize(held.up);
                     LOGR("vr gun: %s frame held at rest", code.c_str());
                 }
             } else if (!have && settled && SteadyMs() - g_shot_ms.load() > 1500 && SteadyMs() - came_ms > 2000) {
@@ -5505,8 +5544,8 @@ void VrGunFrame(X86Context& ctx) {
     }
     {
         std::lock_guard lock(g_lock);
-        g_frame = f;
-        g_frame_live = Magnum(code) ? live : f;
+        g_frame = f, g_frame_now = live;
+        g_frame_live = RootGrip(code) ? live : f;
         if (code != g_code) {
             g_code = code;
             g_gun_fingers_open.store(false);  // a new weapon comes out held
@@ -5522,7 +5561,7 @@ void VrGunFrame(X86Context& ctx) {
     VrReloadTick();
     // the recoil, and its strongest per gun in the log for tuning
     float kick = G<float>(Player() + kRecoilKick);
-    if (!std::isfinite(kick)) kick = 0;
+    if (!std::isfinite(kick) || Opt().no_recoil) kick = 0;  // (a shot's lasts a frame there: hooks.cpp RecoilDecay)
     g_kick.store(kick, std::memory_order_relaxed);
     g_kick_no_turn.store(code == "SNR" || code == "SN5", std::memory_order_relaxed);
     static float most = 0;
@@ -6152,6 +6191,17 @@ std::mutex g_ret_lock;
 float g_ret_off[3] = {0, kReticleUp, 0};
 float g_ret_dir[3] = {0, 0, -1};  // and its way in the hand's axes: the barrel as drawn for a pistol, else the hand's -z
 int64_t g_ret_ms = 0;
+
+// dev_retlog: the reticle's way as drawn against the barrel as drawn (G's axes, on the frame put in the hand), degrees
+float VrDevReticleOff(const float* frame, const float* barrel, float* off) {
+    const float b[3] = {-barrel[0], barrel[1], -barrel[2]}, *f = frame + 3, *u = frame + 6;
+    const float r[3] = {f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2], f[0] * u[1] - f[1] * u[0]};
+    const float w[3] = {b[0] * r[0] + b[1] * r[1] + b[2] * r[2], b[0] * u[0] + b[1] * u[1] + b[2] * u[2],
+                        -(b[0] * f[0] + b[1] * f[1] + b[2] * f[2])};
+    std::lock_guard lock(g_ret_lock);
+    std::memcpy(off, g_ret_off, 12);
+    return std::acos(std::clamp(w[0] * g_ret_dir[0] + w[1] * g_ret_dir[1] + w[2] * g_ret_dir[2], -1.0f, 1.0f)) * 57.2958f;
+}
 
 // game thread: the reticle's line's way in the world, as VrReticleTick last drew it (false: none lately). The shots
 // take it (VrAimShot): every rifle hit a few degrees right of the reticle at range (user 2026-12-04), the shot down

@@ -710,6 +710,12 @@ std::string Run(const std::string& line) {
         ::game::Opt().vr_lighting = a[1] != "0";
         return "ok";
     }
+    if (c == "recoil" && a.size() == 2) return (::game::Opt().no_recoil = a[1] == "0") ? "off" : "on";  // recoil <0|1>, not saved
+    if (c == "shake" && a.size() == 2) return (::game::Opt().vr_screen_shake = a[1] == "1") ? "on" : "off";  // shake <0|1>, not saved
+    if (c == "aa" && a.size() == 2) {  // aa <n>: ANTI-ALIASING's number (options.h), not saved
+        ::game::Opt().anti_aliasing = uint32_t(std::atoi(a[1].c_str()));
+        return "ok";
+    }
     if ((c == "flash" || c == "lighthold") && a.size() >= 4) {  // flash <x> <y> <z> [s] / lighthold <x> <y> <z> [s]: a muzzle
         // flash's light, or an explosion's, held at its brightest (tests)
         const float at[3] = {float(std::atof(a[1].c_str())), float(std::atof(a[2].c_str())), float(std::atof(a[3].c_str()))};

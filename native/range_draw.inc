@@ -13,6 +13,7 @@ struct PC {
     float4 eye;             // the camera's place; w the night's dimming (1 none)
     float4 sun;             // toward the sky's light; w how much the sky lights by itself
     float4 rgb;             // the light's colour; w 1 with the wood's texture there
+    //BOTH float4 l0, l1, l2, l3;
 };
 [[vk::push_constant]] ConstantBuffer<PC> pc;
 Texture2D wood : register(t0);  // its grain up it (no [[vk::binding]]: vk_shader.cpp's shifts come on top of one)
@@ -36,7 +37,7 @@ struct VO {
 // p, n, c and m (gloss, metal, tint, grain) the mesh's; the rest the instance's: its rows, tint, extra (sun, seed, a mark's kind)
 VO vs([[vk::location(0)]] float3 p : POSITION, [[vk::location(1)]] float4 n : NORMAL, [[vk::location(2)]] float4 c0 : COLOR0,
       [[vk::location(3)]] float4 m : COLOR1, [[vk::location(4)]] float4 i0 : TEXCOORD0, [[vk::location(5)]] float4 i1 : TEXCOORD1,
-      [[vk::location(6)]] float4 i2 : TEXCOORD2, [[vk::location(7)]] float4 tint : TEXCOORD3, [[vk::location(8)]] float4 extra : TEXCOORD4, [[vk::location(9)]] float2 uv : TEXCOORD5) {
+      [[vk::location(6)]] float4 i2 : TEXCOORD2, [[vk::location(7)]] float4 tint : TEXCOORD3, [[vk::location(8)]] float4 extra : TEXCOORD4, [[vk::location(9)]] float2 uv : TEXCOORD5/*VIEW*/) {
     VO o;
     float4 q = float4(p, 1);
     float3 w = float3(dot(i0, q), dot(i1, q), dot(i2, q));
@@ -50,6 +51,7 @@ VO vs([[vk::location(0)]] float3 p : POSITION, [[vk::location(1)]] float4 n : NO
     o.uv = uv;
     float4 c = float4(w, 1);
     o.pos = float4(dot(pc.r0, c), dot(pc.r1, c), dot(pc.r2, c), dot(pc.r3, c));
+    //BOTH if (view_id) o.pos = float4(dot(pc.l0, c), dot(pc.l1, c), dot(pc.l2, c), dot(pc.l3, c));
     return o;
 }
 
@@ -153,7 +155,10 @@ float4 psglass(VO i) : SV_Target {
 struct VulkanBackend::RangeGpu {
     Buffer vb, ib;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkPipeline pipe[3] = {};  // solid, marks, glass
+    VkPipeline pipes[8][3] = {};  // by the picture's samples (1, 2, 4, 8), then the same for both eyes' one pass: solid, marks, glass
+    VkPipeline* pipe = pipes[0];
+    uint32_t samples = 1;
+    bool both = false;
     VkFormat fmt = VK_FORMAT_UNDEFINED;
     bool ok = false, failed = false;
     Tex tex[range::kPictures];          // the game's (range::GetPicture)
@@ -169,7 +174,7 @@ struct VulkanBackend::RangeGpu {
         const Target* ds = nullptr;
         Alloc at{};
         uint32_t gen = 0;
-        float pc[28];
+        float pc[44];  // (the last 16 the right eye's matrix, in both's one pass)
     } eye[3];
 };
 
@@ -183,7 +188,7 @@ int RangeGroup(uint8_t m) {
 }
 }  // namespace
 
-bool VulkanBackend::RangeLoad(VkFormat color) {
+bool VulkanBackend::RangeLoad(VkFormat color, uint32_t samples, bool both) {
     RangeGpu& r = *range_;
     namespace mdl = range_models;
     if (!r.vb.buf) {
@@ -196,17 +201,24 @@ bool VulkanBackend::RangeLoad(VkFormat color) {
         std::memcpy(r.ib.mem.map, mdl::kIndices, sizeof(mdl::kIndices));
         if (xv) std::memcpy(static_cast<uint8_t*>(static_cast<void*>(r.vb.mem.map)) + sizeof(mdl::kVerts), x.verts.data(), xv);
         if (xi) std::memcpy(static_cast<uint8_t*>(static_cast<void*>(r.ib.mem.map)) + sizeof(mdl::kIndices), x.idx.data(), xi);
-        VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(RangeGpu::Eye::pc)};
+        VkPushConstantRange pr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, both_ok_ ? uint32_t(sizeof(RangeGpu::Eye::pc)) : 112u};
         VkPipelineLayoutCreateInfo plc{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plc.setLayoutCount = 1, plc.pSetLayouts = &set_layout_;  // (the game's draws': the wood and the others its textures)
         plc.pushConstantRangeCount = 1, plc.pPushConstantRanges = &pr;
         if (vkCreatePipelineLayout(dev_, &plc, nullptr, &r.layout) != VK_SUCCESS) return false;
     }
+    r.samples = samples, r.both = both;
+    r.pipe = r.pipes[(samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0) + (both ? 4 : 0)];
+    if (r.ok && r.fmt == color && r.pipe[0] && r.pipe[1] && r.pipe[2]) return true;  // (the scope's view and the eyes' in turn)
+    std::string two = kRangeShader;
+    for (const char* mark : {"//BOTH ", "/*VIEW*/"})
+        for (size_t p; both && (p = two.find(mark)) != std::string::npos;) two.replace(p, std::strlen(mark), mark[1] == '*' ? ", uint view_id : SV_ViewID" : "");
     static const char* const kPs[3] = {"ps", "psmark", "psglass"};
     uint64_t h = 0;
-    VkShaderModule vs = Module(kRangeShader, "vs", vkshader::Stage::Vertex, h);
+    VkShaderModule vs = Module(both ? two : kRangeShader, "vs", vkshader::Stage::Vertex, h);
     for (int g = 0; g < 3; g++) {
-        VkShaderModule fs = Module(kRangeShader, kPs[g], vkshader::Stage::Pixel, h);
+        if (r.pipe[g] && r.fmt == color) continue;  // (MSAA switched back to what it was)
+        VkShaderModule fs = Module(both ? two : kRangeShader, kPs[g], vkshader::Stage::Pixel, h);
         if (!vs || !fs) return LOGR("range: its shaders didn't compile (vs %d, %s %d)", vs != 0, kPs[g], fs != 0), false;
         VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                                  {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
@@ -231,7 +243,7 @@ bool VulkanBackend::RangeLoad(VkFormat color) {
         // (a mark lies on its plate: nearer by a hair at any distance)
         if (g == 1) rs.depthBiasEnable = VK_TRUE, rs.depthBiasConstantFactor = -4, rs.depthBiasSlopeFactor = -1;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = VkSampleCountFlagBits(samples);
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         ds.depthTestEnable = VK_TRUE, ds.depthWriteEnable = g == 0, ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
         VkPipelineColorBlendAttachmentState ba{};
@@ -248,11 +260,13 @@ bool VulkanBackend::RangeLoad(VkFormat color) {
         VkPipelineRenderingCreateInfoKHR ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR};
         ri.colorAttachmentCount = 1, ri.pColorAttachmentFormats = &color, ri.depthAttachmentFormat = depth_fmt_;
         ri.stencilAttachmentFormat = HasStencil(depth_fmt_) ? depth_fmt_ : VK_FORMAT_UNDEFINED;
+        ri.viewMask = both ? 3 : 0;
         VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, dynamic_ ? &ri : nullptr};
-        if (!dynamic_) pi.renderPass = Pass(color, depth_fmt_);
+        if (!dynamic_) pi.renderPass = Pass(color, depth_fmt_, false, samples);
         pi.stageCount = 2, pi.pStages = st, pi.pVertexInputState = &vi, pi.pInputAssemblyState = &ia, pi.pViewportState = &vp;
         pi.pRasterizationState = &rs, pi.pMultisampleState = &ms, pi.pDepthStencilState = &ds, pi.pColorBlendState = &cb;
         pi.pDynamicState = &dy, pi.layout = r.layout;
+        if (fovea_ok_) pi.flags |= VK_PIPELINE_CREATE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
         if (VkResult e = vkCreateGraphicsPipelines(dev_, cache_, 1, &pi, nullptr, &r.pipe[g]); e != VK_SUCCESS)
             return LOGR("range: pipeline %s failed (%d)", kPs[g], int(e)), false;
     }
@@ -272,13 +286,14 @@ bool VulkanBackend::RangeLoad(VkFormat color) {
 
 // after a world draw of the lists (its matrices still at hand): the solid ones once an eye a frame, on the eye's own
 // picture (not the game's shadow maps and small copies)
-void VulkanBackend::RangeSolid(const float* eye_m, const State& s, GuestExtent size, Target* rt, Target* ds) {
+void VulkanBackend::RangeSolid(const float* eye_m, const float* eye_m2, const State& s, GuestExtent size, Target* rt, Target* ds) {
     if (!range::Drawing() || !rt || !ds || rt->w != ds->w || rt->h != ds->h || rt->gw != guest_w_) return;
     if (!range_) range_ = new RangeGpu();
     RangeGpu& r = *range_;
     RangeGpu::Eye& e = r.eye[std::clamp(eye_, 0, 2)];
     if (r.failed || e.frame == presents_) return;
-    if (!r.ok && !(r.ok = RangeLoad(rt->img.fmt))) {
+    const uint32_t samples = RendSamples(&rt->img, &ds->img);
+    if ((!r.ok || r.samples != samples || r.both != rt->img.both) && !(r.ok = RangeLoad(rt->img.fmt, samples, rt->img.both))) {
         r.failed = true;
         LOGR("range: not drawn");
         return;
@@ -303,6 +318,12 @@ void VulkanBackend::RangeSolid(const float* eye_m, const State& s, GuestExtent s
     Transpose(vpm, vpc);
     Transpose(V, vc);
     Mul4(vpc, pc, m);
+    if (rt->img.both) {
+        float m2[16];
+        Mul4(eye_m2, m, m2);
+        Mul4(m2, vc, m2);
+        std::memcpy(e.pc + 28, m2, 64);
+    }
     Mul4(eye_m, m, m);
     Mul4(m, vc, m);
     std::memcpy(e.pc, m, 64);
@@ -347,6 +368,8 @@ void VulkanBackend::RangeEmit(int group) {
     const VkDescriptorSet set = Set(views, samplers);
     if (!set) return;
     BeginRender(const_cast<Image*>(&e.rt->img), const_cast<Image*>(&e.ds->img));  // (the same: nothing ends)
+    // (the glass may come after the world's rendering, whose samples were its own)
+    if (const uint32_t n = RendSamples(&e.rt->img, &e.ds->img); n != r.samples && !(r.ok = RangeLoad(r.fmt, n, r.both))) return;
     SetViewport(0, 0, float(e.rt->w), float(e.rt->h));
     SetScissor(0, 0, int32_t(e.rt->w), int32_t(e.rt->h));
     const VkBuffer b[2] = {r.vb.buf, e.at.buf};
@@ -363,7 +386,7 @@ void VulkanBackend::RangeEmit(int group) {
                 vkCmdBindPipeline(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipe[g]);
                 const uint32_t none[2] = {};
                 vkCmdBindDescriptorSets(Cb(), VK_PIPELINE_BIND_POINT_GRAPHICS, r.layout, 0, 1, &set, 2, none);
-                vkCmdPushConstants(Cb(), r.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(e.pc), e.pc);
+                vkCmdPushConstants(Cb(), r.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, r.both ? sizeof(e.pc) : 112, e.pc);
             }
             constexpr int own = range_models::kStaticMeshes;
             const bool ours = r.mesh[i] < own;

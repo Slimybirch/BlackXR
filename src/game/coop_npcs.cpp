@@ -1477,7 +1477,14 @@ X86_FUNC(sub_001CCBB0) {
 X86_EXTERN_FUNC(__imp__sub_001E74B0);
 void CheatTakeDamage(X86Context& ctx, uint8_t* base);  // blackquest, cheats.cpp: the god mode's, then the game's
 X86_FUNC(sub_001E74B0) {
-    if (IsBody(ctx.ecx)) return Return(ctx, 0, 7);  // the partner's, hurt on its own copy
+    if (IsBody(ctx.ecx)) {  // the partner's, hurt on its own copy
+        static const bool dev_hits = std::filesystem::exists(app::ExeDir() / "dev_hits");
+        if (dev_hits)
+            LOGR("hit: a partner's body %08X (player %d), by %08X, part %u type %u, a partner's bullet %d (player %d)", ctx.ecx, BodyOf(ctx.ecx),
+                 R32(ctx.esp + 0x18), R32(ctx.esp + 0x10) & 0xFF, R32(ctx.esp + 0x14) & 0xFF, int(coop::shots::SteppingPartner()),
+                 coop::CurrentPartner());
+        return Return(ctx, 0, 7);
+    }
     // the attacker (its sixth argument, [ebp+0x1C]: told to the victim's AI, 0x1BE350, and the kill's score): a
     // partner's bullet here is fired with a weapon of this copy's player, yet it is the partner's body's, so the enemy
     // it hurts turns on the partner and not on the host's player
@@ -1491,6 +1498,12 @@ X86_FUNC(sub_001E74B0) {
     }
     if (HostOwned(ctx.ecx) && !coop::world::Applying()) {
         G<uint8_t>(ctx.ecx + kCharHit) = 1;
+        // its owner decides the harm; what a player's hit looks like shows here at once, as in single player: the
+        // flinch, and the push kept for its death (the guest's own shotgun moved nobody on its copy, and its kills
+        // dropped where they stood)
+        const uint32_t world = R32(kWorld), me = world ? world + layout::kWorldPlayer : 0;
+        if (me && R32(ctx.esp + 0x18) == me && coop::shots::SteppingPartner() && BodyAlive()) W32(ctx.esp + 0x18, g_body);
+        if (const uint32_t by = R32(ctx.esp + 0x18); by && (by == me || IsBody(by))) ragdoll::Hit(ctx, true);
         return Return(ctx, 0, 7);
     }
     CheatTakeDamage(ctx, base);

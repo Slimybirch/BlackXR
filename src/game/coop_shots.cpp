@@ -25,6 +25,9 @@ using namespace kernel;
 using layout::kWorld;
 using layout::kWorldPlayer;
 
+namespace weapons { bool WorldMuzzle(uint32_t type, float out[3]); }                       // weapons.cpp
+namespace game { bool PartnerGunPoint(int player, const float on[3], float out[3]); }  // vr_ally_arms.cpp
+
 namespace coop::shots {
 
 namespace {
@@ -262,7 +265,9 @@ void Clear(uint32_t slot, bool used) {
 }
 
 // The flash at the muzzle, along the shot: rows right, up, forward, the muzzle (up the world's y)
-void Flash(X86Context& ctx, const Event& e, uint32_t entry) {
+// (on the end of the drawn gun's barrel: the body's hands are at its own height, and the guns others see are bigger than
+// the hand's; the pellets leave from the real muzzle all the same)
+void Flash(X86Context& ctx, const Event& e, uint32_t entry, int type) {
     uint32_t lo = kSilencedLo, hi = kSilencedHi;
     if (!(e.bits & 1)) {
         uint32_t fx = R32(entry + kTypeFx);
@@ -282,6 +287,13 @@ void Flash(X86Context& ctx, const Event& e, uint32_t entry) {
                    f[0] * right[1] - f[1] * right[0]};  // forward x right
     float rows[16] = {right[0], right[1], right[2], 0, up[0], up[1], up[2], 0,
                       f[0], f[1], f[2], 0, p.origin[0], p.origin[1], p.origin[2], 1};
+    if (float on[3], at[3]; weapons::WorldMuzzle(uint32_t(type), on) && game::PartnerGunPoint(coop::CurrentPartner(), on, at)) {
+        const float d[3] = {at[0] - rows[12], at[1] - rows[13], at[2] - rows[14]};
+        const float off = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        static int told = 0;
+        if (told++ < 12) LOGR("coop: partner's flash moved %.3f m to its drawn barrel (type %d)", double(off), type);
+        if (off < 0.6f) std::memcpy(rows + 12, at, 12);
+    }
     std::memcpy(HostPtr(g_flash + 0x70), rows, sizeof rows);
     static constexpr hle::Map kEffectMap =
         hle::Make({hle::esi, hle::stack, hle::stack, hle::stack, hle::stack, hle::stack});
@@ -392,7 +404,7 @@ void Fire(X86Context& ctx, const Event& e) {
     G<uint8_t>(ghost->weapon + kWeaponSilenced) = e.bits & 1;
     G<uint8_t>(ghost->weapon + kWeaponScoped) = (e.bits >> 1) & 1;
     // the trigger's pull: its flash and its sound, once, then each pellet
-    Flash(ctx, e, R32(ghost->weapon + kWeaponEntry));
+    Flash(ctx, e, R32(ghost->weapon + kWeaponEntry), type);
     Gunshot(ctx, e, R32(ghost->weapon + kWeaponData));
     Hear(ctx, e, type);
     uint32_t origin = g_buffers, dir = g_buffers + 16, end = g_buffers + 32;

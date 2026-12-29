@@ -35,6 +35,7 @@ typedef XrResult(XRAPI_PTR* PFN_xrRequestBodyTrackingFidelityMETA)(XrBodyTracker
 #include <cstring>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 
@@ -48,13 +49,17 @@ typedef XrResult(XRAPI_PTR* PFN_xrRequestBodyTrackingFidelityMETA)(XrBodyTracker
 #include "host.h"  // (BodyTrackingAllowed)
 #endif
 
+namespace stereo {
+bool LeanHere(char part);  // vulkan.cpp
+}
+
 namespace xr {
 
 namespace {
 
 // the virtual screen: 16:9 (the game's widescreen picture; 4:3 is pillarboxed inside it), 3.2 m wide, 2.6 m out
 // at eye height. about 63 degrees across: a big cinema screen, not a wall
-constexpr uint32_t kScreenW = 1920;
+constexpr uint32_t kScreenW = kScreenPxW;
 constexpr uint32_t kScreenH = 1080;
 constexpr float kScreenMetres = 3.2f;
 constexpr float kScreenDistance = 2.6f;
@@ -87,6 +92,7 @@ std::vector<VkImage> g_images;
 // the left eye's first
 XrSwapchain g_eye_chain[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
 uint32_t g_eye_images = 0;
+uint32_t g_screen_made = 0;    // times the quad screen was created (a new one holds no picture)
 uint32_t g_screen_images = 0;  // the quad screen's, after both eyes' in g_images
 // the settings panel's swapchain (user: beside the pause menu and the title's menus, no button combo): its images
 // last in g_images, from g_panel_first
@@ -95,6 +101,8 @@ bool g_refresh_ext = false;  // XR_FB_display_refresh_rate enabled
 bool g_perf_ext = false, g_thread_ext = false, g_layer_ext = false;  // XR_EXT_performance_settings, XR_KHR_android_thread_settings (Quest)
 size_t g_panel_first = SIZE_MAX;
 VkExtent2D g_eye_extent{};
+VkExtent2D g_eye_room{};       // the eyes' images, bigger with Lean 'x'
+VkExtent2D g_eye_rect[2] = {};  // what of them holds the picture
 // the views the frame being drawn is drawn with (located a frame ahead: draws run before the present that waits
 // for the headset), and the ones just located for the next. the layer says which pose the pixels were drawn for,
 // the compositor reprojects the rest
@@ -654,6 +662,15 @@ bool CreateEyes(XrSwapchainCreateInfo sc) {
         return false;
     sc.width = v[0].recommendedImageRectWidth;
     sc.height = v[0].recommendedImageRectHeight;
+    g_eye_extent = {sc.width, sc.height};
+    if (stereo::LeanHere('x')) {
+        // room for our picture as drawn, up to 100% (126 of the recommended). dev_eyecap: another percent, 100 the size itself
+        uint32_t cap = 126;
+        if (std::ifstream f(app::ExeDir() / "dev_eyecap"); f) f >> cap;
+        cap = std::clamp(cap, 100u, 200u);
+        sc.width = std::min((sc.width * cap / 100 + 15) & ~15u, v[0].maxImageRectWidth);
+        sc.height = std::min((sc.height * cap / 100 + 15) & ~15u, v[0].maxImageRectHeight);
+    }
     std::vector<VkImage> all;
     for (int e = 0; e < 2; e++) {
         if (XR_FAILED(xrCreateSwapchain(g_session, &sc, &g_eye_chain[e]))) return false;
@@ -667,12 +684,13 @@ bool CreateEyes(XrSwapchainCreateInfo sc) {
         g_eye_images = count;
         for (const auto& im : images) all.push_back(im.image);
     }
-    g_eye_extent = {sc.width, sc.height};
+    g_eye_room = {sc.width, sc.height};
+    g_eye_rect[0] = g_eye_rect[1] = g_eye_extent;
     // the theater screen stays for frames without a world (menus, films, loading): its images after the eyes'
     all.insert(all.end(), g_images.begin(), g_images.end());
     g_images = std::move(all);
-    LOGR("xr: eyes %ux%u (max %ux%u), %u images each", sc.width, sc.height, v[0].maxImageRectWidth,
-         v[0].maxImageRectHeight, g_eye_images);
+    LOGR("xr: eyes %ux%u in %ux%u (max %ux%u), %u images each", g_eye_extent.width, g_eye_extent.height, sc.width, sc.height,
+         v[0].maxImageRectWidth, v[0].maxImageRectHeight, g_eye_images);
     return true;
 }
 
@@ -732,6 +750,7 @@ bool CreateSession(VkInstance instance, VkPhysicalDevice pd, VkDevice dev, uint3
     sc.arraySize = 1;
     sc.mipCount = 1;
     XR_OK(xrCreateSwapchain(g_session, &sc, &g_screen));
+    g_screen_made++;
     xrEnumerateSwapchainImages(g_screen, 0, &n, nullptr);
     std::vector<XrSwapchainImageVulkan2KHR> images(n, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
     XR_OK(xrEnumerateSwapchainImages(g_screen, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())));
@@ -1042,8 +1061,6 @@ bool HeadAngles(float& yaw, float& pitch) {
 }
 std::atomic<uint32_t> g_score_w{0};  // SetScoreWidth
 void SetScoreWidth(uint32_t w) { g_score_w.store(w, std::memory_order_relaxed); }
-std::atomic<bool> g_dollar{false};
-void SetDollar(bool on) { g_dollar.store(on, std::memory_order_relaxed); }
 void SetDevView(bool on, float yaw, float pitch) {
     g_dev_yaw.store(yaw), g_dev_pitch.store(pitch), g_dev_view.store(on);
 }
@@ -1069,6 +1086,11 @@ VkExtent2D ImageExtent(uint32_t index) {
     const int eye = ImageEye(index);
     return eye == kTheater || eye == kPanel ? VkExtent2D{kScreenW, kScreenH} : g_eye_extent;
 }
+VkExtent2D EyeRect(uint32_t index, uint32_t w, uint32_t h) {
+    const int eye = ImageEye(index) & 1;
+    return g_eye_rect[eye] = w && h ? VkExtent2D{std::min(w, g_eye_room.width), std::min(h, g_eye_room.height)} : g_eye_extent;
+}
+uint32_t ScreenMade() { return g_screen_made; }
 VkExtent2D ScreenExtent() { return Stereo() ? g_eye_extent : VkExtent2D{kScreenW, kScreenH}; }
 
 bool RenderEye(int eye, EyeView& out) {
@@ -1366,6 +1388,9 @@ constexpr float kPanelBesideHud = 1.52f, kPanelBesideScreen = 4.8f;
 
 std::atomic<bool> g_last_theater{true};
 bool LastTheater() { return g_last_theater.load(std::memory_order_relaxed); }
+std::atomic<bool> g_pause_screen{false};
+void SetPauseScreen(bool on) { g_pause_screen.store(on, std::memory_order_relaxed); }
+bool PauseScreen() { return g_pause_screen.load(std::memory_order_relaxed); }
 std::atomic<bool> g_panel_below{false};
 void SetPanelBelow(bool below) { g_panel_below.store(below, std::memory_order_relaxed); }
 // under the theater screen (user 2026-12-09: the co-op page's keyboard and players under the main menu)
@@ -1386,6 +1411,25 @@ void SetIcons(const float (*at)[3], const float* size) {
         g_icon_size[i] = at && size ? size[i] : 0.0f;
         if (at) std::memcpy(g_icon_at[i], at[i], sizeof g_icon_at[i]);
     }
+}
+
+// whether either eye sees a thing of this size there, with room to spare for the head's turn until it's shown: a layer the
+// headset's compositor needn't have
+bool InView(const float* p, float size) {
+    for (int e = 0; e < 2; e++) {
+        const XrView& v = g_shown_views[e];
+        const XrQuaternionf& q = v.pose.orientation;
+        const XrVector3f o = Rotate({-q.x, -q.y, -q.z, q.w}, {p[0] - v.pose.position.x, p[1] - v.pose.position.y, p[2] - v.pose.position.z});
+        const float r = size * 0.75f;
+        if (o.x * o.x + o.y * o.y + o.z * o.z < 4 * r * r) return true;  // (right at the eye)
+        const float z = -o.z + r;
+        if (z <= 0.02f) continue;
+        const float x = o.x / z, y = o.y / z, m = r / z + 0.25f;
+        if (x > std::tan(v.fov.angleLeft) - m && x < std::tan(v.fov.angleRight) + m && y < std::tan(v.fov.angleUp) + m &&
+            y > std::tan(v.fov.angleDown) - m)
+            return true;
+    }
+    return false;
 }
 
 void SetRoomEyes(bool on) { g_room_eyes = on; }
@@ -1419,7 +1463,7 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
             if (g_dev_view.load(std::memory_order_relaxed)) pv[e].pose.orientation = g_real_q[e];
             pv[e].fov = g_shown_views[e].fov;
             pv[e].subImage.swapchain = g_eye_chain[e];
-            pv[e].subImage.imageRect = {{0, 0}, {int32_t(g_eye_extent.width), int32_t(g_eye_extent.height)}};
+            pv[e].subImage.imageRect = {{0, 0}, {int32_t(g_eye_rect[e].width), int32_t(g_eye_rect[e].height)}};
         }
         XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         proj.space = g_local;
@@ -1531,6 +1575,7 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
                 for (uint32_t i = 0; i < kIcons; i++) {
                     if (g_icon_size[i] <= 0) continue;
                     const float* p = g_icon_at[i];
+                    if (stereo::LeanHere('i') && !InView(p, g_icon_size[i])) continue;
                     float dx = c.head[0] - p[0], dy = c.head[1] - p[1], dz = c.head[2] - p[2];
                     float yaw = std::atan2(dx, dz), tilt = -std::atan2(dy, std::sqrt(dx * dx + dz * dz));
                     XrQuaternionf qy{0, std::sin(yaw * 0.5f), 0, std::cos(yaw * 0.5f)};
@@ -1568,15 +1613,6 @@ void EndFrame(bool drawn, bool theater, bool panel, bool card, bool tip, bool sc
             lives.subImage.imageRect = {{int32_t(kLivesX), int32_t(kScoreY)}, {int32_t(kLivesW), int32_t(kScoreH)}};
             lives.size = {kLivesWidth, kLivesWidth * kScoreH / kLivesW};
             if (long_w) lives.size = {};
-            if (g_dollar.load(std::memory_order_relaxed)) {
-                // (the banks in the game's fonts, ons_hud.cpp: the strips off, the dollar left of the cash, the hud's
-                // 285,44 in the top middle's item, grown 1.25 and pulled: as big as the grenade icon, 0.072 m)
-                // (the hud's 322,27: between the score and the cash, one row; user 2026-12-16: 5 in too low, was 0.42)
-                strip.pose = at(0.008f, 0.547f);
-                strip.subImage.imageRect = {{int32_t(kDollarX), 0}, {int32_t(kDollarPx), int32_t(kDollarPx)}};
-                strip.size = {0.05f, 0.05f};  // (the "$" a little bigger than the first strips')
-                lives.size = {};
-            }
         }
 #ifdef __ANDROID__
         // the headset's own sharpening as it puts the eyes on its lenses (VR GRAPHICS, user 2026-12-23)

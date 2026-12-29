@@ -1,4 +1,4 @@
-// Onslaught's hud banks in the game's own fonts (user 2026-12-10): the score and cash at the top middle, the lives
+// Onslaught's hud banks in the game's own fonts (user 2026-12-10): the score at the top middle, the lives
 // under the health, the wave and the enemies left under the ammo; the words small in the game's text font, the
 // numbers in the ammo count's.
 // - words: the game's text draw 0xD8B80 (cdecl (frame, text): frame +0 x +4 y +8/+0xC scale +0x10 rgba floats; text
@@ -8,8 +8,7 @@
 //   font, +0xC a turn; 0xCB6B0 lays out), its first all-digits call's frame, item and style copied (the style's offset
 //   zeroed), our digits through it
 // Drawn inside the hud items' callbacks (health 0xD8D90, ammo 0xD84B0, the top middle's text 0x1355B0: cdecl, plain
-// ret), each once a frame, so hud.cpp places and grows them with that corner. The cash's green dollar is an imgui
-// quad (vr_totest.cpp, xr.cpp). Till the game has drawn a text and an ammo count, the imgui strips stand in
+// ret), each once a frame, so hud.cpp places and grows them with that corner. Till the game has drawn a text and an ammo count, the imgui strips stand in
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -177,7 +176,7 @@ X86_FUNC(sub_000D8D90) {
     game::HudPlace(ctx, place);
 }
 
-// the top middle's text (its first call after the health): the score, and the cash beside the green dollar
+// the top middle's text (its first call after the health): the score
 X86_EXTERN_FUNC(__imp__sub_001355B0);
 X86_FUNC(sub_001355B0) {
     __imp__sub_001355B0(ctx, base);
@@ -185,8 +184,9 @@ X86_FUNC(sub_001355B0) {
     g_score_due = false;
     int score, cash, lives, wave, waves, enemies;
     if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies)) return;
-    // (user 2026-12-10: half the size again, the score and the cash side by side; the dollar between, xr.cpp)
-    Word(ctx, "SCORE", 232, 20);
-    Number(ctx, base, score, 274, 18, 0.5f);
-    if (cash >= 0) Number(ctx, base, cash, 334, 18, 0.5f);
+    // (user 2026-12-27: the cash off the hud, the store has it; the score alone in the middle, 320, however many digits)
+    constexpr float kGap = 42, kDigit = 6;  // from the word to its number, a digit's width at this size
+    const float x = 320 - (kGap + kDigit * float(std::to_string(score).size())) * 0.5f;
+    Word(ctx, "SCORE", x, 20);
+    Number(ctx, base, score, x + kGap, 18, 0.5f);
 }

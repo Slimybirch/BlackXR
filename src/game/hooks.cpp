@@ -31,7 +31,6 @@ using namespace layout;
 namespace d3d {
 void ViewScale(float xy);
 void SceneDraws(int kind);
-void VrViewUsed(const float* cam);  // d3d8.cpp: the player's own camera, transform slot 5
 }
 
 namespace weapons { std::string HeldCode(); uint32_t InvBusy(); uint32_t HeldWeapon(); }  // weapons.cpp
@@ -251,17 +250,6 @@ X86_FUNC(sub_00176F60) {
     bool gun = g_gun != 1 && gun_list;
     if (gun) d3d::ViewScale(g_gun);
     if (gun_list) game::VrGunFrame(ctx);
-    if (!gun_list && stereo::Eyes() == 2) {
-        // the player's camera, unshaken (its rows at +0xD0: left, up, at, the eye), for the renderer to take the game's
-        // shake off by (SCREEN SHAKE)
-        float cam[16];
-        const uint32_t rows = Player() + 0xD0;
-        for (int r = 0; r < 4; r++) {
-            for (int k = 0; k < 3; k++) cam[r * 4 + k] = G<float>(rows + 16 * r + 4 * k);
-            cam[r * 4 + 3] = r == 3 ? 1.0f : 0.0f;
-        }
-        d3d::VrViewUsed(cam);
-    }
     d3d::SceneDraws(gun_list ? 2 : 1);
     __imp__sub_00176F60(ctx, base);
     d3d::SceneDraws(0);
@@ -541,6 +529,29 @@ X86_FUNC(sub_001D2860) {
     bool tracer = from == kFromTracerA || from == kFromTracerB;
     if (tracer && stereo::Eyes() == 2) game::VrGunMap(&G<float>(out), true);
     else if (g_gun != 1 && tracer) OnGun(out + kMatrixPosition, true);
+}
+
+// The game's screen shake: its camera's modifier for explosions, shockwaves, hits and weapon jolts (vtable 0x28C1A0; ecx
+// it: +4 its age, +0xC its strength; [esp+4] the camera's state: +0x10 the field of view, +0x20 the turn, +0x30 the
+// place). vr: SCREEN SHAKE off (the default, user 2026-12-26) it works on a copy, so it ages and ends as it does and
+// the camera isn't touched; on, at 88% (user 2026-12-08). The address from blackVR's hook at 0x2020ED (MIT, Daniele Pusceddu)
+X86_EXTERN_FUNC(__imp__sub_00202080);
+X86_FUNC(sub_00202080) {
+    if (stereo::Eyes() != 2) return __imp__sub_00202080(ctx, base);
+    if (!game::Opt().vr_screen_shake) {
+        constexpr uint32_t kStateSize = 0x60;
+        static const uint32_t copy = mem::AllocSystem(kStateSize, 16);
+        std::memcpy(HostPtr(copy), HostPtr(R32(ctx.esp + 4)), kStateSize);
+        W32(ctx.esp + 4, copy);
+        return __imp__sub_00202080(ctx, base);
+    }
+    // (gone from the camera's list, and maybe freed, once it has run out: its strength put back only while it runs)
+    const uint32_t it = ctx.ecx;
+    const bool ends = !(G<float>(it + 4) + G<float>(ctx.esp + 8) < G<float>(it + 8));
+    const float strength = G<float>(it + 0xC);
+    if (!ends) G<float>(it + 0xC) = strength * 0.88f;
+    __imp__sub_00202080(ctx, base);
+    if (!ends) G<float>(it + 0xC) = strength;
 }
 
 // Recoil dies away by a factor a frame. ebx the player: the kick a shot leaves (0x1EFE58) is spent here before
@@ -1095,7 +1106,23 @@ void LodDistance(X86Context& ctx, uint8_t*) { ctx.xmm[0].f[0] *= VrDistance() / 
 void ParticleView(X86Context& ctx, uint8_t*) { ctx.xmm[1].f[0] /= VrDistance(); }
 void DistanceShorterSquared(X86Context& ctx, uint8_t*) { ctx.xmm[0].f[0] /= Reach() * Reach(); }
 void LimitLonger(X86Context& ctx, uint8_t*) { ctx.xmm[0].f[0] *= Reach(); }
-void CharacterDetail(X86Context& ctx, uint8_t*) { ctx.xmm[1].f[0] /= Reach(); }
+// a character's detail (0x1C5655: xmm1 its distance times the view's width, against its model's own distances at edi +0x28):
+// the 160 degree vr view made that 6x farther too, so enemies went to their coarse models a few metres off (user 2026-12-28:
+// "low-poly ... when I first saw them"). Given back the hip view, as the props' above
+void CharacterDetail(X86Context& ctx, uint8_t*) {
+    static const bool old = std::filesystem::exists(app::ExeDir() / "dev_lodold");
+    static const bool log = std::filesystem::exists(app::ExeDir() / "dev_lodlog");
+    if (log) {
+        static uint32_t n;
+        if (n++ % 60 == 0)
+            LOGR("character detail: %08X at %.1f m, view x%.2f, given x%.2f, %u levels past %.1f %.1f %.1f %.1f, dying %u, level %u",
+                 R32(ctx.ebp + 8), double(ctx.xmm[0].f[0]), double(ctx.xmm[1].f[0] / ctx.xmm[0].f[0]), double(VrDistance()),
+                 unsigned(G<uint8_t>(ctx.edi + 0x6B)), double(G<float>(ctx.edi + 0x28)), double(G<float>(ctx.edi + 0x2C)),
+                 double(G<float>(ctx.edi + 0x30)), double(G<float>(ctx.edi + 0x34)), R32(R32(ctx.ebp + 8) + 0x324),
+                 unsigned(G<uint8_t>(R32(ctx.ebp + 8) + 0xC8)));
+    }
+    ctx.xmm[1].f[0] *= (old ? 1 : VrDistance()) / Reach();
+}
 void PropLimit(X86Context& ctx, uint8_t*) { ctx.xmm[2].f[0] *= Reach() * Reach(); }
 constexpr uint32_t kParticleFarCut = 0xC4;
 constexpr uint32_t kCameraFarCut = 0x88;

@@ -21,7 +21,9 @@ struct Options {
     bool reload_blur = true;
     bool bloom = true;  // the glow added over bright parts of the frame (native/vulkan.cpp)
     bool fog = true;
-    uint32_t anti_aliasing = 0;  // 0 off, 1 FXAA as the frame goes onto the screen, 2 SSAA: twice the resolution
+    uint32_t anti_aliasing = 0;  // 0 off, 1 FXAA as the frame goes onto the screen, 2 SSAA: twice the resolution,
+                                 // 3 MSAA 2X, 4 MSAA 4X (native/vulkan.cpp MsaaWanted; a quest 3 starts at 3)
+    bool msaa_default_done = false;  // the quest 3's MSAA 2X was given once (game_info.cpp Quest3Default)
     bool hdr = false;  // a tone map that brings back the colours the console's overbright look burns out
     uint32_t draw_distance = 1;  // times the game's LOD and draw distances
     bool vr_grip_toggle = false;
@@ -62,8 +64,8 @@ struct Options {
     // vr: the render resolution lowered while frames run late (a big fight: user 2026-12-07, 29-44 fps), up to
     // RENDER RESOLUTION again once they hold the headset's rate (native/dynamic_resolution.cpp)
     bool vr_dynamic_res = true;
-    // vr: the game's screen shake (explosions shaking its camera): kept at 88% (user 2026-12-08: 10-13% less), or none
-    bool vr_screen_shake = true;
+    // vr: the game's screen shake (explosions and hits shaking its camera): none (user 2026-12-26), or at 88%
+    bool vr_screen_shake = false;
     bool menu_videos = true;  // the films behind the menus (user 2026-12-24), or black
     // vr: the AK-47 as the real rifle, its charging handle and port on the right (blackVR's way, MIT: the gun drawn mirrored,
     // user 2026-12-18), or as the game models it (VR SETTINGS, WEAPONS: ORIGINAL GAME DESIGN)
@@ -99,7 +101,7 @@ struct Options {
     std::string language = "int";  // one of kLanguages
     bool infinite_ammo = false;  // cheat: the player's magazine and reserve never go down
     uint32_t rapid_fire = 1;  // cheat: times the player's rate of fire, 1 the game's
-    bool no_recoil = false;  // cheat: the player's shots do not kick the view
+    bool no_recoil = false;  // RECOIL off: the player's shots kick neither the view nor the gun in the hand
     uint32_t game_speed = 100;  // cheat: percent of the game's speed, menus and films keep theirs
     bool god_mode = false;  // cheat: no hit takes the player's health
     bool one_hit_kill = false;  // cheat: any hit of the player's bullets kills

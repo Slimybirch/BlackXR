@@ -265,14 +265,6 @@ void VrLookUsed(float yaw, float pitch) {
     g_state.transforms[4][4] = 1.0f;
 }
 
-// and the player's own camera (its rows: left, up, at, the eye; vr: hooks.cpp as the world's lists begin) in transform
-// slot 5, [15] 1: the renderer takes the game's shake (its render camera against this) off the eyes by how much the
-// SCREEN SHAKE option keeps
-void VrViewUsed(const float* cam) {
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
-    for (int i = 0; i < 16; i++) g_state.transforms[5][i] = cam ? cam[i] : 0.0f;
-}
-
 // and the gun's frame in the camera's (vr_gun.cpp Frame, 11 floats), for the gun list moved to the hand; null: none
 void VrGunUsed(const float* frame) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);

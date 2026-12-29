@@ -823,7 +823,7 @@ void VulkanBackend::RoomCapture(Target* t) {
     if (slot < 0) slot = int(r.next), r.next = (r.next + 1) % kStillSlots;
     const VkRect2D to{{int32_t((slot % 4) * kStillW), int32_t((slot / 4) * kStillH)}, {kStillW, kStillH}};
     const float uv[4] = {0.125f, 0.125f, 0.75f, 0.75f};
-    Blit(r.stills, to, t->img, uv, {});
+    if (Image* from = Flat(*t)) Blit(r.stills, to, *from, uv, {});
     EndRender("room still");
     r.mask |= 1u << slot;
     Transition(r.stills, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);

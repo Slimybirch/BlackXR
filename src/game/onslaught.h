@@ -58,7 +58,6 @@ void OnslaughtCardUi();       // in the card's imgui frame
 std::string OnslaughtTip();   // the wrist strip's line: wave, enemies, lives (empty: none)
 bool OnslaughtScoreWanted();  // render thread: the hud's score strip is up
 void OnslaughtScoreLine(std::string& score, std::string& award);  // its line, and the last award (empty: none)
-bool OnslaughtGameFont();     // ons_hud.cpp: the banks are in the game's fonts (the strips stand down, the dollar shows)
-bool OnslaughtCash();         // this copy has cash (not a joining co-op one)
+bool OnslaughtGameFont();     // ons_hud.cpp: the banks are in the game's fonts (the strips stand down)
 int OnslaughtLives();         // render thread: the lives left for the hud's strip under the health (-1: none)
 }  // namespace game

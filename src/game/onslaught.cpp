@@ -2777,8 +2777,7 @@ std::string OnslaughtTip() {
 // render thread
 bool HudShown();  // hud.cpp
 bool OnslaughtGameFont();  // ons_hud.cpp: the lines are in the game's own font now (the strips stand down)
-bool OnslaughtScoreWanted() { return onslaught::Active() && HudShown(); }
-bool OnslaughtCash() { return true; }  // (every copy: a joining one's from the team's score)
+bool OnslaughtScoreWanted() { return onslaught::Active() && HudShown() && !OnslaughtGameFont(); }
 
 // ons_hud.cpp's numbers (game thread, in the hud's draw): false when onslaught isn't on; cash -1 none
 bool OnslaughtHudLines(int& score, int& cash, int& lives, int& wave, int& waves, int& enemies) {
@@ -2793,7 +2792,6 @@ void OnslaughtScoreLine(std::string& score, std::string& award) {
         return;
     }
     score = "SCORE " + std::to_string(Score());
-    score += "   $" + std::to_string(g_cash.load());
     std::lock_guard lock(g_prize_lock);
     award = NowMs() - g_award_at < 2500 ? g_award : std::string();
 }

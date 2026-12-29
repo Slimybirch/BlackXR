@@ -151,7 +151,16 @@ void CheatTakeDamage(X86Context& ctx, uint8_t* base) {
     const bool ak = !doomed.who && attacker && attacker == Player() && victim != attacker && victim &&
                     (held == "AK1" || held == "AK5") && !R32(victim + kCharDying);
     const float before = ak ? G<float>(victim + kCharHealth) : 0;
+    // dev_hits: each bullet's hit on a character: whose, what it's worth, the health before and after
+    static const bool dev_hits = std::filesystem::exists(app::ExeDir() / "dev_hits");
+    const float had = dev_hits ? G<float>(victim + kCharHealth) : 0;
+    const uint32_t part = R32(esp + 0x10), type = R32(esp + 0x14);
+    const float worth = G<float>(esp + 0xC);
     __imp__sub_001E74B0(ctx, base);
+    if (dev_hits)
+        LOGR("hit: %08X by %08X (kind %u%s), part %u type %u, worth %.1f, health %.1f -> %.1f, dying %u", victim, attacker,
+             attacker ? R32(attacker + kCharKind) : 0, attacker == Player() ? ", me" : "", part & 0xFF, type & 0xFF, double(worth),
+             double(had), double(G<float>(victim + kCharHealth)), R32(victim + kCharDying));
     Spare(doomed);
     if (ak && !R32(victim + kCharDying)) {
         float& health = G<float>(victim + kCharHealth);

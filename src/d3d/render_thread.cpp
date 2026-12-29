@@ -504,6 +504,32 @@ private:
                 continue;
             }
             bool present = false;
+            if (stereo::Together()) {
+                // both eyes at once: a batch is through as soon as it's drawn, but where a scope draws them again
+                if (b) {
+                    stereo::BeginEye(stereo::kBothEyes);
+                    if (frame_start_) scoping_ = stereo::Scope(), frame_start_ = false;  // (a frame of it whole or none)
+                    if (scoping_ && pending_.empty()) scope_start_ = states_[0];
+                    for (const Cmd& c : b->cmds) {
+                        Execute(*b, c, kMono);
+                        present |= c.op == Op::Present;
+                    }
+                    if (present) frame_start_ = true;
+                    if (!scoping_) {
+                        Finish(b);
+                        continue;
+                    }
+                    pending_.push_back(b);
+                }
+                if (!present && !waited && pending_.size() < kMaxPending) continue;
+                stereo::BeginEye(stereo::kScopeEye);
+                states_[2] = scope_start_;
+                for (Batch* p : pending_)
+                    for (const Cmd& c : p->cmds) Execute(*p, c, stereo::kScopeEye);
+                for (Batch* p : pending_) Finish(p);
+                pending_.clear();
+                continue;
+            }
             if (b) {
                 stereo::BeginEye(0);
                 for (const Cmd& c : b->cmds) {
@@ -612,6 +638,7 @@ private:
     State states_[3];  // the left eye's, the right's, the scope's
     State scope_start_;  // the right eye's state before its replay: the scope's replays from it
     std::vector<Batch*> pending_;  // stereo: drawn for the left eye, not yet for the right
+    bool frame_start_ = true, scoping_ = false;  // both eyes at once: the next batch starts a frame; this one has the scope's
 
     std::mutex m_;
     std::condition_variable cv_;

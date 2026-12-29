@@ -3,12 +3,17 @@
 #include <iterator>
 
 #include <toml++/toml.hpp>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 #include "app/app.h"
 #include "audio/output.h"
 #include "common/menu.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
+#include "core/log.h"
+#include "d3d/stereo.h"
 #include "game/coop.h"
 
 namespace game {
@@ -57,8 +62,25 @@ void Load(const void* table) {
             if (auto v = value.value<std::string>()) o.keys[std::string(id.str())] = *v;
 }
 
+// MSAA 2X on a Quest 3 or 3S until the player says otherwise (user 2026-12-27: 2 fps in the heaviest fights; the quest 2
+// has no room for it). Once: settings saved before it have it off without anyone having chosen that, and an OFF chosen
+// after it stays. FXAA and SSAA are the player's own choice, left alone
+void Quest3Default() {
+#if defined(__ANDROID__)
+    if (Opt().msaa_default_done || !stereo::MsaaHere()) return;
+    char model[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.product.model", model);
+    if (std::string(model).rfind("Quest 3", 0) != 0) return;
+    Opt().msaa_default_done = true;
+    if (Opt().anti_aliasing == 0) Opt().anti_aliasing = 3;
+    LOGR("settings: %s's default anti-aliasing given, now %u", model, Opt().anti_aliasing);
+#endif
+}
+
 // after the settings load, before boot
 void Init() {
+    if (Opt().anti_aliasing > 2 && !stereo::MsaaHere()) Opt().anti_aliasing = 0;
+    Quest3Default();
     BootLanguage();  // latched before the options can change the setting
     input::LoadBindings();
     audio::SetOutputMode(Opt().audio_output);
@@ -110,6 +132,7 @@ const app::GameInfo app::kGame = {
                 {"bloom", &game::Opt().bloom, nullptr},
                 {"fog", &game::Opt().fog, nullptr},
                 {"anti_aliasing", nullptr, &game::Opt().anti_aliasing},
+                {"msaa_default_done", &game::Opt().msaa_default_done, nullptr},
                 {"hdr", &game::Opt().hdr, nullptr},
                 {"fmv_scale", nullptr, &game::Opt().fmv_scale},
                 {"screen_filter", nullptr, &game::Opt().screen_filter},
@@ -149,7 +172,7 @@ const app::GameInfo app::kGame = {
                 {"vr_seated", &game::Opt().vr_seated, nullptr},
                 {"vr_refresh", nullptr, &game::Opt().vr_refresh},
                 {"vr_dynamic_res", &game::Opt().vr_dynamic_res, nullptr},
-                {"vr_screen_shake", &game::Opt().vr_screen_shake, nullptr},
+                {"screen_shake_on", &game::Opt().vr_screen_shake, nullptr},  // (was "vr_screen_shake", saved on when it defaulted on)
                 {"menu_videos", &game::Opt().menu_videos, nullptr},
                 {"vr_ak_original", &game::Opt().vr_ak_original, nullptr},
                 {"vr_elbow_tracking", &game::Opt().vr_elbow_tracking, nullptr},
@@ -166,7 +189,7 @@ const app::GameInfo app::kGame = {
                 {"audio_output", nullptr, &game::Opt().audio_output},
                 {"infinite_ammo", &game::Opt().infinite_ammo, nullptr},
                 {"rapid_fire", nullptr, &game::Opt().rapid_fire},
-                {"no_recoil", &game::Opt().no_recoil, nullptr},
+                {"no_recoil", &game::Opt().no_recoil, nullptr},  // (VR SETTINGS' RECOIL)
                 {"game_speed", nullptr, &game::Opt().game_speed},
                 {"god_mode", &game::Opt().god_mode, nullptr},
                 {"one_hit_kill", &game::Opt().one_hit_kill, nullptr},

@@ -11,6 +11,11 @@ constexpr int kScopeEye = 2;
 // render thread, each frame's right-eye replay: a scoped gun held near the eye, the frame replayed a third time from
 // its scope (vr_gun.cpp VrScopeWanted)
 bool Scope();
+// both eyes drawn at once, each command replayed once for the two (vulkan.cpp, Lean 'b'); kBothEyes begins them
+bool Together();
+constexpr int kBothEyes = 3;
+// MSAA can be chosen: a pc, and a quest that draws both eyes at once
+bool MsaaHere();
 
 }  // namespace stereo
 

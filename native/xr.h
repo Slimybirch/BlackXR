@@ -36,6 +36,8 @@ bool CreateSession(VkInstance instance, VkPhysicalDevice pd, VkDevice dev, uint3
 const std::vector<VkImage>& ScreenImages();
 VkFormat ScreenViewFormat();
 VkExtent2D ScreenExtent();
+constexpr uint32_t kScreenPxW = 1920, kScreenPxH = 1080;  // the quad screen's and the panel's size
+uint32_t ScreenMade();  // how many times the quad screen's swapchain was created
 bool Stereo();
 // the head's height in local space (metres), any thread; false before the first located view or without stereo
 bool HeadHeight(float& y);
@@ -90,10 +92,16 @@ void TakeLeftTrigger(bool taken);
 constexpr int kTheater = 2;
 constexpr int kPanel = 3;  // the settings panel's own swapchain (beside the game's menus)
 bool LastTheater();
+// the theater screen holds the paused game's menu, play still up behind it (vulkan.cpp Present)
+void SetPauseScreen(bool on);
+bool PauseScreen();
 // game thread: the panel goes under the theater screen, not beside it (the title menu's CO-OP page)
 void SetPanelBelow(bool below);  // the last frame went to the theater screen (menus, films, loading), not the eyes
 int ImageEye(uint32_t index);
 VkExtent2D ImageExtent(uint32_t index);
+// render thread: the part of an eye's image its picture goes in this frame, from the corner, as big as asked or as fits
+// (Lean 'x'; 0 0: the eye's own size), which EndFrame then shows
+VkExtent2D EyeRect(uint32_t index, uint32_t w, uint32_t h);
 
 // an eye as the frame being drawn sees it, in the local space (openxr: metres, y up, -z ahead): position,
 // orientation (x y z w), tangents of the fov's left right up down angles (left and down negative)
@@ -142,10 +150,6 @@ constexpr float kScoreLong = 0.72f;
 void SetScoreWidth(uint32_t w);
 // and its lives (user 2026-12-10) beside it in the swapchain, shown under the hud's health
 constexpr uint32_t kLivesX = 660, kLivesW = 320;
-// the cash's green dollar (vr_totest.cpp, from the user's picture) at (kDollarX, 0), kDollarPx square, in the card's
-// pass; SetDollar (render thread, before EndFrame) shows it at the score bank's cash in place of the strips
-constexpr uint32_t kDollarX = 1460, kDollarPx = 64;
-void SetDollar(bool on);
 // render thread: where the right controller's ray meets the card (0..1 across and down); false: off it or not shown
 bool CardPointer(float& u, float& v);
 // the settings panel over play (stereo): the screen's swapchain on a quad 1 m ahead of where the head looked when it

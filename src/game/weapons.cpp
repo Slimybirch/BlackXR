@@ -477,11 +477,15 @@ uint64_t EntryKey(const Level& l, int type) {
 
 uint32_t Slot(const Level& l, int i) { return R32(R32(l.inventory + kInvSlots) + uint32_t(i) * 4); }
 
+void WorldMuzzles(const Level& l);
+bool WorldBarrel(uint32_t type, float out[3]);
+
 void Refresh() {
     Level l;
     weapons::View v;
     v.in_level = ReadLevel(l);
     if (v.in_level) {
+        WorldMuzzles(l);
         static uint32_t dumped_manager;  // once a level: every type of the table, to see which ones are suppressed
         if (l.manager != dumped_manager) {
             dumped_manager = l.manager;
@@ -1102,6 +1106,13 @@ int LevelId() {
 }
 int MissionLevel(int m) { return G<int8_t>(0x288648 + uint32_t(m)); }
 
+// (for coop_shots.cpp)
+bool WorldMuzzle(uint32_t type, float out[3]) { return WorldBarrel(type, out); }
+// a weapon type's code (a hit's: whose gun it came from)
+std::string TypeCode(uint32_t type) {
+    Level l;
+    return ReadLevel(l) && type < uint32_t(l.count) ? CodeOf(Decode(EntryKey(l, int(type)))) : std::string();
+}
 std::string HeldCode() {
     Level l;
     if (!ReadLevel(l)) return {};
@@ -1586,6 +1597,7 @@ struct WorldGun {
         float lo[3] = {}, hi[3] = {};
     } near_, far_;
     int level = 0;
+    std::vector<std::array<float, 3>> front;  // its foremost corners, for its barrel's end
 };
 std::map<std::string, WorldGun> g_world_guns;
 constexpr uint32_t kWorldGunsRoom = 6u << 20;   // at most this much of the game's 64 MB
@@ -1651,6 +1663,9 @@ WorldGun* MakeWorldGun(const std::string& code, const std::string& skin, uint32_
         LOGR("weapons: no room for %s's world model (%u KB, %u KB in use): left the game's", skin.c_str(), size / 1024, total() / 1024);
         return nullptr;
     }
+    g.front.clear();
+    for (const auto& v : m.near_.v)
+        if (v.p[2] > 0.05f) g.front.push_back({v.p[0], v.p[1], v.p[2]});
     g.size = size, g.tex = g.va, g.word = m.word, g.w = m.w, g.h = m.h, g.fmt = m.fmt, g.level = g_world_level;
     std::memcpy(HostPtr(g.tex), m.tex.data(), m.tex.size());
     uint32_t at = g.va + tex;
@@ -1667,6 +1682,62 @@ WorldGun* MakeWorldGun(const std::string& code, const std::string& skin, uint32_
     LOGR("weapons: %s's world model is the hand's: %zu and %zu triangles, a %u x %u texture, %u KB (%u KB for all)", skin.c_str(),
          m.near_.i.size() / 3, m.far_.i.size() / 3, m.w, m.h, size / 1024, total() / 1024);
     return &g;
+}
+
+// where its barrel ends: the foremost of what's round the line the muzzle is on, 0 none
+float BarrelEnd(const WorldGun& g, const float* at) {
+    float end = 0;
+    for (const auto& v : g.front)
+        if (std::hypot(v[0] - at[0], v[1] - at[1]) < 0.025f) end = std::max(end, v[2]);
+    return end;
+}
+
+// Others' muzzle flashes: the game puts a soldier's on its gun's matrix (attachment 0) at a place of the weapon's type
+// ([entry +8] +0x80, the gun's own metres; read by 0x176BD0 at 0x176D0E and by nothing else), made for its own models.
+// The MP5's and the Uzi's barrels end short of it since the world models are the hand's: put on the barrel's end
+void WorldMuzzles(const Level& l) {
+    static std::map<uint32_t, float> told;
+    static uint32_t calls = 0;
+    if (calls++ % 32) return;  // (a level's models come a few at a time; nothing here is worth every call)
+    for (int t = 0; t < l.count; t++) {
+        const uint32_t data = R32(l.entries + uint32_t(t) * kEntrySize + 8);
+        if (const auto was = told.find(data); data && was != told.end() && std::fabs(was->second - G<float>(data + 0x88)) <= 1e-4f) continue;
+        const std::string code = CodeOf(Decode(EntryKey(l, t)));
+        const auto it = g_world_guns.find(code);
+        if (!data || it == g_world_guns.end() || !it->second.va) continue;
+        float* at = &G<float>(data + 0x80);
+        const float end = BarrelEnd(it->second, at);
+        if (const auto was = told.find(data); was == told.end() || std::fabs(was->second - at[2]) > 1e-4f) {
+            const bool ours = code == "MP1" || code == "MP5" || code == "SMG" || code == "SM5";
+            LOGR("weapons: %s's flash as others see it: %.3f %.3f %.3f on the gun, its barrel's end at %.3f%s", code.c_str(), double(at[0]),
+                 double(at[1]), double(at[2]), double(end), ours && end > 0.1f ? ": put there" : "");
+            if (ours && end > 0.1f) at[2] = end;
+            told[data] = at[2];
+        }
+    }
+}
+
+// the end of a type's barrel on its world model, the gun's own metres (a partner's flash): the hand's mesh's where it's
+// known, else the game's place
+bool WorldBarrel(uint32_t type, float out[3]) {
+    Level l;
+    if (!ReadLevel(l) || type >= uint32_t(l.count)) return false;
+    const uint32_t data = R32(l.entries + type * kEntrySize + 8);
+    if (!data) return false;
+    std::memcpy(out, &G<float>(data + 0x80), 12);
+    const std::string code = CodeOf(Decode(EntryKey(l, int(type))));
+    const auto it = g_world_guns.find(code);
+    if (code == "RPG" || code == "GRL" || it == g_world_guns.end() || !it->second.va) return true;
+    if (out[2] < 0.01f) {  // (the magnum has no place of its own: the middle of its foremost corners)
+        float most = 0, sum = 0;
+        int n = 0;
+        for (const auto& v : it->second.front) most = std::max(most, v[2]);
+        for (const auto& v : it->second.front)
+            if (v[2] > most - 0.004f) sum += v[1], n++;
+        if (n) out[0] = 0, out[1] = sum / float(n);
+    }
+    if (const float end = BarrelEnd(it->second, out); end > 0.1f) out[2] = end;
+    return true;
 }
 
 void SetWorldGun(const WorldGun& g, uint32_t model, uint32_t texture, uint32_t texels) {

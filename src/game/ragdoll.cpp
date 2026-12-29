@@ -35,10 +35,13 @@ void TestEvent(const std::string& name);  // vr_totest.cpp
 void VrRequestThrow(int hand);            // vr_grenade.cpp: a throw from that hand (1 the right)
 }  // namespace game
 using game::TestEvent;
-namespace weapons { std::string HeldCode(); }
+namespace weapons { std::string HeldCode(); std::string TypeCode(uint32_t type); }
 void DevGiveNext();  // weapons.cpp: dev_give's next gun (dev_ragdoll_test)
 bool DevGiveDone();  // its list done
-namespace coop::npcs { bool DevRespawn(X86Context& ctx, uint64_t name); }  // coop_npcs.cpp
+namespace coop::npcs {  // coop_npcs.cpp
+bool DevRespawn(X86Context& ctx, uint64_t name);
+int BodyOf(uint32_t ch);
+}
 
 namespace ragdoll {
 
@@ -204,9 +207,11 @@ struct HitNote {
     float power = 0;
     int64_t us = 0;
     bool point = false;  // at is where it hit (else the chest's)
-    bool shotgun = false;  // the player's shotgun's
+    bool shotgun = false;  // a player's shotgun's
+    bool waits = false;    // co-op: on another copy's enemy, whose death comes from there a moment later
 };
 std::unordered_map<uint32_t, HitNote> g_hits;
+constexpr int64_t kWaits = 700000;  // us: a pellet's flight there, the kill's way back
 struct BlastNote { V at; float dmg; int64_t us; };
 std::unordered_map<uint32_t, BlastNote> g_blasts;
 struct Flinch { V at, dir; float power; int64_t us; };
@@ -805,7 +810,7 @@ void Begin(X86Context& ctx, uint32_t ch) {
     // the killing hit, a blast
     const char* how = "no hit";
     float power = 0;
-    if (auto h = g_hits.find(ch); h != g_hits.end() && NowUs() - h->second.us < 150000) {
+    if (auto h = g_hits.find(ch); h != g_hits.end() && NowUs() - h->second.us < (h->second.waits ? kWaits : 150000)) {
         const HitNote& n = h->second;
         V at = n.point ? n.at : b.x[C];
         power = n.power;
@@ -893,7 +898,7 @@ bool StruckAt(uint32_t victim, V& at) {
     return found;
 }
 
-void Hit(X86Context& ctx) {
+void Hit(X86Context& ctx, bool waits) {
     if (!Enabled()) return;
     uint32_t victim = ctx.ecx;
     if (!victim || R32(victim + kCharType) == 2) return;
@@ -913,14 +918,15 @@ void Hit(X86Context& ctx) {
     }
     if (!point) at = feet + V{0, 1.3f, 0};
     if (attacker && attacker == Player() && StruckAt(victim, at)) point = true;
-    float power = attacker && attacker == Player() ? Power(weapons::HeldCode())
-                                                   : std::clamp(std::isfinite(dmg) ? dmg / 40.0f : 2.0f, 0.8f, 3.0f);
+    // a player's gun: the one in hand, or a partner's by its bullet's type (its attacker is the partner's body here:
+    // taken for a soldier's rifle, a guest's shotgun threw nobody back on the host's copy)
+    const std::string gun = !attacker ? std::string() : attacker == Player() ? weapons::HeldCode()
+                            : coop::npcs::BodyOf(attacker) >= 0 ? weapons::TypeCode(R32(ctx.esp + 0x14) & 0xFF) : std::string();
+    float power = !gun.empty() ? Power(gun) : std::clamp(std::isfinite(dmg) ? dmg / 40.0f : 2.0f, 0.8f, 3.0f);
     int64_t now = NowUs();
     g_hits[victim] = {at, dir, power, now, point};
-    if (attacker && attacker == Player()) {
-        const std::string held = weapons::HeldCode();
-        g_hits[victim].shotgun = held == "SHG" || held == "SH5" || held == "RM1" || held == "RM5";
-    }
+    g_hits[victim].shotgun = gun == "SHG" || gun == "SH5" || gun == "RM1" || gun == "RM5";
+    g_hits[victim].waits = waits;
     static int told = 0;
     if (told++ < 8)
         LOGR("ragdoll: hit %08X at %.2f %.2f %.2f (%s, %.2f m from its feet), way %.2f %.2f %.2f, damage %.1f, power %.1f",
@@ -942,7 +948,7 @@ void Hit(X86Context& ctx) {
 void Death(uint32_t ch, uint32_t dirp, float dmg) {
     if (!Enabled() || !ch) return;
     auto h = g_hits.find(ch);
-    if (h != g_hits.end() && NowUs() - h->second.us < 150000) return;  // TakeDamage's own, with its point
+    if (h != g_hits.end() && NowUs() - h->second.us < (h->second.waits ? kWaits : 150000)) return;  // TakeDamage's own, with its point
     V dir = dirp ? Norm(GV(dirp)) : V{0, 0, 0};
     if (!Finite(dir) || Len(dir) < 0.5f) return;
     g_hits[ch] = {GV(ch + kCharPos) + V{0, 1.3f, 0}, dir, std::clamp(std::isfinite(dmg) ? dmg / 40.0f : 2.0f, 1.0f, 3.0f),

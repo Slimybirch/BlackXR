@@ -11,7 +11,7 @@ bool Enabled();  // the test build (its package), or the ragdoll option; dev_rag
 // vr_ally_arms.cpp, 0x97410's wrapper: a character's bones just made (model space, [pose+0x50])
 void Composed(uint32_t ch, uint32_t pose);
 // cheats.cpp, TakeDamage 0x1E74B0 before the game (ecx the victim; hit record, &dir, damage, part, type, attacker)
-void Hit(X86Context& ctx);
+void Hit(X86Context& ctx, bool waits = false);  // waits: its victim is another copy's, its death still to come from there
 // coop_world.cpp: the death 0x205C60 (victim, &dir, damage), to a corpse 0x1DA240 (after it), let go 0x1DA1A0
 void Death(uint32_t ch, uint32_t dir, float dmg);
 void Start(X86Context& ctx, uint32_t ch);

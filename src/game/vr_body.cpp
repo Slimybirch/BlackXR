@@ -225,6 +225,7 @@ int64_t VrSinceResumeMs() {  // since play came back from the last pause (a larg
 // hints too: the game pauses for some (level 1's "red hit ring indicates attack direction"), its hud still up and no
 // menu page; not a menu (no settings panel, the hud kept head-locked) unless asked for
 std::atomic<bool> g_page_up{false};  // a menu page is up (VrPad, game thread)
+std::atomic<bool> g_pause_page{false};  // it's the pause menu's (PauseMenu, PauseMenuOptionXbox)
 bool VrLogicStopped() {
     int64_t t = g_logic_ms.load(std::memory_order_relaxed);
     return t && NowMs() - t > 100;
@@ -232,6 +233,12 @@ bool VrLogicStopped() {
 bool VrMenuOverPlay(bool hints) {
     int64_t t = g_logic_ms.load(std::memory_order_relaxed);
     return t && NowMs() - t > 300 && (hints || g_page_up.load(std::memory_order_relaxed) || !HudShown());
+}
+// the pause menu's pages over play: alone on the theater screen, in the dark (user 2026-12-26, as blackVR). Sooner than
+// the above: a page up is no hitch. Not the failed page: play goes on behind it, it only flickered
+bool VrPausePage() {
+    int64_t t = g_logic_ms.load(std::memory_order_relaxed);
+    return t && NowMs() - t > 120 && g_pause_page.load(std::memory_order_relaxed);
 }
 
 void VrControls(input::Pad& pad) {
@@ -406,9 +413,14 @@ void VrPad(input::Pad& pad) {
                                                 "memcardmessage"};
         std::string page = PageName();
         g_page_up.store(!page.empty(), std::memory_order_relaxed);
-        bool title_menu = xr::LastTheater() && std::find(std::begin(kNotMenus), std::end(kNotMenus), page) ==
+        // (and what it opens, till all are away: ConfirmWarning, asked before RESTART and QUIT)
+        g_pause_page.store(page.rfind("PauseMenu", 0) == 0 || (g_pause_page.load(std::memory_order_relaxed) &&
+                                                               !page.empty() && page != "MissionFailed"),
+                           std::memory_order_relaxed);
+        const bool dark = xr::PauseScreen();  // the pause menu on the theater screen: no title menu
+        bool title_menu = xr::LastTheater() && !dark && std::find(std::begin(kNotMenus), std::end(kNotMenus), page) ==
                                                    std::end(kNotMenus);
-        bool paused = VrMenuOverPlay() && !xr::LastTheater();
+        bool paused = VrMenuOverPlay() && (dark || !xr::LastTheater());
         // (user 2026-12-09: the front end needs no second window: the title menu's own CO-OP and CHEATS pages, the
         // VR settings in its options. The panel shows beside the pause menu, its cheats, and for the first launch's setup)
         // (user 2026-12-09: none on the main menu, but the first launch's setup there before the game, as at first,

@@ -25,6 +25,7 @@
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
 #include "common/translations.h"
+#include "d3d/stereo.h"
 #include "game/coop_voice.h"
 #include "game/weapons.h"
 #include "xr.h"
@@ -129,8 +130,10 @@ constexpr uint32_t kAnisoValues[] = {0, 2, 4, 8, 16};
 const char* const kAnisoNames[] = {"GAME DEFAULT", "2x", "4x", "8x", "16x"};
 constexpr uint32_t kDistances[] = {1, 2, 4, 8};
 const char* const kDistanceNames[] = {"GAME DEFAULT", "2x", "4x", "8x"};
-constexpr uint32_t kAntiAliasings[] = {0, 1, 2};
-const char* const kAntiAliasingNames[] = {"OFF", "FXAA", "SSAA 2X"};
+constexpr uint32_t kAntiAliasings[] = {0, 1, 3, 4, 2};
+const char* const kAntiAliasingNames[] = {"OFF", "FXAA", "MSAA 2X", "MSAA 4X", "SSAA 2X"};
+constexpr uint32_t kPlainAntiAliasings[] = {0, 1, 2};  // (a quest without MSAA: stereo::MsaaHere)
+const char* const kPlainAntiAliasingNames[] = {"OFF", "FXAA", "SSAA 2X"};
 constexpr uint32_t kFmvScales[] = {0, 1};
 const char* const kFmvScaleNames[] = {"FILL", "4:3"};
 constexpr uint32_t kScreenFilters[] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
@@ -360,6 +363,7 @@ constexpr Row kVrRows[] = {
     {Kind::Heading, -1, "COMFORT"},
     {Kind::Value, kVrVignette, "VIGNETTE WHILE MOVING"},
     {Kind::Value, kVrShake, "SCREEN SHAKE"},
+    {Kind::Value, kNoRecoil, "RECOIL"},  // (was the cheats' NO RECOIL, the same setting)
     {Kind::Value, kVrSeated, "SEATED MODE"},
     {Kind::Heading, -1, "HEIGHT"},
     {Kind::Value, kVrCalibrate, "STAND STRAIGHT AND PRESS"},
@@ -407,6 +411,7 @@ constexpr Row kVrGraphicsRows[] = {
 #ifndef __ANDROID__
     // pcvr / steam frame only: the quest draws no sun and moon lighting
     {Kind::Value, kVrLighting, "LIGHTING"},
+    {Kind::Value, kAntiAliasing, "ANTI-ALIASING"},
 #else
     {Kind::Value, kVrSharpening, "SHARPENING"},
 #endif
@@ -474,7 +479,6 @@ constexpr Row kTitleCheatRows[] = {
     {Kind::Value, kInfiniteAmmo, "INFINITE AMMO"},
     {Kind::Value, kInfiniteGrenades, "INFINITE GRENADES"},
     {Kind::Value, kRapidFire, "RAPID FIRE"},
-    {Kind::Value, kNoRecoil, "NO RECOIL"},
     {Kind::Heading, -1, "PLAYER"},
     {Kind::Value, kGodMode, "GOD MODE"},
     {Kind::Value, kOneHitKill, "ONE-HIT KILL"},
@@ -492,7 +496,6 @@ constexpr Row kCheatRows[] = {
     {Kind::Value, kInfiniteAmmo, "INFINITE AMMO"},
     {Kind::Value, kInfiniteGrenades, "INFINITE GRENADES"},
     {Kind::Value, kRapidFire, "RAPID FIRE"},
-    {Kind::Value, kNoRecoil, "NO RECOIL"},
     {Kind::Heading, -1, "PLAYER"},
     {Kind::Value, kGodMode, "GOD MODE"},
     {Kind::Value, kOneHitKill, "ONE-HIT KILL"},
@@ -571,7 +574,6 @@ bool* ToggleFlag(Settings& s, int id) {
         case kInvertMouse: return &o.invert_mouse;
         case kHoldAim: return &o.hold_aim;
         case kInfiniteAmmo: return &o.infinite_ammo;
-        case kNoRecoil: return &o.no_recoil;
         case kGodMode: return &o.god_mode;
         case kOneHitKill: return &o.one_hit_kill;
         case kInfiniteGrenades: return &o.infinite_grenades;
@@ -634,7 +636,8 @@ bool StepDisplayRow(int id, int step, Settings& s, char (&text)[64]) {
             return true;
         case kAntiAliasing:
             std::snprintf(text, sizeof(text), "%s",
-                          kAntiAliasingNames[StepTable(kAntiAliasings, o.anti_aliasing, step)]);
+                          stereo::MsaaHere() ? kAntiAliasingNames[StepTable(kAntiAliasings, o.anti_aliasing, step)]
+                                             : kPlainAntiAliasingNames[StepTable(kPlainAntiAliasings, o.anti_aliasing, step)]);
             return true;
         case kScreenFilter:
             std::snprintf(text, sizeof(text), "%s",
@@ -781,8 +784,14 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
                 std::snprintf(text, sizeof(text), "%s", o.vr_reticle ? kSize[std::min(o.vr_reticle_size, 2u)] : "OFF");
             }
             return true;
+        case kNoRecoil:
+            // blackquest (user 2026-12-26): the kick of the gun in the hand, or none; the setting is the other way round
+            if (step) o.no_recoil = !o.no_recoil;
+            std::snprintf(text, sizeof(text), o.no_recoil ? "OFF" : "ON");
+            return true;
         case kVrShake:
-            // blackquest (user 2026-12-08): the game's shake of its camera (explosions) a little less, or none
+            // blackquest: the game's shake of its camera (explosions, hits; hooks.cpp sub_00202080), none by default
+            // (user 2026-12-26), or a little less than its own (user 2026-12-08)
             if (step) o.vr_screen_shake = !o.vr_screen_shake;
             std::snprintf(text, sizeof(text), o.vr_screen_shake ? "ON (A LITTLE LESS)" : "OFF");
             return true;
@@ -1060,7 +1069,6 @@ void RestoreDefaults(int page) {
         game::Options none;
         o.infinite_ammo = none.infinite_ammo;
         o.rapid_fire = none.rapid_fire;
-        o.no_recoil = none.no_recoil;
         o.game_speed = none.game_speed;
         o.god_mode = none.god_mode;
         o.one_hit_kill = none.one_hit_kill;
@@ -1091,7 +1099,6 @@ void RestoreDefaults(int page) {
     // the cheats page has its own defaults
     o.infinite_ammo = keep.infinite_ammo;
     o.rapid_fire = keep.rapid_fire;
-    o.no_recoil = keep.no_recoil;
     o.game_speed = keep.game_speed;
     o.god_mode = keep.god_mode;
     o.one_hit_kill = keep.one_hit_kill;
