@@ -2,6 +2,15 @@
 
 *Formerly BlackQuest.*
 
+<a href="https://discord.gg/flat2vr"><img src=".github/discord.png" alt="Join the Discord" height="48"></a>
+
+**Black XR has its own channel in the Flat2VR Modding Discord.** For feature requests, issues, praise, criticism, or just
+to show off your gameplay!
+
+1. Join the server with the button above.
+2. Then go straight to the [Black XR channel](https://discord.com/channels/747967102895390741/1583515858662068396)
+   (this link only works once you've joined).
+
 A standalone Meta Quest 3 VR port of *Black* (Criterion, 2006), the original Xbox version, running natively on
 the headset. It is built on [black-android](https://github.com/ranggacasper/black-android): the game's x86 code is
 statically recompiled to C++ with [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp) and built for arm64,
