@@ -20,7 +20,11 @@
 #include "game/range_objects.h"
 #include "game/range_props.h"
 #include "game/vr_lights.h"
+#include "sound/host_voice.h"
 #include "xdk/hle.h"
+#include "xr.h"
+
+namespace game { void TestEvent(const std::string& name); }  // vr_totest.cpp
 
 using namespace kernel;
 
@@ -273,6 +277,17 @@ X86_FUNC(sub_001E0970) {
             game::g_at = game::Clock::now();
             game::g_any = true;
             game::Light(game::g_blasts, p, game::g_radius, 1.0f, false);
+        }
+        // the hearing dulled, close by (user 2026-12-31): all of it within 2 m, none past 5 to 10 by the blast's size
+        if (float me[3]; xr::Stereo() && r > 1.5f && sound::Listener(me)) {
+            const float d = std::sqrt((p[0] - me[0]) * (p[0] - me[0]) + (p[1] - me[1]) * (p[1] - me[1]) + (p[2] - me[2]) * (p[2] - me[2]));
+            const float reach = std::clamp(r * 1.5f, 5.0f, 10.0f), much = std::clamp((reach - d) / (reach - 2), 0.0f, 1.0f);
+            if (much > 0.05f) {
+                sound::Muffle(much);
+                game::TestEvent("hearing_muffled");
+                static int said = 0;
+                if (said++ < 20) LOGR("sound: hearing dulled %.0f%%: a blast %.1f m off, radius %.1f", double(much) * 100, double(d), double(r));
+            }
         }
         static int told = 0;
         if (told < 30) told++, LOGR("light: blast kind %u at %.1f %.1f %.1f, radius %.1f", ctx.eax, p[0], p[1], p[2], r);

@@ -1765,6 +1765,7 @@ void HandMelee(X86Context& ctx) {
         if (!met) return;
         LOGR("vr melee: %s hand, a strike at %.1f %.1f %.1f on %s (kind %u)", which, G<float>(rec), G<float>(rec + 4),
              G<float>(rec + 8), what ? "a thing" : "the level", kind);
+        xr::Pulse(h, 0.6f, 0.06f);  // (user 2026-12-30: a melee felt)
         h = -1;
         MeleeStrike(ctx, at, way, rec);
         MeleeSound();
@@ -1773,6 +1774,7 @@ void HandMelee(X86Context& ctx) {
     }
     LOGR("vr melee: %s hand, a hit (%.2f m off the swing, %lld ms into it)", which, best_d,
          (long long)(now - (until - kSwingMs)));
+    xr::Pulse(h, 1.0f, 0.1f);
     h = -1;  // one enemy a swing
     float l = std::sqrt(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
     float dir[4] = {l > 1e-3f ? vel[0] / l : 0, l > 1e-3f ? vel[1] / l : 0, l > 1e-3f ? vel[2] / l : 1, 0};
@@ -1818,6 +1820,8 @@ X86_FUNC(sub_001E4580) {
     // this very call, so capture the ID even before +0x154 has been set.
     if (G<uint8_t>(p + 0x13B))
         g_objective_pickup = Name(R32(p + 8), R32(p + 12));
+    // onslaught: what a pickup of the mission's would set off is never wanted, and may be an unloaded unit's
+    if (onslaught::Active()) W32(p + 0x158, 0);
     __imp__sub_001E4580(ctx, base);
     g_objective_pickup = previous;
 }
@@ -1860,7 +1864,7 @@ X86_FUNC(sub_00205C60) {
         n.shooter = n.partner ? coop::CurrentPartner() : coop::LocalPlayer();
     }
     ragdoll::Death(ch, R32(ctx.esp + 0x10), G<float>(ctx.esp + 0x14));
-    onslaught::OnDeath(ch, R32(ctx.esp + 0x18), R32(ctx.esp));  // (its score: by whom, how)
+    onslaught::OnDeath(ch, R32(ctx.esp + 0x18), R32(ctx.esp), int(R32(ctx.esp + 0xC) & 0xFF));  // (its score: by whom, how)
     __imp__sub_00205C60(ctx, base);
 }
 

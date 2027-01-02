@@ -11,11 +11,17 @@ constexpr uint32_t kGameFrameTime = 0x2F3A38;
 
 // game object
 constexpr uint32_t kGame = 0x2D45F0;
+constexpr uint32_t kGameUnit = 0x2020D;       // byte: the part of the mission it starts from
 constexpr uint32_t kGameState = 0x21070;
 constexpr uint32_t kGameClockStep = 0x2013C;  // float: its clock's step
 constexpr uint32_t kFrontEnd = 0x20220;
 constexpr uint32_t kFilmPlayer = 0x4C;      // in the front end
 constexpr uint32_t kCurrentFilm = 0x2042C;  // the front end's +0x20C
+
+// the mission's last checkpoint
+constexpr uint32_t kHasCheckpoint = 0x2F3BF8;   // byte
+constexpr uint32_t kCheckpointUnit = 0x2A7EDC;  // the unit after it
+constexpr uint32_t kAllowContinue = 0x2EC464;   // the mission failed page has its continue
 
 // film table
 constexpr uint32_t kFilmTable = 0x29D9C0;

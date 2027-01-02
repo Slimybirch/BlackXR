@@ -1,7 +1,9 @@
 // decoding, levels and the mix
+#include <filesystem>
 #include <atomic>
 #include <chrono>
 
+#include "app/app.h"
 #include "sound/sound.h"
 #include "xr.h"
 
@@ -685,6 +687,22 @@ void CuePcm(const int16_t* p, uint32_t frames, uint32_t rate, float gain, float 
     g_cues.push_back({std::move(out), 0, l, r});
 }
 
+// the same with two channels, interleaved: both queued at once, so they stay in step
+void CueStereo(const int16_t* p, uint32_t frames, uint32_t rate, float gain) {
+    if (!p || !rate || frames < 2) return;
+    const double step = double(rate) / audio::kRate;
+    std::vector<float> out[2];
+    for (int c = 0; c < 2; c++)
+        for (double t = 0; t < frames - 1; t += step) {
+            const size_t i = size_t(t);
+            const float f = float(t - i), a = p[i * 2 + c], b = p[i * 2 + 2 + c];
+            out[c].push_back(gain * (a + (b - a) * f) / 32768.0f);
+        }
+    std::lock_guard lock(g_cue_lock);
+    g_cues.push_back({std::move(out[0]), 0, 1, 0});
+    g_cues.push_back({std::move(out[1]), 0, 0, 1});
+}
+
 void MixCues(float* out, uint32_t frames) {
     std::lock_guard lock(g_cue_lock);
     for (HostCue& c : g_cues)
@@ -697,7 +715,56 @@ void MixCues(float* out, uint32_t frames) {
 
 extern std::atomic<float> g_game_gain;  // host_voice.cpp
 
+// blackquest: the hearing dulled a moment by a blast close by (user 2026-12-31): everything heard through a low pass and
+// a little quieter, opening again over a few seconds. The blast itself comes through: its sound begins up to 0.2 s after it, most of it over by 0.6, so it closes from 0.4 s on
+std::atomic<uint32_t> g_muffle_asked{0};  // (how much, thousandths, till the mix has taken it)
+void Muffle(float much) {
+    const uint32_t want = uint32_t(std::clamp(much, 0.0f, 1.0f) * 1000);
+    uint32_t was = g_muffle_asked.load();
+    while (want > was && !g_muffle_asked.compare_exchange_weak(was, want)) {}
+}
+std::atomic<float> g_muffled{0};
+float Muffled() { return g_muffled.load(std::memory_order_relaxed); }
+static void MuffleMix(float* out, uint32_t frames) {
+    static float target = 0, now = 0, wait = 0, hold = 0, fall = 1, y[2][kOuts] = {};
+    if (const uint32_t asked = g_muffle_asked.exchange(0)) {
+        const float s = float(asked) / 1000;
+        if (s >= now) target = s, wait = now > 0 ? 0.0f : 0.4f, hold = 0.3f + 0.9f * s, fall = 1.2f + 2.0f * s;
+    }
+    if (target <= 0 && now <= 0) return;
+    const bool fresh = now <= 0;
+    const float dt = float(frames) / float(audio::kRate);
+    if (wait > 0) wait -= dt;
+    else if (now < target) now = std::min(target, now + dt / 0.25f);
+    else if (hold > 0) hold -= dt;
+    else now = target = std::max(0.0f, now - dt / fall);
+    g_muffled.store(now, std::memory_order_relaxed);
+    if (now <= 0) return;
+    if (fresh) std::memset(y, 0, sizeof y);
+    // 18 kHz open, 450 Hz at its worst; two poles
+    const float hz = 18000.0f * std::pow(450.0f / 18000.0f, now), k = 1 - std::exp(-6.2831853f * hz / float(audio::kRate));
+    const float gain = 1 - 0.35f * now, dry = now < 0.1f ? 1 - now * 10 : 0.0f;  // (no step as it comes or goes)
+    for (uint32_t f = 0; f < frames; f++)
+        for (uint32_t c = 0; c < kOuts; c++) {
+            float& x = out[f * kOuts + c];
+            y[0][c] += k * (x - y[0][c]);
+            y[1][c] += k * (y[0][c] - y[1][c]);
+            x = (y[1][c] * (1 - dry) + x * dry) * gain;
+        }
+}
+// dev_mixdump in the app folder: what's heard, mix.raw there (the front pair, float, tests)
+static void DumpMix(const float* out, uint32_t frames) {
+    static FILE* f = std::filesystem::exists(app::ExeDir() / "dev_mixdump") ? std::fopen((app::ExeDir() / "mix.raw").string().c_str(), "wb") : nullptr;
+    if (!f) return;
+    for (uint32_t i = 0; i < frames; i++) std::fwrite(out + i * kOuts, sizeof(float), 2, f);
+    std::fflush(f);
+}
+
 // the device clips once, after the fold to stereo sums the speakers
+}  // namespace sound
+namespace game { float OnslaughtQuiet(const float* p, uint64_t began); }  // onslaught.cpp
+namespace sound {
+void MusicMix(float* out, uint32_t frames, uint32_t outs, uint32_t left, uint32_t right);  // music.cpp
 void Render(float* out, uint32_t frames) {
     std::memset(out, 0, frames * kOuts * sizeof(float));
     static std::vector<float> send;  // the output thread alone renders
@@ -712,12 +779,16 @@ void Render(float* out, uint32_t frames) {
         const float keep = v.volume;
         if (!v.host) v.volume *= g_game_gain.load(std::memory_order_relaxed);
         if (v.hushed) v.volume = 0;
+        if (!v.host && v.is3d && v.mode == 0) v.volume *= ::game::OnslaughtQuiet(v.p, v.began);
         MixVoice(v, out, send.data(), frames);
         v.volume = keep;
         if (last) v.playing = false;
     }
     g_reverb.Run(send.data(), out, frames);
     MixCues(out, frames);
+    MusicMix(out, frames, kOuts, audio::FrontLeft, audio::FrontRight);
+    MuffleMix(out, frames);
+    DumpMix(out, frames);
 }
 
 int64_t NowMs() {

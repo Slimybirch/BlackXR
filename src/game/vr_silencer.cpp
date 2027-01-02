@@ -16,6 +16,7 @@
 
 #include "app/app.h"
 #include "game/layout.h"
+#include "game/onslaught.h"
 #include "xdk/hle.h"
 
 #include "core/log.h"
@@ -24,9 +25,10 @@
 using namespace kernel;
 
 namespace game {
-bool VrGunLocal(float* A, float* muzzle);  // vr_gun.cpp: the gun's axes and its muzzle in local space, as drawn
+bool VrBarrelEnd(float* at, float* way);  // vr_gun.cpp: the barrel's end and way in local space, as drawn
 bool VrOffHandBusy();  // vr_reload.cpp: the off hand at a launcher's tube or holding a round, lately
 bool VrLeftOnGun();    // vr_gun.cpp
+float VrLeftFore();    // vr_gun.cpp: how far the off hand is from where it takes the gun
 bool HudShown();  // hud.cpp: the player's hud is up (in play)
 void VrTouch(int hand, float amp);  // vr_gun.cpp: a light touch
 bool VrWorldToLocal(const float* w, float* local);  // vr_gun.cpp
@@ -65,11 +67,15 @@ float g_ground_at[3], g_ground_dir[3];
 
 constexpr float kGripOn = 0.6f, kGripOff = 0.35f;
 constexpr float kSilLength = 0.16f, kSilRadius = 0.016f;
-constexpr float kOnReach = 0.07f;      // the off hand this near the silencer's tube grips it (to take it off)
-constexpr float kMuzzleReach = 0.07f;  // this near the end of the barrel (to put it on)
-// (to put it on: the reach runs from 4 cm behind the muzzle to 10 cm ahead of it, where the silencer goes: user
-// 2026-11-29, the AK's hard to make stick)
-constexpr float kAttachBack = 0.04f, kAttachAhead = 0.10f;
+// where the off hand's grip is the silencer's, not the gun's (user 2026-12-29: too near the off hand's place on all
+// guns; 7 cm round, from 4 cm behind the muzzle before): this near the barrel's line, over the tube to take it off, just
+// round the muzzle to put it on; the gun's own hold nearer: that (VrSilencerSpot). Held there for kHoldMs
+constexpr float kReachSil = 0.05f, kReachKeep = 0.07f;  // (to start, and to stay there while it's held)
+constexpr float kOffFrom = 0.03f, kOffTo = kSilLength, kPutFrom = -0.01f, kPutTo = 0.07f;  // metres ahead of the muzzle
+// (half a second till 2026-12-31: half a second less, a brush past it still nothing. All over within 2 s of the grip)
+constexpr int64_t kHoldMs = 100, kAnimMs = 2050;
+std::atomic<bool> g_spot{false};
+int64_t g_held_since = 0;  // gripped there since (0 not)
 
 // mission 2 (user 2026-12-02): it starts with the game's own attach on the pistol (its +0.5 s, the flag set by itself
 // again ~7 s on: NOTES 2026-11-24/25). In vr that's called off: the mission starts with the silencer off, a tip says
@@ -151,6 +157,7 @@ void GroundTick() {
         // as a level's: the game's attach on the gun in hand, if it takes one
         uint32_t weapon = 0;
         if (weapons::SuppressorHeld(weapon) == 0 && weapons::RequestSuppressorAnim(true)) g_owned.insert(weapons::WeaponType(weapon));
+        VrTouch(0, 0.3f), VrTouch(1, 0.3f);  // (as every other pickup's)
         LOGR("vr silencer: picked up from the ground");
         TestEvent("silencer_picked");
     }
@@ -200,7 +207,7 @@ void VrSilencerTick() {
         } else if (!tip_at) {
             tip_at = now + 1000;
         } else if (!shown_at && now >= tip_at && on == 0 && HudShown() &&
-                   ShowGameHint("Grip the end of the barrel to apply the silencer")) {
+                   ShowGameHint("Hold grip on the end of the barrel to apply the silencer")) {
             shown_at = now;
             LOGR("vr silencer: mission 2's tip shown");
         } else if (shown_at && (now - shown_at >= 10000 || on == 1)) {
@@ -210,11 +217,14 @@ void VrSilencerTick() {
         }
     }
     g_on.store(on == 1, std::memory_order_relaxed);
+    g_spot = false;  // (true again below, where it still is)
     if (on < 0 || !weapon) return;
     if (on == 1) g_owned.insert(weapons::WeaponType(weapon));
+    // (user 2026-12-29: in onslaught there's always the silencer of a gun that takes one)
+    if (on == 0 && onslaught::Active() && g_owned.insert(weapons::WeaponType(weapon)).second) LOGR("silencer: onslaught's, for type %u", weapons::WeaponType(weapon)), TestEvent("ons_silencer");
     xr::Hand hand[2];
-    float head[3], A[9], muzzle[3];
-    if (!xr::Hands(hand[0], hand[1], head) || !hand[0].ok || !VrGunLocal(A, muzzle)) return;
+    float head[3], way[3], muzzle[3];
+    if (!xr::Hands(hand[0], hand[1], head) || !hand[0].ok || !VrBarrelEnd(muzzle, way)) return;
     const xr::Hand& h = hand[0];
     bool grip = g_grip_was ? h.grip > kGripOff : h.grip > kGripOn;
     bool pressed = grip && !g_grip_was;
@@ -226,7 +236,7 @@ void VrSilencerTick() {
     static int64_t retry_until = 0;
     if (retry >= 0 && now_ms < retry_until) {
         if (weapons::RequestSuppressorAnim(retry == 1)) {
-            g_wait_until = now_ms + 3500;
+            g_wait_until = now_ms + kAnimMs;
             if (retry == 1) g_m2_keep_off = 0, g_m2_tip = false;
             xr::Pulse(0, 0.7f, 0.06f);
             LOGR("vr silencer: the game's %s, after waiting for the gun", retry ? "attach" : "detach");
@@ -247,36 +257,51 @@ void VrSilencerTick() {
         }
         expect = -1;
     }
-    if (!pressed || now_ms < g_wait_until) return;
+    if (now_ms < g_wait_until) { g_held_since = 0; return; }
+    const bool owned = on == 1 || g_owned.count(weapons::WeaponType(weapon));
+    float from[3], to[3];
+    for (int i = 0; i < 3; i++) from[i] = muzzle[i] + way[i] * (on == 1 ? kOffFrom : kPutFrom), to[i] = muzzle[i] + way[i] * (on == 1 ? kOffTo : kPutTo);
+    const float off = SegDist(h.pos, from, to);
+    const bool spot = off < (g_held_since ? kReachKeep : kReachSil) && (g_held_since || off < VrLeftFore());
+    g_spot = spot && owned && !VrLeftOnGun() && !VrOffHandBusy();
+    if (!spot || !grip) { g_held_since = 0; return; }
+    if (!pressed && !g_held_since) return;
     // (not while the off hand holds the gun or works the M203's tube, or a round's in it: those grips are theirs)
     if (VrLeftOnGun() || VrOffHandBusy()) {
         LOG_FIRST(6, "vr silencer: a grip left to the gun (on it %d, at the tube or a round %d)", int(VrLeftOnGun()),
                   int(VrOffHandBusy()));
         return;
     }
-    float front[3];
-    for (int i = 0; i < 3; i++) front[i] = muzzle[i] - A[i * 3 + 2] * kSilLength;  // (the barrel's forward: -z)
-    float back[3], ahead[3];
-    for (int i = 0; i < 3; i++) back[i] = muzzle[i] + A[i * 3 + 2] * kAttachBack, ahead[i] = muzzle[i] - A[i * 3 + 2] * kAttachAhead;
-    if (on == 1 && SegDist(h.pos, muzzle, front) < kOnReach) {
+    if (!owned) {
+        LOG_FIRST(6, "vr silencer: the end of the barrel gripped, but no silencer for this gun (type %u)",
+                  unsigned(weapons::WeaponType(weapon)));
+        return;
+    }
+    if (pressed) g_held_since = now_ms;
+    static int64_t next_tick = 0;
+    if (now_ms - g_held_since < kHoldMs) {
+        // (felt while it's held, stronger to the end)
+        if (now_ms >= next_tick) next_tick = now_ms + 90, xr::Pulse(0, 0.12f + 0.25f * float(now_ms - g_held_since) / kHoldMs, 0.03f);
+        return;
+    }
+    LOGR("vr silencer: held %lld ms, %.1f cm off, the gun's hold %.1f cm", (long long)(now_ms - g_held_since), double(off * 100), double(VrLeftFore() * 100));
+    g_held_since = 0, g_spot = false;
+    if (on == 1) {
         if (!weapons::RequestSuppressorAnim(false)) {
             retry = 0, retry_until = now_ms + 1000;
             return;
         }
-        g_wait_until = now_ms + 3500;
+        g_wait_until = now_ms + kAnimMs;
         expect = 0;
         xr::Pulse(0, 0.7f, 0.06f);
         LOGR("vr silencer: gripped: the game's detach");
         TestEvent("silencer_off");
-    } else if (on == 0 && SegDist(h.pos, back, ahead) < kMuzzleReach && !g_owned.count(weapons::WeaponType(weapon))) {
-        LOG_FIRST(6, "vr silencer: the end of the barrel gripped, but no silencer for this gun (type %u)",
-                  unsigned(weapons::WeaponType(weapon)));
-    } else if (on == 0 && SegDist(h.pos, back, ahead) < kMuzzleReach) {
+    } else {
         if (!weapons::RequestSuppressorAnim(true)) {
             retry = 1, retry_until = now_ms + 1000;
             return;
         }
-        g_wait_until = now_ms + 3500;
+        g_wait_until = now_ms + kAnimMs;
         expect = 1;
         g_m2_keep_off = 0, g_m2_tip = false;
         xr::Pulse(0, 0.7f, 0.06f);
@@ -284,6 +309,9 @@ void VrSilencerTick() {
         TestEvent("silencer_on");
     }
 }
+
+// game thread: the off hand is where its grip is the silencer's (vr_gun.cpp: not the gun's)
+bool VrSilencerSpot() { return g_spot.load(std::memory_order_relaxed); }
 
 // any thread: the silencer in the off hand (none now: the game's animation carries it)
 bool VrSilencerInHand() { return false; }
@@ -346,6 +374,11 @@ X86_FUNC(sub_001BED90) {
     uint32_t pickup = ctx.esi;
     const bool suppressor = pickup && (R32(pickup + 0x140) & 0xFF) == 4;  // its kind (4 the suppressors)
     const uint8_t type = pickup ? uint8_t(R32(pickup + 0x148)) : 0;       // the gun it's for
+    if (pickup && R32(pickup + 0x140) == 0) {  // a medkit: 0 to carry, 1 used at once (0x1EADC9)
+        const uint32_t player = R32(0x2D45D4) + 0x30;
+        LOGR("vr pickup: a medkit taken (type %u): health %.0f, %u carried", unsigned(type), double(*static_cast<const float*>(HostPtr(player + 0x2F0))),
+             unsigned(R32(player + 0x8E0) >> 8 & 0xFF));
+    }
     __imp__sub_001BED90(ctx, base);
     if (suppressor) game::VrSilencerPicked(type);
     if (pickup) {

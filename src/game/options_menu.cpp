@@ -5,6 +5,8 @@
 // down move the focus here, over the groups' headings, and arrows over and under the rows show more are hidden. The
 // pause menu's options have room for one button, its rows start with the panel's PAGE row. The control setup page
 // keeps its own buttons and takes the sticks' rows under them, in its ring.
+#include <cmath>
+#include <chrono>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -152,6 +154,8 @@ struct Page {
     uint32_t value[kSlots] = {};
     uint32_t arrow[2][kSlots] = {};  // left, right
     float right_x[kSlots] = {};      // the right arrow's place, past its row's value
+    struct Scroll { std::string text; std::chrono::steady_clock::time_point from; } scroll[kSlots];  // a value too long for its row
+    float slide[kSlots] = {};        // how far its first letter has gone
     uint32_t more[2] = {};           // the scroll arrows, up and down
     size_t slots = 0;
     size_t made = 0;  // the row clips made: a page the PAGE row turns to shows at most these, the rest blank
@@ -167,6 +171,7 @@ struct Page {
 };
 Page g_page;     // game thread
 int g_next = 0;  // the mode of the page being loaded
+int g_row = -1;  // the row the page being loaded starts on, once
 int g_last = 0;  // the mode before it, whose button takes the focus back
 // the title menu whose CREDITS was chosen, until the options page it goes to takes it; empty for none. Taken once,
 // as the page is built: left set, the next OPTIONS would open the credits too
@@ -217,6 +222,13 @@ void Hide(uint32_t clip) {
     if (flash::IsClip(clip)) W32(clip + flash::kClipFlags, R32(clip + flash::kClipFlags) & ~flash::kClipShown);
 }
 
+// a page's own button (ONSLAUGHT's PRESS HERE TO START): bigger than the rows, a little under them
+constexpr float kBigScale = 1.2f, kBigGap = 0.6f;
+bool IsBig(const Page& p, size_t slot) {
+    const Row* row = p.top + slot < p.rows.size() ? p.rows[p.top + slot] : nullptr;
+    return row && row != &kPageRow && app::rows::Big(*row);
+}
+
 // ours keep their places from a stock clip, which the page slides and fades in: x, y, then its colours
 void Follow(const Page& p) {
     const Host& h = *p.host;
@@ -230,10 +242,15 @@ void Follow(const Page& p) {
     // the sticks' rows go under the stock clip, the others in its place
     float top = p.extra ? h.drop : 0.0f;
     for (int i = 0; i < kSlots; i++) {
-        float y = top + h.pitch * float(i);
+        const bool big = size_t(i) < p.slots && IsBig(p, size_t(i));
+        float y = top + h.pitch * (float(i) + (big ? kBigGap : 0.0f));
+        if (p.name[i] && p.mode) {
+            G<float>(p.name[i] + flash::kClipScaleX) = h.scale * (big ? kBigScale : 1.0f);
+            G<float>(p.name[i] + flash::kClipScaleY) = h.scale * (big ? kBigScale : 1.0f);
+        }
         follow(p.name[i], h.name_x, y);
         follow(p.arrow[0][i], h.value_x, y);
-        follow(p.value[i], h.value_x + kArrowSpace, y);
+        follow(p.value[i], h.value_x + kArrowSpace - p.slide[i], y);
         follow(p.arrow[1][i], p.right_x[i] ? p.right_x[i] : h.value_x + 2 * kArrowSpace, y);
     }
     follow(p.more[0], h.name_x, -h.pitch * kMoreAbove);
@@ -450,6 +467,42 @@ float Measure(uint32_t font, const std::string& text) {
     return G<float>(font + kFontScale) * end;
 }
 
+// a value too long for the page (user 2026-12-29: a mission's name): it waits, goes slowly by to its end, waits, and
+// starts over. The letters gone past the left arrow and those past the end left out, no mask on these clips
+constexpr float kValueRoom = 158.0f;   // from the value's place to the page's edge, the right arrow in
+constexpr float kScrollSpeed = 30.0f;  // stage units a second
+constexpr float kScrollWait = 1.6f, kScrollEnd = 2.0f;
+
+bool Scrolls(const Page& p) { return !p.extra && p.host == &kHosts[0]; }
+
+std::string Scrolled(Page& p, size_t slot, uint32_t font, const std::string& value, float scale) {
+    p.slide[slot] = 0;
+    const float room = kValueRoom / (kTextHeight * scale), wide = Measure(font, value);
+    Page::Scroll& s = p.scroll[slot];
+    const auto now = std::chrono::steady_clock::now();
+    if (!Scrolls(p) || wide <= room) {
+        s.text.clear();
+        return value;
+    }
+    if (s.text != value) s.text = value, s.from = now;
+    const float unit = kTextHeight * scale, way = (wide - room) * unit, going = way / kScrollSpeed;
+    const float t = std::fmod(std::chrono::duration<float>(now - s.from).count(), kScrollWait + going + kScrollEnd);
+    const float gone = std::clamp((t - kScrollWait) * kScrollSpeed, 0.0f, way) / unit;
+    // the first letter still in, by where the rest of the text starts
+    auto next = [&value](size_t i) { do i++; while (i < value.size() && (uint8_t(value[i]) & 0xC0) == 0x80); return i; };
+    size_t first = 0;
+    float at = 0;
+    for (size_t i = next(0); i < value.size(); i = next(i)) {
+        const float start = wide - Measure(font, value.substr(i));
+        if (start > gone + 0.3f) break;  // (gone once half past, short of the arrow)
+        first = i, at = start;
+    }
+    size_t end = next(first);
+    while (end < value.size() && Measure(font, value.substr(first, next(end) - first)) <= room + (gone - at)) end = next(end);
+    p.slide[slot] = (gone - at) * unit;
+    return value.substr(first, end - first);
+}
+
 // how far right of the focused name the widest value of the page ends, the label clip scaled as it lights
 float Reach(X86Context& ctx, const Page& p, uint32_t focus) {
     const Host& h = *p.host;
@@ -461,6 +514,7 @@ float Reach(X86Context& ctx, const Page& p, uint32_t focus) {
     shown.capture = 0;
     float widest = 0.0f;
     for (size_t i = 0; i < p.rows.size(); i++) widest = std::max(widest, Measure(font, ValueText(shown, i)));
+    if (Scrolls(p)) widest = std::min(widest, kValueRoom / (kTextHeight * scale));
     // the left arrow, the value, the right arrow
     return h.value_x - h.name_x + 2 * kArrowSpace + (kTextLeft + widest * kTextHeight) * scale + kTickGap;
 }
@@ -551,6 +605,7 @@ void Build(X86Context& ctx, const Host& host, uint32_t root, uint32_t holder, ui
     const char* shown = p.mode ? Caption(p.mode - 1) : "buttons";
     LOGI("options menu: %s, %s%s", host.page, shown, p.failed ? ", failed" : "");
     if (!p.failed && !p.mode && g_last && g_last <= host.entries) Focus(ctx, p.entry[std::min(g_last, host.entries) - 1]);
+    if (const int row = std::exchange(g_row, -1); !p.failed && p.mode && row >= 0 && size_t(row) < p.slots) Focus(ctx, p.name[row]);
     g_last = p.mode;
 }
 
@@ -662,15 +717,19 @@ void UpdateTexts(X86Context& ctx, Page& p) {
         bool arrows = Steppable(row) && !p.capture;
         std::string name = app::Ui(row ? row->label : "RESTORE DEFAULTS");
         Write(g_fields[kName + i], IsHeading(row) ? "- " + name + " -" : name);
-        Write(g_fields[kValue + i], value);
         for (int side = 0; side < 2; side++) Write(g_fields[(side ? kRight : kLeft) + i], arrows ? kArrows[side] : " ");
         uint32_t from = flash::FirstChild(p.name[i]);
-        if (!from) continue;
+        if (!from) {
+            Write(g_fields[kValue + i], value);
+            continue;
+        }
         for (uint32_t clip : {p.value[i], p.arrow[0][i], p.arrow[1][i]})
             if (uint32_t to = flash::FirstChild(clip))
                 std::memcpy(HostPtr(to + flash::kClipMatrix), HostPtr(from + flash::kClipMatrix), kMatrixAndColours);
         float scale = h.scale * G<float>(from + flash::kClipScaleX);
-        p.right_x[i] = h.value_x + kArrowSpace + (kTextLeft + Measure(font, value) * kTextHeight) * scale + kArrowGap;
+        const float wide = Scrolls(p) ? std::min(Measure(font, value), kValueRoom / (kTextHeight * scale)) : Measure(font, value);
+        p.right_x[i] = h.value_x + kArrowSpace + (kTextLeft + wide * kTextHeight) * scale + kArrowGap;
+        Write(g_fields[kValue + i], Scrolled(p, i, font, value, scale));
     }
     // a shorter page than the one the clips were made for: the rest show nothing, not the last page's rows
     for (size_t i = p.slots; i < p.made; i++)
@@ -750,6 +809,8 @@ namespace game {
 void OpenCredits(const char* title_page) { g_credits_back = title_page, g_title_mode = kCreditsMode; }
 // the title menu's CO-OP (7) or CHEATS (8): the options page loads as it, back to that title menu
 void OpenTitlePage(const char* title_page, int mode) { g_credits_back = title_page, g_title_mode = mode; }
+// the page being loaded starts on that row
+void OptionsFocus(int row) { g_row = row; }
 // the options page is the title menu's CO-OP now (vr_body.cpp: the co-op panel under the menu)
 bool CoopPageShown() { return g_page.mode == 7 && !g_page.failed; }
 

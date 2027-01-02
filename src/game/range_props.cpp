@@ -270,6 +270,79 @@ void LoadWalls(const std::vector<uint8_t>& d) {
         LOGR("range: wall %d's back: %u triangles", w, g_extra.mesh[range_models::kWall0 + w - range_models::kStaticMeshes].count / 3);
     }
 }
+// level 0's ammo crate (its definition 0x8330D0 in the file), whole, and cut in two under its top board: a box with an
+// inside, and its lid about its hinge (onslaught's weapon box)
+void LoadCrate(const std::vector<uint8_t>& d) {
+    constexpr uint32_t kDef = 0x8330D0, kMesh = 0x833160;
+    using namespace range_models;
+    if (At<uint32_t>(d, kDef + 0x14) != 0x95820AD4 || !FindPic(d, "Ammo_Crate", g_pics[4])) {
+        LOGR("range: no ammo crate in this disc's mission 1");
+        return;
+    }
+    struct P { float p[3], n[3], uv[2]; };
+    const uint32_t box = kMesh + At<uint32_t>(d, kMesh + 0xC);
+    const float mid[2] = {(At<float>(d, box) + At<float>(d, box + 0x10)) / 2, (At<float>(d, box + 8) + At<float>(d, box + 0x18)) / 2};
+    bool ok = true;
+    for (int part = 0; part < 3 && ok; part++) {  // whole, under the cut, over it
+        Open(range_models::kCrate + part);
+        ok = Triangles(d, kMesh, box, 0x18, [&](const uint32_t* t) {
+            std::vector<P> in(3), out;
+            for (int k = 0; k < 3; k++) {
+                P& v = in[size_t(k)];
+                for (int j = 0; j < 3; j++) v.p[j] = At<float>(d, t[k] + uint32_t(j) * 4);
+                v.p[0] -= mid[0], v.p[2] -= mid[1];
+                const uint32_t q = At<uint32_t>(d, t[k] + 0xC);
+                v.n[0] = float(int32_t(q << 21) >> 21) / 1023, v.n[1] = float(int32_t(q << 10) >> 21) / 1023, v.n[2] = float(int32_t(q) >> 22) / 511;
+                v.uv[0] = At<float>(d, t[k] + 0x10), v.uv[1] = At<float>(d, t[k] + 0x14);
+            }
+            if (part) {
+                const float side = part == 1 ? 1.0f : -1.0f;
+                for (size_t i = 0; i < in.size(); i++) {
+                    const P &a = in[i], &b = in[(i + 1) % in.size()];
+                    const float da = (kCrateHingeY - a.p[1]) * side, db = (kCrateHingeY - b.p[1]) * side;
+                    if (da >= 0) out.push_back(a);
+                    if ((da >= 0) == (db >= 0)) continue;
+                    const float k = da / (da - db);
+                    P c;
+                    for (int j = 0; j < 3; j++) c.p[j] = a.p[j] + (b.p[j] - a.p[j]) * k, c.n[j] = a.n[j] + (b.n[j] - a.n[j]) * k;
+                    for (int j = 0; j < 2; j++) c.uv[j] = a.uv[j] + (b.uv[j] - a.uv[j]) * k;
+                    out.push_back(c);
+                }
+            } else out = in;
+            for (size_t i = 1; i + 1 < out.size(); i++)
+                for (size_t k : {size_t(0), i, i + 1}) {
+                    P v = out[k];
+                    if (part == 2) v.p[1] -= kCrateHingeY, v.p[2] -= kCrateHingeZ;
+                    Put(v.p, v.n, 0x40, 0x0000101Au, v.uv[0], v.uv[1]);
+                }
+        });
+        // the boards inside, the wood's own picture (range_draw.inc: alpha 0.5; its material's second byte the grain's way)
+        auto board = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> e, std::array<float, 3> n, uint32_t shade) {
+            for (const auto* p : {&a, &b, &c, &a, &c, &e}) {
+                float q[3] = {(*p)[0], (*p)[1], (*p)[2]};
+                if (part == 2) q[1] -= kCrateHingeY, q[2] -= kCrateHingeZ;
+                Put(q, n.data(), 0x80, 0x50000019u, 0, 0);
+                g_extra.verts.back().c = shade * 0x010101u | 0x80000000u;
+            }
+        };
+        constexpr float X = 0.625f, Z0 = -0.19f, Z1 = 0.178f, OX = 0.645f, OZ0 = -0.21f, OZ1 = 0.198f, F = 0.025f, H = kCrateHingeY;
+        if (part == 1) {
+            board({-X, F, Z0}, {X, F, Z0}, {X, F, Z1}, {-X, F, Z1}, {0, 1, 0}, 0x78);
+            board({-X, F, Z0}, {X, F, Z0}, {X, H, Z0}, {-X, H, Z0}, {0, 0, 1}, 0x90);
+            board({-X, F, Z1}, {X, F, Z1}, {X, H, Z1}, {-X, H, Z1}, {0, 0, -1}, 0x70);
+            board({-X, F, Z0}, {-X, F, Z1}, {-X, H, Z1}, {-X, H, Z0}, {1, 0, 0}, 0x80);
+            board({X, F, Z0}, {X, F, Z1}, {X, H, Z1}, {X, H, Z0}, {-1, 0, 0}, 0x80);
+            board({-OX, H, OZ0}, {OX, H, OZ0}, {OX, H, Z0}, {-OX, H, Z0}, {0, 1, 0}, 0xC0);  // the rim
+            board({-OX, H, Z1}, {OX, H, Z1}, {OX, H, OZ1}, {-OX, H, OZ1}, {0, 1, 0}, 0xC0);
+            board({-OX, H, Z0}, {-X, H, Z0}, {-X, H, Z1}, {-OX, H, Z1}, {0, 1, 0}, 0xC0);
+            board({X, H, Z0}, {OX, H, Z0}, {OX, H, Z1}, {X, H, Z1}, {0, 1, 0}, 0xC0);
+        } else if (part == 2) board({-OX, H, OZ0}, {OX, H, OZ0}, {OX, H, OZ1}, {-OX, H, OZ1}, {0, -1, 0}, 0xA0);
+        Close(range_models::kCrate + part);
+    }
+    if (!ok) for (int part = 0; part < 3; part++) g_extra.mesh[range_models::kCrate + part - kStaticMeshes].count = 0;
+    LOGR("range: the ammo crate %s: %u triangles whole, %u and %u in two", ok ? "in" : "not read", g_extra.mesh[range_models::kCrate - kStaticMeshes].count / 3,
+         g_extra.mesh[kCrateBody - kStaticMeshes].count / 3, g_extra.mesh[kCrateLid - kStaticMeshes].count / 3);
+}
 }  // namespace
 
 const Extra& Extras() { return g_extra; }
@@ -281,6 +354,7 @@ void LoadWood() {
     if (weapons::DiscFile("Levels\\Level_00\\Unit_01.bin", d)) {
         LOGR("range: the level's wood %s", FindPic(d, "Old_wood", g_pics[0]) ? "found" : "not found: plain boards");
         LoadWalls(d);
+        LoadCrate(d);
     }
     LoadTins();
     g_loaded = true;

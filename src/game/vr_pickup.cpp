@@ -11,6 +11,7 @@
 #include <string>
 
 #include "core/log.h"
+#include "game/onslaught.h"
 #include "kernel/kernel.h"
 #include "xr.h"
 
@@ -72,6 +73,7 @@ bool VrPickupMark(float* local) {
 }
 
 // game thread, before the player's controls (hooks.cpp sub_001EC450)
+static int g_by = 1;  // whose hand it is
 void VrPickupBefore() {
     g_ours = 0;
     bool near_now[2] = {};
@@ -81,6 +83,7 @@ void VrPickupBefore() {
     float head[3];
     if (xr::Stereo() && Guest(pm) && xr::Hands(h[0], h[1], head) && !VrShoulderSwitching()) {
         for (int k = 0; k < 2; k++) {
+            if (onslaught::LidHand(k)) continue;  // (it lifted the weapon box's lid: let go first)
             if (!h[k].ok || (k == 1 && VrGunAway()) || (k == 0 && (VrLeftOnGun() || VrMagInHand() || VrRacking()))) continue;
             float p[3];
             if (!VrLocalToWorld(h[k].pos, p)) continue;
@@ -94,7 +97,7 @@ void VrPickupBefore() {
                 near_now[k] = true;
                 // (the hand that's gripping has the say)
                 const float d = dx * dx + dy * dy + dz * dz + (h[k].grip > 0.5f ? 0.0f : 1.0f);
-                if (d < best) best = d, g_ours = rec, std::memcpy(at, q, 12);
+                if (d < best) best = d, g_ours = rec, g_by = k, std::memcpy(at, q, 12);
             }
         }
     }
@@ -107,15 +110,29 @@ void VrPickupBefore() {
         g_mark = g_ours != 0;
         std::memcpy(g_mark_at, at, 12);
     }
-    if (!g_ours) return;
+    if (!g_ours) {
+        // (the weapon box's gun by a hand in it alone: the game's own reach took it from a step off, a grip still held)
+        if (const uint32_t by = Guest(pm) && xr::Stereo() ? R32(pm + kNear) : 0; by >= pm && onslaught::BoxGun(int((by - pm) / kSize))) W32(pm + kNear, 0);
+        return;
+    }
     W32(pm + kNear, g_ours);
     W32(pm + kNearDist, 0);
+}
+// after the game's touch test: a weapon by the feet isn't taken by standing there, in the headset a hand must reach it
+// (user 2026-12-30: "the only way to do it now"). Its hint goes with it, and shows with a hand in reach
+void VrPickupTouch() {
+    const uint32_t pm = R32(kManager);
+    if (!xr::Stereo() || !Guest(pm) || !R32(pm + kNear)) return;
+    W32(pm + kNear, 0);
+    static int told = 0;
+    if (told++ < 5) LOGR("vr pickup: a weapon by the feet left alone (by hand only)");
 }
 // and after them
 void VrPickupAfter() {
     if (!g_ours || !R8(g_ours + kTaken)) return;
-    LOGR("vr pickup: a weapon taken by hand (type %u)", R8(g_ours + kType));
-    xr::Pulse(1, 0.6f, 0.05f);
+    LOGR("vr pickup: a weapon taken by the %s hand (type %u)", g_by ? "right" : "left", R8(g_ours + kType));
+    xr::Pulse(g_by, 0.6f, 0.05f);
+    if (!g_by) xr::Pulse(1, 0.3f, 0.03f);  // (the gun's in the right hand then)
     TestEvent("gun_grabbed");
     g_ours = 0;
 }

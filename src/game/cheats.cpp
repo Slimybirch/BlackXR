@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 
+#include "game/onslaught.h"
 #include "game/range.h"
 #include "common/options.h"
 #include "game/layout.h"
@@ -49,7 +50,10 @@ struct Doomed {
 
 Doomed Doom(uint32_t victim, uint32_t attacker) {
     uint32_t me = Player();
-    if (!game::Opt().one_hit_kill || !me || attacker != me || victim == me || R32(victim + kCharDying)) return {};
+    // (onslaught's ONE SHOT card, a partner's too; with HEADSHOTS ONLY the hit's judged after)
+    const bool card = me && victim != me && onslaught::ShooterFx(attacker, onslaught::cOneShot) && !onslaught::ShooterFx(attacker, onslaught::kDeckCards + onslaught::uHeads);
+    if (!card && (!game::Opt().one_hit_kill || onslaught::CheatsOff() || !me || attacker != me || victim == me)) return {};
+    if (R32(victim + kCharDying)) return {};
     float& health = G<float>(victim + kCharHealth);
     if (!(health > kSliver)) return {};
     Doomed kept{victim, health};
@@ -120,9 +124,10 @@ X86_FUNC(sub_001E5FA0) {
     if (me && me == Player() && R32(me + kCharKind) == kPlayerKind) {
         // dev_god: god mode for test runs without touching black.toml
         static const bool dev_god = std::filesystem::exists(app::ExeDir() / "dev_god");
-        if ((game::Opt().god_mode || dev_god || range::Active()) && !R32(me + kCharDying)) {
+        const bool god = (game::Opt().god_mode && !onslaught::CheatsOff()) || dev_god || range::Active();
+        if ((god || onslaught::Shielded()) && !R32(me + kCharDying)) {
             float& health = G<float>(me + kCharHealth);
-            health = std::max(health, FullHealth());
+            if (god) health = std::max(health, FullHealth());
             G<uint8_t>(me + kCharInvulnerable) = 1;
             g_invulnerable = true;
         } else if (g_invulnerable) {
@@ -150,21 +155,46 @@ void CheatTakeDamage(X86Context& ctx, uint8_t* base) {
     const std::string held = weapons::HeldCode();
     const bool ak = !doomed.who && attacker && attacker == Player() && victim != attacker && victim &&
                     (held == "AK1" || held == "AK5") && !R32(victim + kCharDying);
-    const float before = ak ? G<float>(victim + kCharHealth) : 0;
+    // (onslaught's QUICK HANDS: half as much again on top)
+    const float factor = !doomed.who && attacker && victim != attacker && !R32(victim + kCharDying) ? onslaught::HitFactor(attacker, victim) : 1.0f;
+    const float more = (ak ? 1 + kAkDamage : 1.0f) * factor - 1;
+    // onslaught's HEADSHOTS ONLY: the hit taken on health it can't get through, then put back, and only a head's done. A
+    // head's: the bullet's stats flag 0x20 ([[0x2D12CC]+4]), set by the game's own armour table's word for it (0x1E78F9)
+    const bool heads = !doomed.who && victim != Player() && !R32(victim + kCharDying) && onslaught::ShooterFx(attacker, onslaught::kDeckCards + onslaught::uHeads);
+    const uint32_t stats = R32(0x2D12CC), flags = stats ? R32(stats + 4) : 0;
+    if (stats) W32(stats + 4, flags & ~0x20u);
+    const float before = more > 0 ? G<float>(victim + kCharHealth) : 0;
     // dev_hits: each bullet's hit on a character: whose, what it's worth, the health before and after
     static const bool dev_hits = std::filesystem::exists(app::ExeDir() / "dev_hits");
     const float had = dev_hits ? G<float>(victim + kCharHealth) : 0;
     const uint32_t part = R32(esp + 0x10), type = R32(esp + 0x14);
     const float worth = G<float>(esp + 0xC);
+    constexpr float kThick = 65536;
+    const float own = heads ? G<float>(victim + kCharHealth) : 0;
+    if (heads) G<float>(victim + kCharHealth) = own + kThick;
     __imp__sub_001E74B0(ctx, base);
-    if (dev_hits)
-        LOGR("hit: %08X by %08X (kind %u%s), part %u type %u, worth %.1f, health %.1f -> %.1f, dying %u", victim, attacker,
-             attacker ? R32(attacker + kCharKind) : 0, attacker == Player() ? ", me" : "", part & 0xFF, type & 0xFF, double(worth),
-             double(had), double(G<float>(victim + kCharHealth)), R32(victim + kCharDying));
-    Spare(doomed);
-    if (ak && !R32(victim + kCharDying)) {
+    const bool head = (stats && (R32(stats + 4) & 0x20)) || (part & 0xFF) == 0;  // (part 0 the head: the word's only for this copy's player)
+    if (stats) W32(stats + 4, R32(stats + 4) | (flags & 0x20));
+    if (heads && !R32(victim + kCharDying)) {
         float& health = G<float>(victim + kCharHealth);
-        const float extra = (before - health) * kAkDamage;
+        const float harm = (own + kThick - health) * (1 + more);
+        const bool kills = head && harm > 0 && (harm >= own || onslaught::ShooterFx(attacker, onslaught::cOneShot));
+        health = kills ? kSliver : head ? own - harm : own;
+        if (kills) {
+            const uint32_t after = ctx.esp;
+            ctx.esp = esp, ctx.ecx = victim;
+            __imp__sub_001E74B0(ctx, base);
+            ctx.esp = after;
+        }
+    }
+    if (dev_hits)
+        LOGR("hit: %08X by %08X (kind %u%s), part %u type %u, worth %.1f, health %.1f -> %.1f, dying %u%s", victim, attacker,
+             attacker ? R32(attacker + kCharKind) : 0, attacker == Player() ? ", me" : "", part & 0xFF, type & 0xFF, double(worth),
+             double(had), double(G<float>(victim + kCharHealth)), R32(victim + kCharDying), head ? ", the head" : "");
+    Spare(doomed);
+    if (more > 0 && !heads && !R32(victim + kCharDying)) {
+        float& health = G<float>(victim + kCharHealth);
+        const float extra = (before - health) * more;
         if (extra > 0 && health > 0) {
             if (health > extra) {
                 health -= extra;
@@ -187,7 +217,7 @@ X86_EXTERN_FUNC(__imp__sub_001E8830);
 X86_FUNC(sub_001E8830) {
     uint32_t who = R32(ctx.esp + 0xC);
     uint32_t me = who ? R32(who) : 0;
-    bool keep = (game::Opt().infinite_grenades || range::Active()) && me && me == Player();
+    bool keep = ((game::Opt().infinite_grenades && !onslaught::CheatsOff()) || range::Active() || onslaught::Fx(onslaught::cFrags)) && me && me == Player();
     uint16_t grenades = keep ? G<uint16_t>(me + kCharGrenades) : 0;
     __imp__sub_001E8830(ctx, base);
     if (keep && G<uint16_t>(me + kCharGrenades) < grenades) G<uint16_t>(me + kCharGrenades) = grenades;

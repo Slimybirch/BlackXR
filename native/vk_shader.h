@@ -14,7 +14,7 @@ constexpr uint32_t kBindingTextures = 2;   // t0
 constexpr uint32_t kBindingSamplers = 6;   // s0
 constexpr uint32_t kBindings = 10;
 
-enum class Stage { Vertex, Pixel };
+enum class Stage { Vertex, Pixel, Compute };  // (compute: a buffer u0 at binding 0)
 
 void Init(const std::filesystem::path& cache_dir);
 // the SPIR-V of hlsl's entry point, named "main" in the module; false after logging why

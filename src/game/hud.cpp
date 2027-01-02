@@ -17,6 +17,7 @@
 #include "common/aspect.h"
 #include "common/options.h"
 #include "game/layout.h"
+#include "game/onslaught.h"
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
 
@@ -478,6 +479,8 @@ bool HudItem(X86Context& ctx, uint8_t*) {
         anchor_y = G<float>(kAnchors + R32(c + kComponentAnchor) * kAnchorSize + 4);
         if (float& height = G<float>(frame + kFrameHeight); height == G<float>(kTaller)) height = 1;
     }
+    // (onslaught's BLIND: no health, no rounds; its own words stay)
+    if (place && xr::Active() && onslaught::Cursed(onslaught::uBlind)) return false;
     if (g_anchor != kOff) g_anchor = anchor;
     // (the player's hud only, drawn to the screen: menus and the title cards keep their places)
     bool on_screen = R32(kDisplay) && g_width == float(R32(R32(kDisplay)));

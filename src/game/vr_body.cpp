@@ -19,6 +19,7 @@
 #include "core/log.h"
 #include "core/input.h"
 #include "game/layout.h"
+#include "game/onslaught.h"
 #include "game/coop_control.h"
 #include "game/ragdoll.h"
 #include "xdk/hle.h"
@@ -37,7 +38,7 @@ namespace app {
 void SetMenuOpen(bool open);  // src/common/menu.cpp
 }
 
-namespace weapons { std::string HeldCode(); }  // weapons.cpp
+namespace weapons { std::string HeldCode(); uint32_t HeldWeapon(); }  // weapons.cpp
 namespace host {
 bool UpdateOffer(std::string& tag, std::vector<std::string>& changes);  // native/update.cpp: pcvr's update to offer
 bool Updating();
@@ -48,6 +49,10 @@ bool VrDevModePress();  // vr_reload.cpp: dev_modeflip's press of the fire-mode 
 void TestEvent(const std::string& name);  // vr_totest.cpp: the test checklist
 bool VrM203TriggerTaken();  // vr_reload.cpp: the M203's trigger (the off hand's) kept from the game
 bool VrPickupNear(int hand);  // vr_pickup.cpp
+bool VrCanStow();  // vr_grenade.cpp
+static bool OneGun() { return onslaught::Cursed(onslaught::uOneGun); }  // (its card's drawback: no switching)
+void VrStow();
+bool VrGunAway();
 bool VrGrenadeInHand();   // vr_grenade.cpp
 int64_t VrThrownMs();     // vr_grenade.cpp
 bool VrGrenadeGrip(bool grip, bool grip_was, const xr::Hand* right, const xr::Hand* left, const float* head, float yaw,
@@ -116,6 +121,7 @@ struct Body {
     bool flicked = false;
     // vr controls in play (user's scheme)
     bool grip_was = false;
+    int64_t shoulder_from = 0;     // onslaught: held over the shoulder since (let go soon the next gun, else it's stowed)
     bool grip_switch = false;      // this grip began over the shoulder: a weapon switch, not X
     int64_t switch_until = 0;
     int64_t melee_until = 0, melee_ready = 0;
@@ -128,6 +134,13 @@ struct Body {
 
 // a weapon switch over the shoulder began within the last 1.5 s (hooks.cpp: the weapon on the ground is kept out of
 // it, user 2026-12-02: the switch took the gun lying by the player instead of the next one carried)
+// over the right shoulder, beside or behind the head: d the hand from the head, yaw the head's
+bool VrOverShoulder(const float* d, float yaw) {
+    const float right = d[0] * std::cos(yaw) - d[2] * std::sin(yaw), back = d[0] * std::sin(yaw) + d[2] * std::cos(yaw);
+    const float e[3] = {right - 0.15f, back - 0.08f, d[1] + 0.08f};
+    return e[0] * e[0] + e[1] * e[1] + e[2] * e[2] < 0.12f * 0.12f ||
+           (right > 0.02f && back > -0.03f && d[1] > -0.25f && std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) < 0.5f);
+}
 bool VrShoulderSwitching() {
     const int64_t at = g_shoulder_switch_ms.load(std::memory_order_relaxed);
     return at && NowMs() - at < 1500;
@@ -225,6 +238,7 @@ int64_t VrSinceResumeMs() {  // since play came back from the last pause (a larg
 // hints too: the game pauses for some (level 1's "red hit ring indicates attack direction"), its hud still up and no
 // menu page; not a menu (no settings panel, the hud kept head-locked) unless asked for
 std::atomic<bool> g_page_up{false};  // a menu page is up (VrPad, game thread)
+std::atomic<bool> g_end_page{false};    // it's onslaught's end (user 2026-12-29: as the pause menu, nothing working behind it)
 std::atomic<bool> g_pause_page{false};  // it's the pause menu's (PauseMenu, PauseMenuOptionXbox)
 bool VrLogicStopped() {
     int64_t t = g_logic_ms.load(std::memory_order_relaxed);
@@ -237,6 +251,7 @@ bool VrMenuOverPlay(bool hints) {
 // the pause menu's pages over play: alone on the theater screen, in the dark (user 2026-12-26, as blackVR). Sooner than
 // the above: a page up is no hitch. Not the failed page: play goes on behind it, it only flickered
 bool VrPausePage() {
+    if (g_end_page.load(std::memory_order_relaxed)) return true;
     int64_t t = g_logic_ms.load(std::memory_order_relaxed);
     return t && NowMs() - t > 120 && g_pause_page.load(std::memory_order_relaxed);
 }
@@ -262,6 +277,7 @@ void VrControls(input::Pad& pad) {
     // right grip: the touch mapping put it on the black button (analog 4), unused by the game's controls
     bool grip = pad.analog[4] >= kGripPress;
     pad.analog[4] = 0;
+    const bool held = grip;  // (as it is, whoever uses it: one still held is no new press)
     // phase 6: grenades at the waist, the gun away, back over the shoulder (vr_grenade.cpp): its grip, when it's ours
     // (a hand at a weapon lying there: its grip takes it, vr_pickup.cpp, not a grenade nor the next gun)
     const bool at_gun = VrPickupNear(1);
@@ -286,12 +302,36 @@ void VrControls(input::Pad& pad) {
             g.grip_switch = ball || over;
             LOGR("vr body: right grip at right %.2f back %.2f up %.2f from the head: %s", right, back, d[1],
                  g.grip_switch ? "a switch over the shoulder" : "not the shoulder");
-            if (g.grip_switch) g.switch_until = now + kPulse, g_shoulder_switch_ms.store(now, std::memory_order_relaxed);
+            if (g.grip_switch) {
+                g_shoulder_switch_ms.store(now, std::memory_order_relaxed);
+                if (VrCanStow()) g.shoulder_from = now;
+                else if (OneGun()) xr::Pulse(1, 0.4f, 0.12f);
+                else g.switch_until = now + kPulse;
+            }
         }
         if (!g.grip_switch && !at_gun) VrToggleGunFingers();  // own hands: the grip opens or closes the gun hand
     }
-    g.grip_was = grip;
-    if (grip && !g.grip_switch) pad.analog[2] = 255;
+    if (g.shoulder_from) {
+        constexpr int64_t kStowHold = 450;
+        if (!VrCanStow() || VrGunAway()) g.shoulder_from = 0;
+        else if (!grip && OneGun()) g.shoulder_from = 0, xr::Pulse(1, 0.4f, 0.12f), onslaught::Say("ONE GUN: NO SWITCHING");
+        else if (!grip) g.shoulder_from = 0, g.switch_until = now + kPulse, g_shoulder_switch_ms.store(now, std::memory_order_relaxed);
+        else if (now - g.shoulder_from > kStowHold) g.shoulder_from = 0, VrStow();
+    }
+    // the gun from the back in the hand: a slight buzz as it comes, not at the press (a switch that isn't one: none)
+    // (user 2026-12-31: "a slight buzz in the controller when something is grabbed, a gun from your back")
+    static uint32_t gun_was = 0;
+    if (const uint32_t gun = weapons::HeldWeapon(); gun && gun != gun_was) {
+        const int64_t since = now - g_shoulder_switch_ms.load(std::memory_order_relaxed);
+        if (gun_was && since < 2500) {
+            xr::Pulse(1, 0.4f, 0.04f);
+            LOGR("vr body: the gun from the back in the hand, %d ms after the grip", int(since));
+            TestEvent("back_gun_felt");
+        }
+        gun_was = gun;
+    }
+    g.grip_was = held;
+    if (grip && !g.grip_switch && !onslaught::LidHand(1)) pad.analog[2] = 255;
     if (poses && VrPickupNear(0) && hand[0].grip > 0.5f) pad.analog[2] = 255;
     if (now < g.switch_until) pad.buttons |= 1 << 3;
     // melee: a hand's speed away from the head
@@ -417,10 +457,19 @@ void VrPad(input::Pad& pad) {
         g_pause_page.store(page.rfind("PauseMenu", 0) == 0 || (g_pause_page.load(std::memory_order_relaxed) &&
                                                                !page.empty() && page != "MissionFailed"),
                            std::memory_order_relaxed);
+        // (and till what's picked there takes the level away: not a look at it between, 3 s at most)
+        static int64_t end_seen = 0;
+        const bool ending = onslaught::Finishing() && R32(kWorld);
+        if (ending && !page.empty()) end_seen = NowMs();
+        const bool end = ending && end_seen && NowMs() - end_seen < 3000;
+        if (end != g_end_page.exchange(end)) LOGR("vr body: onslaught's end page %s", end ? "up, alone in the dark: play's buttons and hands off" : "away");
+        xr::SetHandsAway(end);
+        static bool g_end_trigger = false;
+        if (!end) g_end_trigger = false;
         const bool dark = xr::PauseScreen();  // the pause menu on the theater screen: no title menu
         bool title_menu = xr::LastTheater() && !dark && std::find(std::begin(kNotMenus), std::end(kNotMenus), page) ==
                                                    std::end(kNotMenus);
-        bool paused = VrMenuOverPlay() && (dark || !xr::LastTheater());
+        bool paused = !end && VrMenuOverPlay() && (dark || !xr::LastTheater());
         // (user 2026-12-09: the front end needs no second window: the title menu's own CO-OP and CHEATS pages, the
         // VR settings in its options. The panel shows beside the pause menu, its cheats, and for the first launch's setup)
         // (user 2026-12-09: none on the main menu, but the first launch's setup there before the game, as at first,
@@ -438,6 +487,20 @@ void VrPad(input::Pad& pad) {
         static bool shown = false;
         if (show != shown) LOGR("vr body: the settings panel %s (page \"%s\")", show ? "beside the menu" : "away", page.c_str()), shown = show;
         app::SetMenuOpen(show);
+        if (end) {
+            // the menu's buttons alone: the arrows (the left stick too), A, B and start; the game goes on behind it
+            // (the trigger is A there, as the page says: once it's been let go of, not one still held from the fight)
+            constexpr int kPush = 20000;
+            if (pad.analog[7] < 64) g_end_trigger = true;
+            else if (g_end_trigger && pad.analog[7] > 128) pad.analog[0] = 255;
+            if (pad.ly > kPush) pad.buttons |= 1 << 0;
+            if (pad.ly < -kPush) pad.buttons |= 1 << 1;
+            pad.buttons &= 0x1F;
+            for (int i = 2; i < 8; i++) pad.analog[i] = 0;
+            pad.lx = pad.ly = pad.rx = pad.ry = 0;
+            g_fire_held.store(false, std::memory_order_relaxed);
+            return;
+        }
     }
     // in play the head looks up and down; the right stick turns the body, a flick a step (or smoothly: the game's)
     if (NowMs() - g.play_ms < 250) {

@@ -13,7 +13,9 @@
 namespace game {
 bool VrWorldToLocal(const float* w, float* local);  // vr_gun.cpp
 bool OnslaughtLastEnemy(float* at, float& distance);  // onslaught.cpp: the wave's last enemy
+int OnslaughtRadar(float (*at)[3], float* distance, int most);  // the RADAR card's: every enemy, the nearest first
 bool OnslaughtShadow(float* at, float& distance);     // the player's shadow
+bool OnslaughtBox(float* at, float& distance, int& price);  // the weapon box: its price when it can be opened
 
 namespace {
 constexpr float kTagAngle = 0.075f;  // the tag's width over its distance: about 4.3 degrees across
@@ -45,7 +47,24 @@ bool VrTagsWanted() {
             width[g_count] = std::clamp(e.distance * kTagAngle, kTagMin, kTagMax);
             g_tags[g_count++] = e;
         }
-        if (!shadow && g_count < int(xr::kMaxTags) && OnslaughtLastEnemy(e.at, e.distance) && VrWorldToLocal(e.at, at[g_count])) {
+        coop::Tag x{};
+        if (g_count < int(xr::kMaxTags) && OnslaughtBox(x.at, x.distance, x.price) && VrWorldToLocal(x.at, at[g_count])) {
+            std::snprintf(x.name, sizeof x.name, "WEAPON BOX");
+            x.health = -1;
+            width[g_count] = std::clamp(x.distance * kTagAngle, x.price ? 0.5f : kTagMin, kTagMax);  // (big close to it)
+            g_tags[g_count++] = x;
+        }
+        float ra[xr::kMaxTags][3], rd[xr::kMaxTags];
+        const int near_n = OnslaughtRadar(ra, rd, int(xr::kMaxTags) - g_count);
+        for (int i = 0; i < near_n && g_count < int(xr::kMaxTags); i++) {
+            if (!VrWorldToLocal(ra[i], at[g_count])) continue;
+            coop::Tag r{};
+            std::snprintf(r.name, sizeof r.name, "ENEMY");
+            r.health = -1, r.enemy = true, r.distance = rd[i], std::memcpy(r.at, ra[i], 12);
+            width[g_count] = std::clamp(rd[i] * kTagAngle * 0.6f, kTagMin * 0.8f, kTagMax);
+            g_tags[g_count++] = r;
+        }
+        if (!shadow && !near_n && g_count < int(xr::kMaxTags) && OnslaughtLastEnemy(e.at, e.distance) && VrWorldToLocal(e.at, at[g_count])) {
             std::snprintf(e.name, sizeof e.name, "LAST ENEMY");
             e.health = -1, e.enemy = true;
             width[g_count] = std::clamp(e.distance * kTagAngle, kTagMin, kTagMax);
@@ -65,6 +84,8 @@ void VrTagsUi() {
         std::snprintf(id, sizeof id, "##tag%d", i);
         if (t.down) std::snprintf(line, sizeof line, "DOWN  %.0f m", double(t.distance));
         else if (t.paused) std::snprintf(line, sizeof line, "PAUSED  %.0f m", double(t.distance));
+        else if (t.price == 1) std::snprintf(line, sizeof line, "OPEN: FREE  %.0f m", double(t.distance));
+        else if (t.price) std::snprintf(line, sizeof line, "OPEN: $%d  %.0f m", t.price, double(t.distance));
         else std::snprintf(line, sizeof line, "%.0f m", double(t.distance));
         ImGui::SetNextWindowPos(ImVec2(float(xr::kTagX), float(i * xr::kTagStep)));
         ImGui::SetNextWindowSize(ImVec2(W, H));
@@ -72,7 +93,7 @@ void VrTagsUi() {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 6));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 3.0f);
         ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(16, 18, 22, 170));
-        ImGui::PushStyleColor(ImGuiCol_Border, t.down || t.enemy ? IM_COL32(240, 85, 75, 255) : IM_COL32(90, 200, 230, 255));
+        ImGui::PushStyleColor(ImGuiCol_Border, t.down || t.enemy ? IM_COL32(240, 85, 75, 255) : t.price ? IM_COL32(110, 230, 100, 255) : IM_COL32(90, 200, 230, 255));
         ImGui::Begin(id, nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -93,7 +114,7 @@ void VrTagsUi() {
         ImGui::SetWindowFontScale(scale);
         ImGui::SetCursorPos(ImVec2((W - ns.x) / 2, top));
         ImGui::PushStyleColor(ImGuiCol_Text, t.enemy     ? IM_COL32(250, 95, 80, 255)
-                                             : t.talking ? IM_COL32(110, 230, 100, 255)  // (voice chat)
+                                             : t.talking || t.price ? IM_COL32(110, 230, 100, 255)  // (voice chat; the box ready)
                                                          : IM_COL32(245, 245, 245, 255));
         ImGui::TextUnformatted(t.name);
         ImGui::PopStyleColor();
@@ -101,6 +122,7 @@ void VrTagsUi() {
         ImGui::SetCursorPos(ImVec2((W - ls.x) / 2, top + ns.y));
         ImGui::PushStyleColor(ImGuiCol_Text, t.down     ? IM_COL32(240, 85, 75, 255)
                                              : t.paused ? IM_COL32(240, 190, 80, 255)
+                                             : t.price  ? IM_COL32(110, 230, 100, 255)
                                                         : IM_COL32(170, 175, 185, 255));
         ImGui::TextUnformatted(line);
         ImGui::PopStyleColor();

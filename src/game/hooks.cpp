@@ -9,7 +9,9 @@
 #include <cmath>
 #include <thread>
 
+#include "game/onslaught.h"
 #include "game/range.h"
+#include "game/vr_dual.h"
 #include "app/app.h"
 #include "common/mouse_keyboard.h"
 #include "common/options.h"
@@ -33,7 +35,7 @@ void ViewScale(float xy);
 void SceneDraws(int kind);
 }
 
-namespace weapons { std::string HeldCode(); uint32_t InvBusy(); uint32_t HeldWeapon(); }  // weapons.cpp
+namespace weapons { std::string HeldCode(); uint32_t InvBusy(); uint32_t HeldWeapon(); bool SuppressorAnimCut(); }  // weapons.cpp
 namespace game {
 bool VrFireHeld();     // vr_body.cpp: the fire trigger is held
 bool VrShoulderSwitching();  // vr_body.cpp: a weapon switch over the shoulder just began
@@ -131,7 +133,7 @@ void AfterCreateDevice(X86Context& ctx, uint8_t* base) {
 constexpr uint32_t kFrameCount = 0x2F4368;
 
 // the game speed cheat: the game's steps take this share of the real time
-static float Speed() { return float(std::clamp(game::Opt().game_speed, 25u, 200u)) / 100.0f; }
+static float Speed() { return onslaught::CheatsOff() ? onslaught::Slow() : float(std::clamp(game::Opt().game_speed, 25u, 200u)) / 100.0f; }
 
 // seconds the last frame took, the frame time the game was made for at most, at the game speed
 static float FrameTime() {
@@ -338,18 +340,24 @@ void VrShotgunCaseOut(bool live) { (live ? g_case_live_req : g_case_spent_req).f
 // game thread, the weapons' tick: a requested case thrown with the game's own spawn (FUN_00162FE0, ecx the pool
 // [0x2D1990]+0x506D0, as the anim trigger's handler calls it at 0x1E8A94); ShellEject then puts it at the port
 static std::atomic<int> g_cyl_cases_req{0};
+static std::atomic<int> g_round_req{0};
 static int g_cyl_case = -1;  // the chamber whose case is being spawned, -1 none
 namespace game {
 // game thread (vr_reload.cpp): the magnum's cylinder swung out with this many fired cases in it
 void VrMagnumCasesOut(int cases) { g_cyl_cases_req.store(cases); }
+void TestEvent(const std::string& name);  // vr_totest.cpp
+// game thread (vr_reload.cpp): a loaded gun racked: its round out of the port
+void VrRoundOut() { g_round_req.store(1); }
 }  // namespace game
 // one a tick out of the cylinder's back, each from its own chamber: the player's weapon's case data as the trigger's
 // handler reads it (0x1E8A6A: [[player+0x29C]+0xE8]+0x10; its +0x6C it throws cases, +0x6D their kind)
 static void CylinderCaseTick(X86Context& ctx) {
     static int chamber = 0;
     const int left = g_cyl_cases_req.load();
-    if (left <= 0) return void(chamber = 0);
-    g_cyl_cases_req.store(left - 1);
+    const bool round = left <= 0 && g_round_req.exchange(0) > 0;
+    if (left <= 0) chamber = 0;
+    if (left <= 0 && !round) return;
+    if (!round) g_cyl_cases_req.store(left - 1);
     const uint32_t world = R32(0x2D1990), weapon = weapons::HeldWeapon();
     auto heap = [](uint32_t v) { return v >= 0x80000000u && v < 0x84000000u; };
     const uint32_t entry = heap(weapon) ? R32(weapon + 0xE8) : 0, data = heap(entry) ? R32(entry + 0x10) : 0;
@@ -360,9 +368,10 @@ static void CylinderCaseTick(X86Context& ctx) {
              G<uint8_t>(data + 0x6D), G<uint8_t>(data + 0x6D) < 6 ? R32(world + 0x506D0 + 0x37B0 + 4u * G<uint8_t>(data + 0x6D)) : 0);
     const uint32_t eax = ctx.eax, ecx = ctx.ecx, edx = ctx.edx, esi = ctx.esi;
     ctx.ecx = world + 0x506D0;
-    g_cyl_case = chamber++;
+    g_cyl_case = round ? -1 : chamber++;
     CallGuest(ctx, 0x162FE0, {Player(), data, 0});
     g_cyl_case = -1;
+    if (round) game::TestEvent("round_racked_out");
     ctx.eax = eax, ctx.ecx = ecx, ctx.edx = edx, ctx.esi = esi;
 }
 void ShellCaseTick(X86Context& ctx) {
@@ -557,7 +566,7 @@ X86_FUNC(sub_00202080) {
 // Recoil dies away by a factor a frame. ebx the player: the kick a shot leaves (0x1EFE58) is spent here before
 // it reaches the view, the cheat makes it nothing
 void RecoilDecay(X86Context& ctx, uint8_t*) {
-    bool none = game::Opt().no_recoil && ctx.ebx == Player();
+    bool none = (game::Opt().no_recoil || onslaught::Fx(onslaught::cStraight)) && ctx.ebx == Player();
     ctx.xmm[0].f[0] = none ? 0.0f : std::pow(ctx.xmm[0].f[0], FrameShare());
 }
 
@@ -613,7 +622,9 @@ struct KeptAmmo {
 
 static KeptAmmo KeepAmmo(uint32_t weapon) {
     uint32_t ammo = R32(weapon + kWeaponAmmo);
-    if (!game::Opt().infinite_ammo || !ammo || R32(weapon + kWeaponOwner) != Player()) return {};
+    // (onslaught's silver cards: no reloads)
+    const bool silver = onslaught::Fx(onslaught::cSilver) || onslaught::Fx(onslaught::cStorm) || onslaught::Adrenaline() || game::VrDualOn();
+    if ((!silver && (!game::Opt().infinite_ammo || onslaught::CheatsOff())) || !ammo || R32(weapon + kWeaponOwner) != Player()) return {};
     return {ammo, R32(ammo + kAmmoTotal), G<uint16_t>(ammo + kAmmoClip)};
 }
 
@@ -743,12 +754,17 @@ X86_FUNC(sub_001EEFD0) {
     float dt = Dt();
     KeptAmmo kept = KeepAmmo(weapon);
     uint32_t rounds = Rounds(weapon);
+    // (the game holds its fire with one of its own side in the sights, [weapon+4]: not on FRIENDLY FIRE's partner)
+    const uint32_t sighted = R32(weapon + 4);
+    const bool friendly = sighted && R32(weapon + kWeaponOwner) == Player() && onslaught::MayShoot(sighted);
+    if (friendly) W32(weapon + 4, 0);
     __imp__sub_001EEFD0(ctx, base);
+    if (friendly && !R32(weapon + 4)) W32(weapon + 4, sighted);
     // (signed: the record's count of all its rounds isn't kept with ours reloaded by hand and goes through 0 to
     // 0xFFFFFFFF: that shot wasn't seen as one, and the magnum's fourth kept the game's 1.8 s wait and its whole fire
     // animation, user 2026-12-25)
     bool shot = int32_t(Rounds(weapon) - rounds) < 0;
-    if (shot && R32(weapon + kWeaponOwner) == Player()) range::OnShot();
+    if (shot && R32(weapon + kWeaponOwner) == Player()) range::OnShot(), onslaught::OnShot();
     if (hidden) G<uint16_t>(hidden) = uint16_t(std::min<uint32_t>(saved + G<uint16_t>(hidden), 0xFFFF));
     if (hidden2) G<uint16_t>(hidden2) = uint16_t(std::min<uint32_t>(saved2 + G<uint16_t>(hidden2), 0xFFFF));
     if (hidden3) G<uint16_t>(hidden3) = uint16_t(std::min<uint32_t>(saved3 + G<uint16_t>(hidden3), 0xFFFF));
@@ -765,7 +781,7 @@ X86_FUNC(sub_001EEFD0) {
     RestoreAmmo(weapon, kept);
     uint32_t me = R32(weapon + kWeaponOwner);
     // the rapid fire cheat: a shot's wait, its fire mode's +0x20, is that many times shorter
-    uint32_t faster = std::clamp(game::Opt().rapid_fire, 1u, 4u);
+    uint32_t faster = onslaught::CheatsOff() ? 1 : std::clamp(game::Opt().rapid_fire, 1u, 4u);
     if (shot && me == Player() && wait > 0) wait /= float(faster);
     // the walther semi-automatic (user 2026-12-09): no pause for its bolt after a shot, the next as quick as a pull
     // (the magnum's too: a shot each trigger pull, user 2026-12-09; quicker still, user 2026-12-25: 0.1 s)
@@ -773,6 +789,8 @@ X86_FUNC(sub_001EEFD0) {
         shot && me == Player() && wait > 0.15f && (hc == "SNR" || hc == "SN5" || hc == "MGN" || hc == "MG5"))
         wait = hc[0] == 'M' ? 0.1f : 0.15f;
     if (me == Player()) ThrowGrenade(ctx, base, me);
+    if (shot && me == Player() && game::VrDualOn()) game::VrDualRightShot();
+    if (me == Player()) game::VrDualFire(ctx, weapon, dt, float(faster));  // (the left hand's gun)
     if (shot && me == Player()) mode_shots++;
     if (shot && me == Player()) {
         // the fire mode's byte at each shot, and the shots a pull of the trigger fired (user 2026-11-29: the mp5's
@@ -836,7 +854,8 @@ static bool AnimNum(uint32_t va, float& v, bool& is_int) {
 }
 char g_player_clip[16] = {};  // the player's clip now (dev_handlog, vr_gun.cpp: a log's word, not synchronised)
 static void SkipInspection(uint32_t ac) {
-    if (!xr::Active()) return;
+    const bool supp = weapons::SuppressorAnimCut();
+    if (!xr::Active() && !supp) return;
     const std::string name = ReadCString(ac + kAnimName, 13);
     std::strncpy(g_player_clip, name.c_str(), 15);
     {
@@ -867,7 +886,8 @@ static void SkipInspection(uint32_t ac) {
                         name.compare(name.size() - 6, 6, "_S_101") != 0;
     const bool walther = (name.compare(0, 6, "FP_SR_") == 0 || magnum) && name.size() > 6 &&
                          name.compare(name.size() - 6, 6, "_S_001") != 0;
-    if (name == "FP_bns_S_126" || draw || walther) {
+    const bool idle = name.size() >= 6 && name.compare(name.size() - 6, 6, "_S_001") == 0;
+    if (name == "FP_bns_S_126" || draw || walther || (supp && !idle)) {
         uint32_t pl = R32(ac + kAnimClip);
         float total, t;
         bool total_int, t_int;
@@ -879,7 +899,7 @@ static void SkipInspection(uint32_t ac) {
                 else std::memcpy(HostPtr(pl + off), &end, 4);
             }
             static int told = 0;
-            if (told++ < 20) LOGR("weapons: %s run to its end (%.0f of %.0f)", name.c_str(), t, total);
+            if (told++ < 20 || supp) LOGR("weapons: %s run to its end (%.0f of %.0f)", name.c_str(), t, total);
         }
         return;
     }
@@ -1243,8 +1263,21 @@ void SkipVideo(X86Context&, uint8_t*) {
     }
     if (background || state < 2 || state > kFilmPlaying) return;
     std::string name = ReadCString(player + kFilmName, 8);
-    bool intro = name.rfind("LO_", 0) == 0 || name.rfind("02_", 0) == 0;
-    if (pressed || (game::Opt().skip_intros && intro)) G<uint8_t>(player + kFilmStop) = 1;
+    // (the film after start: by its page, its file isn't 02_ on every disc: C_N_US on the us one)
+    const uint32_t ui = R32(layout::kUi);
+    const bool start_film = name.rfind("02_", 0) == 0 ||
+                            (ui && std::strncmp(static_cast<const char*>(HostPtr(ui + layout::kPageName)), "IntroCredits", 12) == 0);
+    bool intro = name.rfind("LO_", 0) == 0 || start_film;
+    // the film after pressing start (user 2026-12-29): a player's first run only, unless asked for every time
+    static const bool seen = game::Opt().intro_seen;  // (as this launch began: the one showing now plays out)
+    if (start_film && state == kFilmPlaying && !game::Opt().intro_seen) {
+        std::lock_guard<std::recursive_mutex> lock(app::UiLock());
+        game::Opt().intro_seen = true;
+        app::Save();
+        LOGR("intro film: the first run's");
+    }
+    const bool skip = game::Opt().skip_intros || (start_film && seen && !game::Opt().intro_film);
+    if (pressed || (skip && intro)) G<uint8_t>(player + kFilmStop) = 1;
     // the room's TV (native/room.cpp): this film, seen now; a new film when it changes or ran out a while ago
     const int64_t now = SteadyNowMs();
     if (film != g_room_film.load() || now - g_room_seen.load() > 1000) {
@@ -1296,6 +1329,13 @@ struct HidePickup {
 namespace game {
 void VrPickupBefore();  // vr_pickup.cpp: a weapon by a hand is the one the player stands by
 void VrPickupAfter();
+void VrPickupTouch();
+}
+// the pickups' update: +0x5848 cleared, then set by the touch test (0x1EACE0) of each
+X86_EXTERN_FUNC(__imp__sub_001EAF40);
+X86_FUNC(sub_001EAF40) {
+    __imp__sub_001EAF40(ctx, base);
+    game::VrPickupTouch();
 }
 X86_EXTERN_FUNC(__imp__sub_001EC450);
 X86_FUNC(sub_001EC450) {

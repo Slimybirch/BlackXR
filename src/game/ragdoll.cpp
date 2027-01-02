@@ -725,6 +725,42 @@ void Flinches(uint32_t ch, uint32_t bones, const Frame& f) {
     }
 }
 
+// off its balance (user 2026-12-31, onslaught's): the whole body over the feet and the waist further, the way it was
+// struck, the arms out and the gun down; back past upright a little, then still. The steps are the game's own walk
+// (ons_ai.cpp sends it that way)
+struct Stumbled { V way; int64_t us; };
+std::unordered_map<uint32_t, Stumbled> g_stumbles;
+void Stumbles(uint32_t ch, uint32_t bones, const Frame& f) {
+    auto it = g_stumbles.find(ch);
+    if (it == g_stumbles.end()) return;
+    const float ms = float(NowUs() - it->second.us) / 1000;
+    if (ms > kStumbleMs) {
+        g_stumbles.erase(it);
+        return;
+    }
+    constexpr float kRise = 140;
+    float lean = ms / kRise;
+    lean = lean * lean * (3 - 2 * lean);
+    // (swinging back, less each time, and nothing left at the end)
+    if (ms > kRise) lean = std::exp(-(ms - kRise) / 300) * std::cos((ms - kRise) / 480 * 3.14159f) * std::min(1.0f, (kStumbleMs - ms) / 200);
+    const float arms = ms < kRise ? lean : std::exp(-(ms - kRise) / 330) * std::min(1.0f, (kStumbleMs - ms) / 200);
+    const V up{0, 1, 0};
+    V way = f.ModelDir(it->second.way);
+    way.y = 0, way = Norm(way);
+    const V axis = Norm(Cross(up, way));
+    if (Len(axis) < 0.5f) return;
+    Turn(bones, 1, {0, 0, 0}, axis, 0.13f * lean);
+    Turn(bones, 2, BonePos(bones, 2), axis, 0.42f * lean);
+    Turn(bones, 15, BonePos(bones, 15), axis, -0.22f * lean);
+    // the arms: which way it faces from where its hands are, before its chest
+    V left = BonePos(bones, 20) - BonePos(bones, 19), fwd = (BonePos(bones, 23) + BonePos(bones, 24) - BonePos(bones, 19) - BonePos(bones, 20)) * 0.5f;
+    left.y = 0, left = Norm(left);
+    fwd.y = 0, fwd = Norm(fwd - left * Dot(fwd, left));
+    if (Len(left) < 0.5f || Len(fwd) < 0.5f) return;
+    Turn(bones, 20, BonePos(bones, 20), Norm(Cross(fwd, left)), 0.75f * arms);
+    Turn(bones, 19, BonePos(bones, 19), Norm(Cross(fwd, V{0, -1, 0})), 0.5f * arms);
+}
+
 void Begin(X86Context& ctx, uint32_t ch) {
     if (Find(ch)) return;
     if (R32(ch + kCharType) == 2) return;
@@ -865,6 +901,7 @@ void Composed(uint32_t ch, uint32_t pose) {
     uint32_t bones = R32(pose + kPoseBones);
     Frame f = CharFrame(ch);
     if (g_flinch.count(ch)) Flinches(ch, bones, f);
+    if (g_stumbles.count(ch)) Stumbles(ch, bones, f);
     Track& t = g_tracks[ch];
     int64_t now = NowUs();
     int slot = t.n & 1;
@@ -970,6 +1007,24 @@ void Release(uint32_t ch) {
         }
     g_tracks.erase(ch);
     g_flinch.erase(ch);
+    g_stumbles.erase(ch);
+}
+
+void Stumble(uint32_t ch, const float way[3]) {
+    const V w{way[0], 0, way[2]};
+    if (!Enabled() || !ch || !Finite(w) || Len(w) < 0.01f) return;
+    g_stumbles[ch] = {Norm(w), NowUs()};
+}
+
+bool LastHit(uint32_t ch, float way[3], float& up) {
+    const int64_t now = NowUs();
+    V w{0, 0, 0};
+    int64_t at = now - 400000;
+    if (auto h = g_hits.find(ch); h != g_hits.end() && h->second.us > at) w = h->second.dir, at = h->second.us, up = h->second.at.y - GV(ch + kCharPos).y;
+    if (auto b = g_blasts.find(ch); b != g_blasts.end() && b->second.us > at) w = GV(ch + kCharPos) - b->second.at, up = 1;
+    w.y = 0, w = Norm(w);
+    way[0] = w.x, way[1] = 0, way[2] = w.z;
+    return Len(w) > 0.5f;
 }
 
 void Blast(uint32_t ch, uint32_t centre, float dmg) {

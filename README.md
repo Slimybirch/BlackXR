@@ -39,8 +39,7 @@ or endorsed by them.
 - **Throw grenades** with your arm, **melee** with a swing (it breaks things too), switch weapons by reaching behind your
   right shoulder, crouch with the right stick, and pick guns up off the ground by hand. Your spare magazines sit on your
   chest.
-- **The silencer** as the game does it: picked up, it's fitted with the game's own animation; grip it to take it off,
-  grip the end of the barrel to put it back on.
+- **The silencer** goes on and off by hand: hold grip on the very end of the barrel.
 - **Ragdoll deaths**: enemies go limp and fall where the shot puts them instead of playing a canned animation. A
   head shot snaps the head back, a shoulder hit turns them that way, a leg shot sweeps the leg out and they pitch
   forward, a shotgun throws them back and a grenade throws them hard. Bodies fall from ledges and over railings,
@@ -49,8 +48,16 @@ or endorsed by them.
   and pickups.
 - **The game's reticle dot** where the barrel points, in its usual colours (red for enemies, green for friends), in three
   sizes or off. **Health and ammo** on the HUD, or worn on your wrist and gun.
-- **Onslaught**: a survival mode with waves of enemies that take cover, work as a squad and learn how you play. Pick a
-  mission, then ONSLAUGHT on the MISSION MODE page; alone or in co-op.
+- **Onslaught**: a survival mode with its own place on the title menu, alone or in co-op. Pick one of 23 arenas on the
+  satellite map, the difficulty, and 5 to 25 waves (BLACK OPS has no end):
+  - enemies that take cover, work as a squad and learn how you play, with snipers and rocketeers up on roofs and ledges;
+  - a **card pouch** on your left forearm: every other wave you're dealt two cards, and you eat the one you want. They
+    last a few waves, many carry a drawback, sets of them pay off, a matching card wakes a spent one, and a few are bad
+    news. DUAL WIELD puts a silver SMG in each hand; some cards only come up with a partner;
+  - a **weapon box** to buy a random gun, a medkit or grenades from;
+  - the game's own music, building with the fight, and your best wave and score kept for each arena.
+- **Checkpoints kept on disk**: CONTINUE MISSION goes on from your last one, and the pause menu has LOAD CHECKPOINT.
+- **Steady guns**: the small tremble of a still hand is kept out of the gun, without slowing your aim (off, low or high).
 - **The shooting range** on the title menu: every gun on a wall to take by hand, steel targets out to 50 m, bottles, paint
   tins and glass to break, and fuel drums, cars and ammo crates to blow up.
 - **Crossplay co-op** between Quest, PCVR and Steam Frame, from black-seamless-coop, with voice chat. See
@@ -69,12 +76,14 @@ or endorsed by them.
 | Move | Left stick |
 | Turn | Right stick left / right (smooth or snap, in the settings) |
 | Fire | Right trigger |
-| Two-handed aim | Left grip on the gun's fore-end |
+| Two-handed aim | Left grip on the gun's fore-end (the Uzi and the pistols too) |
 | Fire mode | Right stick up |
 | Medpack | Right stick down |
 | Pick up a weapon | Reach to it and grip, either hand |
 | Use | Right grip |
 | Switch weapon | Reach behind your right shoulder and grip |
+| Stow your gun (Onslaught) | Hold grip over your shoulder; press it there again to have it back |
+| Cards (Onslaught) | Stow your gun, lift the flap on your left forearm, grip a card and bring it to your mouth |
 | Throw a grenade | Throw with your arm |
 | Melee | Swing a controller |
 | Crouch | Click the right stick |
@@ -82,8 +91,7 @@ or endorsed by them.
 | Take a magazine, shell or round | Left grip at your chest (shells: left trigger; grenades at your waist, rockets over your left shoulder) |
 | Rack the slide or handle | Left grip on it, pull back, let go |
 | M16's M203 | Left trigger |
-| Silencer off | Reach to the silencer and grip it with your left hand |
-| Silencer on | Grip the end of the barrel with your left hand |
+| Silencer on / off | Hold left grip on the very end of the barrel |
 | Menus | Point with the right controller (a laser), right trigger selects; or the left stick and A |
 | Pause / back (Quest) | Menu button: tap to pause, hold for back |
 | Pause (PCVR, Steam Frame) | Click both sticks together (SteamVR keeps the menu button for its dashboard; held a second in co-op it's "get me out of here") |
@@ -225,6 +233,8 @@ To build the Builder: `dotnet build builder -c Release`. To pack a release zip: 
 - [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp) by TGP482 (MIT): the static recompiler and the
   portable runtime (Xbox kernel, XDK libraries and Direct3D 8), which used [xemu](https://github.com/xemu-project/xemu)
   and [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) as references.
+- [black-xberecomp](https://github.com/TGP482/black-xberecomp) by TGP482 (MIT): the checkpoints kept on disk and LOAD
+  CHECKPOINT (`src/game/checkpoints.cpp`, `src/game/load_checkpoint.cpp`, its licence in `src/game/CHECKPOINTS_LICENSE`).
 - [black-seamless-coop](https://github.com/MuriloDagustin/black-seamless-coop) by Murilo D'agustin (MIT): the co-op
   (`src/game/coop*`, its licence in `src/game/COOP_LICENSE`).
 - Epic Online Services: the room codes.
@@ -242,7 +252,7 @@ To build the Builder: `dotnet build builder -c Release`. To pack a release zip: 
   resolution's ideas, its step-up ceiling.
 - [blackVR](https://github.com/dpusceddu/blackVR) by dpusceddu (MIT): the AK-47 drawn mirrored (its handle on the right),
   the silencer appearing in the hand, the rack owed after an empty reload, and the arms (the elbow's way, the gun
-  arm's bend, body-tracked elbows), the fingers closing on what the hand holds, the two-handed pistol grasps, the pistol slide and M16 T-handle rack grasps, the SPAS-12's folding stock, choosing the disc with
+  arm's bend, body-tracked elbows), the fingers closing on what the hand holds, the two-handed pistol grasps, the pistol slide and M16 T-handle rack grasps, the SPAS-12's folding stock, the Uzi's second hand, steadying the gun in the hand, choosing the disc with
   the headset's file picker, the health and ammunition worn on the wrist and gun, the reticle's colour from the barrel, no hints that stop the game,
   how MSAA is fitted to the game's targets, and both eyes drawn in one pass.
 

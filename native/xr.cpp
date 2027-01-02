@@ -26,6 +26,16 @@ enum XrBodyTrackingFidelityMETA { XR_BODY_TRACKING_FIDELITY_LOW_META = 1, XR_BOD
 typedef XrResult(XRAPI_PTR* PFN_xrRequestBodyTrackingFidelityMETA)(XrBodyTrackerFB, const XrBodyTrackingFidelityMETA);
 #endif
 
+#if !defined(XR_META_body_tracking_calibration)
+#define XR_META_BODY_TRACKING_CALIBRATION_EXTENSION_NAME "XR_META_body_tracking_calibration"
+#define XR_TYPE_BODY_TRACKING_CALIBRATION_INFO_META XrStructureType(1000283002)
+#define XR_TYPE_BODY_TRACKING_CALIBRATION_STATUS_META XrStructureType(1000283003)
+struct XrBodyTrackingCalibrationStatusMETA { XrStructureType type; void* next; int32_t status; };
+struct XrBodyTrackingCalibrationInfoMETA { XrStructureType type; const void* next; float bodyHeight; };
+typedef XrResult(XRAPI_PTR* PFN_xrSuggestBodyTrackingCalibrationOverrideMETA)(XrBodyTrackerFB, const XrBodyTrackingCalibrationInfoMETA*);
+typedef XrResult(XRAPI_PTR* PFN_xrResetBodyTrackingCalibrationMETA)(XrBodyTrackerFB);
+#endif
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_system.h>
 
@@ -74,9 +84,16 @@ XrBodyTrackerFB g_body = XR_NULL_HANDLE;
 PFN_xrCreateBodyTrackerFB g_body_create = nullptr;
 PFN_xrDestroyBodyTrackerFB g_body_destroy = nullptr;
 PFN_xrLocateBodyJointsFB g_body_locate = nullptr;
+// the runtime gives no joint till it has measured the player by itself (4 min 20 s of play once, user 2026-12-30): told a
+// height it needn't (XR_META_body_tracking_calibration)
+PFN_xrSuggestBodyTrackingCalibrationOverrideMETA g_body_suggest = nullptr;
+bool g_calib_ext = false;
+XrSpace g_body_floor = XR_NULL_HANDLE, g_body_head = XR_NULL_HANDLE;  // the stage and the view, for that height
 std::mutex g_elbow_lock;
-float g_elbow[2][3];
-int64_t g_elbow_ms = 0;
+float g_elbow[2][3], g_shoulder[2][3];
+int64_t g_elbow_ms[2] = {}, g_shoulder_ms[2] = {};
+float g_dev_elbow[2][6];  // (coop_control.cpp elbows: each arm's elbow and shoulder, for the tests)
+std::atomic<bool> g_dev_elbows{false};
 XrSession g_session = XR_NULL_HANDLE;
 XrSpace g_local = XR_NULL_HANDLE;
 #ifndef __ANDROID__
@@ -178,6 +195,21 @@ struct Controls {
 };
 std::mutex g_controls_lock;
 Controls g_controls;
+// the hands steadied (user 2027-01-01: "smooth the guns in the hands so there's not so much jiggle and it's not moving with
+// every little heart beat"): each pose follows the controller's with a cutoff that grows with the square of how far behind it
+// is, so a still hand's tremble is taken out and a real move passes at once (a turn of 20 degrees a second 0.3 behind, a
+// flick nothing). kSteady: the cutoff at rest (Hz), and its growth per degree squared; kSteadyReach metres count as a degree
+constexpr float kSteady[2][2] = {{1.6f, 45.0f}, {0.7f, 18.0f}}, kSteadyBoth = 0.55f, kSteadyReach = 0.004f;
+struct Steadied {
+    bool ok = false;
+    float pos[3] = {}, aim[4] = {0, 0, 0, 1}, raw_pos[3] = {}, raw_aim[4] = {0, 0, 0, 1};
+};
+bool g_dev_hands_on = false;  // under g_controls_lock
+Hand g_dev_hands[2];
+Steadied g_steadied[2];
+std::atomic<int> g_steady_level[2]{};  // the level, + 4 with both hands on the gun
+float g_tremble = 0, g_jitter[2] = {}, g_behind = 0;  // (tests)
+int g_jitter_n = 0;
 // the quad imgui was last shown on (the theater screen or the settings panel), for the pointer. render thread
 XrPosef g_ui_pose{{0, 0, 0, 1}, {0, 0, 0}};
 XrExtent2Df g_ui_size{};
@@ -348,6 +380,66 @@ bool BoolOf(XrAction a, XrPath hand = XR_NULL_PATH) {
     return XR_SUCCEEDED(xrGetActionStateBoolean(g_session, &gi, &s)) && s.isActive && s.currentState;
 }
 
+float Degrees(const float* a, const float* b) {  // between two turns (quaternions)
+    const float d = std::fabs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]);
+    const float x = a[3] * b[0] - a[0] * b[3] - a[1] * b[2] + a[2] * b[1], y = a[3] * b[1] - a[1] * b[3] - a[2] * b[0] + a[0] * b[2],
+                z = a[3] * b[2] - a[2] * b[3] - a[0] * b[1] + a[1] * b[0];
+    return 2 * std::atan2(std::sqrt(x * x + y * y + z * z), d) * 57.2958f;  // (acos has no small angles)
+}
+// once a frame, g_controls_lock held: the hands' poses steadied on from the last frame's
+void SteadyHands() {
+    using clock = std::chrono::steady_clock;
+    static clock::time_point last{};
+    const auto now = clock::now();
+    const float dt = std::chrono::duration<float>(now - last).count();
+    last = now;
+    for (int h = 0; h < 2; h++) {
+        Steadied& s = g_steadied[h];
+        float pos[3], aim[4];
+        if (g_dev_hands_on) {
+            std::memcpy(pos, g_dev_hands[h].pos, 12), std::memcpy(aim, g_dev_hands[h].aim, 16);
+            if (g_tremble > 0) {  // (a hand's: the heart's beat, and a quicker shake)
+                const float t = std::fmod(std::chrono::duration<float>(now.time_since_epoch()).count(), 1000.0f) * 6.28319f;
+                const float a = g_tremble * (0.6f * std::sin(t * 1.25f) + 0.3f * std::sin(t * 8.3f + float(h))) * 0.00872665f;
+                const float q[4] = {aim[0], aim[1], aim[2], aim[3]};  // q · a turn about x
+                aim[0] = q[0] + q[3] * a, aim[1] = q[1] + q[2] * a, aim[2] = q[2] - q[1] * a, aim[3] = q[3] - q[0] * a;
+            }
+        } else if (g_controls.live && g_controls.hand_ok[h] && g_controls.aim_ok[h]) {
+            std::memcpy(pos, g_controls.hand[h], 12), std::memcpy(aim, g_controls.aim[h], 16);
+        } else {
+            s.ok = false;
+            continue;
+        }
+        const int set = g_steady_level[h].load(std::memory_order_relaxed), level = set & 3;
+        const Steadied was = s;
+        std::memcpy(s.raw_pos, pos, 12), std::memcpy(s.raw_aim, aim, 16);
+        const float off = Degrees(s.aim, aim);
+        const float away = std::sqrt((pos[0] - s.pos[0]) * (pos[0] - s.pos[0]) + (pos[1] - s.pos[1]) * (pos[1] - s.pos[1]) +
+                                     (pos[2] - s.pos[2]) * (pos[2] - s.pos[2])) / kSteadyReach;
+        // (none, tracking lost and back, or a long frame: as it is)
+        if (!level || !s.ok || dt > 0.1f || off > 20 || away > 50 || !std::isfinite(off + away)) {
+            std::memcpy(s.pos, pos, 12), std::memcpy(s.aim, aim, 16);
+        } else {
+            const float firm = set & 4 ? kSteadyBoth : 1.0f;
+            auto share = [&](float e) {
+                return 1 - std::exp(-6.28319f * dt * firm * (kSteady[level - 1][0] + kSteady[level - 1][1] * e * e));
+            };
+            const float a = share(off), p = share(away);
+            for (int i = 0; i < 3; i++) s.pos[i] += (pos[i] - s.pos[i]) * p;
+            const float side = s.aim[0] * aim[0] + s.aim[1] * aim[1] + s.aim[2] * aim[2] + s.aim[3] * aim[3] < 0 ? -1.0f : 1.0f;
+            float n = 0;
+            for (int i = 0; i < 4; i++) s.aim[i] += (aim[i] * side - s.aim[i]) * a, n += s.aim[i] * s.aim[i];
+            for (float& v : s.aim) v /= std::sqrt(n);
+        }
+        s.ok = true;
+        if (h == 1 && was.ok && dt < 0.1f) {
+            const float r = Degrees(was.raw_aim, aim), o = Degrees(was.aim, s.aim);
+            g_jitter[0] += r * r / (dt * dt), g_jitter[1] += o * o / (dt * dt), g_jitter_n++;
+            g_behind = std::max(g_behind, Degrees(s.aim, aim));
+        }
+    }
+}
+
 void ReadControls() {
     Controls c;
     if (g_state == XR_SESSION_STATE_FOCUSED) {
@@ -443,6 +535,7 @@ void ReadControls() {
     }
     std::lock_guard lock(g_controls_lock);
     g_controls = c;
+    SteadyHands();
 }
 
 // session lock held: everything given back to the runtime, so it never waits on a process that's gone
@@ -560,6 +653,8 @@ bool Init() {
                 exts[ext_count++] = XR_FB_BODY_TRACKING_EXTENSION_NAME, g_body_ext = true;
             else if (!std::strcmp(p.extensionName, XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME))
                 exts[ext_count++] = XR_META_BODY_TRACKING_FIDELITY_EXTENSION_NAME, g_fidelity_ext = true;
+            else if (!std::strcmp(p.extensionName, XR_META_BODY_TRACKING_CALIBRATION_EXTENSION_NAME))
+                exts[ext_count++] = XR_META_BODY_TRACKING_CALIBRATION_EXTENSION_NAME, g_calib_ext = true;
 #ifdef __ANDROID__
             // the Quest's clocks and cores (user 2026-12-15, from the TimeSplitters 2 VR port's ideas: its CPU and
             // GPU held at sustained high, the renderer's thread marked for the compositor's scheduling)
@@ -790,15 +885,30 @@ bool CreateSession(VkInstance instance, VkPhysicalDevice pd, VkDevice dev, uint3
 const std::vector<VkImage>& ScreenImages() { return g_images; }
 VkFormat ScreenViewFormat() { return g_view_format; }
 bool Stereo() { return g_eye_images != 0; }
-bool g_dev_hands_on = false;  // under g_controls_lock
-Hand g_dev_hands[2];
 void SetDevHands(const Hand* left, const Hand* right) {
     std::lock_guard lock(g_controls_lock);
     g_dev_hands_on = left && right;
     if (g_dev_hands_on) g_dev_hands[0] = *left, g_dev_hands[1] = *right;
 }
+void SetSteady(int hand, int level, bool both) { g_steady_level[hand & 1].store(std::clamp(level, 0, 2) | (both ? 4 : 0), std::memory_order_relaxed); }
+std::string SteadyReport(float tremble) {
+    std::lock_guard lock(g_controls_lock);
+    char t[128];
+    const float n = float(std::max(g_jitter_n, 1));
+    std::snprintf(t, sizeof t, "jitter %.3f to %.3f deg/s, most behind %.3f deg, %d frames, set %d %d", double(std::sqrt(g_jitter[0] / n)),
+                  double(std::sqrt(g_jitter[1] / n)), double(g_behind), g_jitter_n, g_steady_level[0].load(), g_steady_level[1].load());
+    g_jitter[0] = g_jitter[1] = g_behind = 0, g_jitter_n = 0, g_tremble = tremble;
+    return t;
+}
 int64_t BodyMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void BodyHigh() {
+    if (!g_fidelity_ext) return;
+    PFN_xrRequestBodyTrackingFidelityMETA fid = nullptr;
+    xrGetInstanceProcAddr(g_instance, "xrRequestBodyTrackingFidelityMETA", reinterpret_cast<PFN_xrVoidFunction*>(&fid));
+    if (fid) LOGR("xr: body tracking at high fidelity: %s", ResultName(fid(g_body, XR_BODY_TRACKING_FIDELITY_HIGH_META)));
 }
 
 // each frame (the frame loop's thread): the body tracker made once it's wanted and allowed, the elbows read
@@ -807,6 +917,31 @@ void LocateBody(XrTime at) {
     if (!want) {
         if (g_body && g_body_destroy) g_body_destroy(g_body), g_body = XR_NULL_HANDLE, LOGR("xr: body tracking off");
         return;
+    }
+    // (made once the session has the player's focus: made before it, at 2 s, it was the one that stayed silent)
+    // (2026-12-31, the headset just started: silent 7 min, every call XR_ERROR_RUNTIME_FAILURE, each of 6 trackers made 14 ms
+    // after the last one went; live the moment the system menu closed. So: later after the focus, a rest with none before
+    // the next, each try made another way, and no end to them)
+    static int64_t focus_at = 0, made_at = 0, told_at = 0, gone_at = 0, seen_at = 0;
+    static int tries = 0;
+    static bool live = false, high = false, reset = false;
+    if (g_state != XR_SESSION_STATE_FOCUSED) focus_at = 0;
+    else if (!focus_at) focus_at = BodyMs();
+    if (!g_body && (!focus_at || BodyMs() - focus_at < 1500 || (gone_at && BodyMs() - gone_at < 4000))) return;
+    // the player's height: the highest the head has been over the floor (sat down: a middling one)
+    static float tall = 0;
+    if (!live) {
+        if (!g_body_floor) {
+            XrReferenceSpaceCreateInfo st{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+            st.poseInReferenceSpace.orientation.w = 1, st.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+            if (XR_FAILED(xrCreateReferenceSpace(g_session, &st, &g_body_floor))) g_body_floor = XR_NULL_HANDLE;
+            st.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+            if (XR_FAILED(xrCreateReferenceSpace(g_session, &st, &g_body_head))) g_body_head = XR_NULL_HANDLE;
+        }
+        XrSpaceLocation sl{XR_TYPE_SPACE_LOCATION};
+        if (g_body_floor && g_body_head && XR_SUCCEEDED(xrLocateSpace(g_body_head, g_body_floor, at, &sl)) &&
+            (sl.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+            tall = std::max(tall, sl.pose.position.y);
     }
     if (!g_body) {
         if (!g_body_create) {
@@ -832,54 +967,126 @@ void LocateBody(XrTime at) {
             LOGR("xr: body tracker not made (%s)", ResultName(r));
             return;
         }
-        if (g_fidelity_ext) {
-            PFN_xrRequestBodyTrackingFidelityMETA fid = nullptr;
-            xrGetInstanceProcAddr(g_instance, "xrRequestBodyTrackingFidelityMETA", reinterpret_cast<PFN_xrVoidFunction*>(&fid));
-            if (fid) LOGR("xr: body tracking at high fidelity: %s", ResultName(fid(g_body, XR_BODY_TRACKING_FIDELITY_HIGH_META)));
-        }
-        LOGR("xr: body tracking on (the elbows)");
+        high = tries % 2 == 0;  // (every other try without it, asked for once it's live)
+        if (high) BodyHigh();
+        if (g_calib_ext && !g_body_suggest)
+            xrGetInstanceProcAddr(g_instance, "xrSuggestBodyTrackingCalibrationOverrideMETA", reinterpret_cast<PFN_xrVoidFunction*>(&g_body_suggest));
+        made_at = BodyMs(), told_at = 0, live = reset = false, tries++;
+        LOGR("xr: body tracking on (the elbows), try %d%s", tries, g_body_suggest ? ", its height can be told" : "");
     }
     XrBodyJointLocationFB joints[XR_BODY_JOINT_COUNT_FB]{};
     XrBodyJointsLocateInfoFB li{XR_TYPE_BODY_JOINTS_LOCATE_INFO_FB};
     li.baseSpace = g_local, li.time = at;
     XrBodyJointLocationsFB out{XR_TYPE_BODY_JOINT_LOCATIONS_FB};
     out.jointCount = XR_BODY_JOINT_COUNT_FB, out.jointLocations = joints;
-    if (XR_FAILED(g_body_locate(g_body, &li, &out)) || !out.isActive) return;
-    const XrBodyJointFB which[2] = {XR_BODY_JOINT_LEFT_ARM_LOWER_FB, XR_BODY_JOINT_RIGHT_ARM_LOWER_FB};
-    float e[2][3];
-    for (int h = 0; h < 2; h++) {
-        const XrBodyJointLocationFB& j = joints[which[h]];
-        if (!(j.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) || !(j.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT))
-            return;
-        e[h][0] = j.pose.position.x, e[h][1] = j.pose.position.y, e[h][2] = j.pose.position.z;
+    XrBodyTrackingCalibrationStatusMETA cal{XR_TYPE_BODY_TRACKING_CALIBRATION_STATUS_META};
+    if (g_calib_ext) out.next = &cal;
+    // what the headset gives, every 10 s: frames located, and per arm those with a place and those it calls tracked
+    static int frames = 0, active = 0, placed[2] = {}, seen[2] = {};
+    static int64_t next = 0;
+    static float confidence = 0;
+    frames++;
+    if (BodyMs() >= next) {
+        if (next)
+            LOGR("xr: body: %d frames, %d active (confidence %.2f); elbows placed left %d right %d, tracked left %d right %d",
+                 frames, active, confidence, placed[0], placed[1], seen[0], seen[1]);
+        next = BodyMs() + 10000, frames = active = placed[0] = placed[1] = seen[0] = seen[1] = 0;
     }
+    const XrResult located = g_body_locate(g_body, &li, &out);
+    if (XR_FAILED(located) || !out.isActive) {
+        // silent: the height told after 1 s and every 5 s, the tracker made anew after 12 s, 5 times at most
+        const int64_t now = BodyMs();
+        if (!focus_at) return;
+        if (live) {  // (lost in play: begun again)
+            if (now - seen_at < 8000) return;
+            LOGR("xr: body lost for 8 s (%s, calibration %d)", ResultName(located), int(cal.status));
+            live = false, tries = 0, gone_at = now;
+            g_body_destroy(g_body), g_body = XR_NULL_HANDLE;
+            return;
+        }
+        if (g_calib_ext && !reset && tries % 3 == 0 && now - made_at > 500) {
+            reset = true;
+            PFN_xrResetBodyTrackingCalibrationMETA fn = nullptr;
+            xrGetInstanceProcAddr(g_instance, "xrResetBodyTrackingCalibrationMETA", reinterpret_cast<PFN_xrVoidFunction*>(&fn));
+            if (fn) LOGR("xr: body's calibration reset: %s", ResultName(fn(g_body)));
+        }
+        if (g_body_suggest && now - made_at > 1000 && (!told_at || now - told_at > 5000)) {
+            told_at = now;
+            XrBodyTrackingCalibrationInfoMETA info{XR_TYPE_BODY_TRACKING_CALIBRATION_INFO_META};
+            info.bodyHeight = tall > 1.35f ? std::clamp(tall + 0.11f, 1.45f, 2.05f) : 1.72f;
+            const XrResult r = g_body_suggest(g_body, &info);
+            LOGR("xr: body silent for %lld ms (%s, calibration %d): told a height of %.2f m (head %.2f): %s", (long long)(now - made_at),
+                 ResultName(located), int(cal.status), double(info.bodyHeight), double(tall), ResultName(r));
+        }
+        if (now - made_at > (tries < 8 ? 6000 : 20000) && g_body_destroy) {
+            LOGR("xr: body still silent (%s, calibration %d): taken down, another in 4 s", ResultName(located), int(cal.status));
+            g_body_destroy(g_body), g_body = XR_NULL_HANDLE, gone_at = now;
+        }
+        return;
+    }
+    seen_at = BodyMs();
+    if (!live) {
+        LOGR("xr: body live %lld ms after it was made (calibration %d): try %d%s%s", (long long)(seen_at - made_at), int(cal.status), tries,
+             high ? ", high" : "", reset ? ", reset" : "");
+        live = true, tries = 0;
+        if (!high) high = true, BodyHigh();
+    }
+    active++, confidence = out.confidence;
+    // each arm by itself, a valid place enough (as blackVR's, MIT): an arm out of the cameras' sight is still placed by
+    // the headset from the hand and the head, only without the tracked bit (needed before, by both arms: 2026-12-29)
+    const XrBodyJointFB lower[2] = {XR_BODY_JOINT_LEFT_ARM_LOWER_FB, XR_BODY_JOINT_RIGHT_ARM_LOWER_FB};
+    const XrBodyJointFB upper[2] = {XR_BODY_JOINT_LEFT_ARM_UPPER_FB, XR_BODY_JOINT_RIGHT_ARM_UPPER_FB};
     std::lock_guard lock(g_elbow_lock);
-    std::memcpy(g_elbow, e, sizeof e);
-    g_elbow_ms = BodyMs();
-    static bool told = false;
-    if (!told) told = true, LOGR("xr: elbows tracked (left %.2f %.2f %.2f)", e[0][0], e[0][1], e[0][2]);
+    auto take = [&](const XrBodyJointLocationFB& j, float* p, int64_t& ms) {
+        if (!(j.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return false;
+        p[0] = j.pose.position.x, p[1] = j.pose.position.y, p[2] = j.pose.position.z, ms = BodyMs();
+        return true;
+    };
+    for (int h = 0; h < 2; h++) {
+        placed[h] += take(joints[lower[h]], g_elbow[h], g_elbow_ms[h]);
+        seen[h] += (joints[lower[h]].locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) != 0;
+        take(joints[upper[h]], g_shoulder[h], g_shoulder_ms[h]);
+    }
 }
 
-// any thread: hand h's tracked elbow (local space), fresh within 0.1 s; false none
-bool Elbow(int h, float* local) {
+// any thread: hand h's elbow and shoulder from the body tracking (local space), fresh within 0.1 s; false none
+bool Elbow(int h, float* elbow, float* shoulder) {
     std::lock_guard lock(g_elbow_lock);
-    if (!g_elbow_ms || BodyMs() - g_elbow_ms > 100) return false;
-    std::memcpy(local, g_elbow[h], 12);
+    if (g_dev_elbows) {
+        std::memcpy(elbow, g_dev_elbow[h], 12), std::memcpy(shoulder, g_dev_elbow[h] + 3, 12);
+        return true;
+    }
+    const int64_t now = BodyMs();
+    if (!g_elbow_ms[h] || now - g_elbow_ms[h] > 100 || !g_shoulder_ms[h] || now - g_shoulder_ms[h] > 100) return false;
+    std::memcpy(elbow, g_elbow[h], 12), std::memcpy(shoulder, g_shoulder[h], 12);
     return true;
 }
+void DevElbows(const float* v) {
+    std::lock_guard lock(g_elbow_lock);
+    if (v) std::memcpy(g_dev_elbow, v, sizeof g_dev_elbow);
+    g_dev_elbows = v != nullptr;
+}
 
+// play's hands taken away while a page stands over it (onslaught's end): no gesture, grip or shot
+std::atomic<bool> g_hands_away{false};
+void SetHandsAway(bool away) { g_hands_away.store(away, std::memory_order_relaxed); }
 bool Hands(Hand& left, Hand& right, float head[3]) {
+    if (g_hands_away.load(std::memory_order_relaxed)) return false;
     Controls c;
     bool dev;
     Hand dh[2];
+    Steadied steady[2];
     {
         std::lock_guard lock(g_controls_lock);
         c = g_controls;
         dev = g_dev_hands_on;
         if (dev) dh[0] = g_dev_hands[0], dh[1] = g_dev_hands[1];
+        steady[0] = g_steadied[0], steady[1] = g_steadied[1];
     }
     if (dev && c.head_ok) {
         left = dh[0], right = dh[1];
+        for (int h = 0; h < 2; h++)
+            if (Hand& o = h ? right : left; steady[h].ok) std::memcpy(o.pos, steady[h].pos, 12), std::memcpy(o.aim, steady[h].aim, 16);
         std::memcpy(head, c.head, sizeof(c.head));
         return true;
     }
@@ -891,6 +1098,7 @@ bool Hands(Hand& left, Hand& right, float head[3]) {
         std::memcpy(out[h]->vel, c.hand_vel[h], sizeof(c.hand_vel[h]));
         out[h]->aim_ok = c.aim_ok[h];
         std::memcpy(out[h]->aim, c.aim[h], sizeof(c.aim[h]));
+        if (steady[h].ok) std::memcpy(out[h]->pos, steady[h].pos, 12), std::memcpy(out[h]->aim, steady[h].aim, 16);
         out[h]->grip = c.grip[h];
         out[h]->trigger = c.trigger[h];
         out[h]->thumb_touch = c.thumb_touch[h];

@@ -5,6 +5,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace input {
@@ -62,13 +63,19 @@ struct Hand {
     bool primary;        // A (right) or X (left)
 };
 bool Hands(Hand& left, Hand& right, float head[3]);
-// hand h's elbow from the headset's body tracking (local space), fresh within 0.1 s; false none (xr.cpp)
-bool Elbow(int h, float* local);
+// hand h's elbow and shoulder from the headset's body tracking (local space), fresh within 0.1 s; false none (xr.cpp)
+void SetHandsAway(bool away);  // play's hands taken away (onslaught's end page): Hands says none
+bool Elbow(int h, float* elbow, float* shoulder);
+void DevElbows(const float* v);  // the tests: left elbow, left shoulder, right elbow, right shoulder; null off
 // the settings panel over the menu rather than beside it (the update's prompt, menu.cpp)
 void SetPanelFront(bool on);
 // dev (dev_reload's script, game thread): hands Hands gives in place of the controllers' (positions, aims, buttons);
 // null: the controllers again
 void SetDevHands(const Hand* left, const Hand* right);
+// the hand steadied as Hands gives it (the gun in it): 0 as it is, 1 low, 2 high, and both hands on the one gun (firmer)
+void SetSteady(int hand, int level, bool both);
+// (tests: a tremble of so many degrees put on the dev hands; the right one's jitter before and after, since last asked)
+std::string SteadyReport(float tremble);
 // the view's raise over the headset's own height (user: 15 cm was too much, 5 cm); shared by the renderer and the
 // gun in the hand, which must agree on where the room is
 constexpr float kEyeRaise = 0.05f;

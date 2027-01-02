@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -187,8 +188,7 @@ void VrHudWanted(bool& card, bool& tip) {
     static const bool dev_hands = std::filesystem::exists(app::ExeDir() / "dev_fakehands");
     if (!xr::Stereo() || dev_hands) return;
     tip = !VrTip().empty() || !OnslaughtTip().empty();
-    card = OnslaughtCardWanted();  // onslaught's prize, before the checklist
-    if (card || !Opt().vr_totest) return;
+    if (!Opt().vr_totest) return;
     std::lock_guard lock(g_lock);
     Load();
     card = !g_queue.empty();
@@ -307,7 +307,6 @@ void VrTotestUi() {
     VrTagsUi();
     DrawTip();
     DrawScore();
-    if (OnslaughtCardWanted()) return OnslaughtCardUi();
     if (!Opt().vr_totest) return;
     std::lock_guard lock(g_lock);
     if (g_queue.empty()) return;

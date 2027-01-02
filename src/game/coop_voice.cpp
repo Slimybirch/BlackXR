@@ -6,6 +6,7 @@
 // Between them single-writer rings. Wire: Head, then frames of kFrameBytes: 20 ms of 16 kHz ima adpcm, each with its
 // own decoder state, so a lost one costs itself alone. 66 kbit/s to each partner while talking, 82 with the headers
 #include "game/coop_voice.h"
+#include "game/onslaught.h"
 
 #include <algorithm>
 #include <array>
@@ -530,7 +531,7 @@ void Worker() {
     };
     for (;;) {
         const uint64_t now = NowMs();
-        const bool room = RoomLive(), muted = game::Opt().coop_mic_muted, focus = InFocus();
+        const bool room = RoomLive(), muted = game::Opt().coop_mic_muted || onslaught::Shared(onslaught::kEventBit + onslaught::eRadio), focus = InFocus();
         if (g_dev.record)
             for (int p = 0; p < kMaxPlayers; p++) {
                 float v;

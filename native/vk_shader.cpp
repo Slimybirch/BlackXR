@@ -148,7 +148,7 @@ void Init(const std::filesystem::path& cache_dir) {
 bool Compile(const std::string& hlsl, const char* entry, Stage stage, uint64_t hash, std::vector<uint32_t>& spirv) {
     if (Load(hash, spirv)) return true;
     std::lock_guard lock(g_lock);
-    EShLanguage lang = stage == Stage::Vertex ? EShLangVertex : EShLangFragment;
+    EShLanguage lang = stage == Stage::Vertex ? EShLangVertex : stage == Stage::Compute ? EShLangCompute : EShLangFragment;
     std::string text = Adapt(hlsl);
     const char* src = text.c_str();
     glslang::TShader sh(lang);
@@ -166,7 +166,7 @@ bool Compile(const std::string& hlsl, const char* entry, Stage stage, uint64_t h
     sh.setShiftBinding(glslang::EResSampler, kBindingSamplers);
     auto messages = EShMessages(EShMsgSpvRules | EShMsgVulkanRules | EShMsgReadHlsl | EShMsgHlslOffsets);
     if (!sh.parse(GetDefaultResources(), 100, false, messages)) {
-        LOGE("vulkan: %s %s does not compile: %s", stage == Stage::Vertex ? "vertex" : "pixel", entry, sh.getInfoLog());
+        LOGE("vulkan: %s %s does not compile: %s", stage == Stage::Vertex ? "vertex" : stage == Stage::Compute ? "compute" : "pixel", entry, sh.getInfoLog());
         LOGE("%s", text.c_str());
         return false;
     }

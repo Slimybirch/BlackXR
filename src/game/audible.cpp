@@ -23,11 +23,18 @@
 #include "game/coop_npcs.h"
 #include "game/distant_shots.h"
 #include "game/layout.h"
+#include "game/ons_ai.h"
+#include "game/onslaught.h"
 #include "game/vr_lights.h"
 #include "sound/host_voice.h"
 #include "xdk/hle.h"
 
-namespace game { bool VrPlayerWorld(float* eye, float* fwd, float* floor_y); }  // vr_gun.cpp
+namespace game {
+bool VrPlayerWorld(float* eye, float* fwd, float* floor_y);  // vr_gun.cpp
+bool VrSniperSound(const float* at, float volume);           // vr_magsound.cpp
+void TestEvent(const std::string& name);                     // vr_totest.cpp
+}
+namespace weapons { std::string TypeCode(uint32_t type); }
 
 using namespace kernel;
 using layout::kWorld;
@@ -127,6 +134,27 @@ void WidenRanges() {
 
 }  // namespace
 
+void Far(const float* at, int shots) {
+    const auto& clips = Clips();
+    float me[3];
+    if (clips.empty() || !sound::Listener(me)) return;
+    static std::mt19937 rng{0xFA5407u};
+    const float dist = std::hypot(at[0] - me[0], at[1] - me[1], at[2] - me[2]);
+    auto when = Clock::now() + std::chrono::milliseconds(int(std::min(dist / kSpeedOfSound, 3.0f) * 1000));
+    const int clip = int(rng() % clips.size());  // (one gun)
+    for (int i = 0; i < shots && g_due.size() < 16; i++) {
+        when += std::chrono::milliseconds(130 + rng() % 420);
+        Due d{when, {at[0], at[1], at[2]}, clip, 0.94f + float(rng() % 1000) / 1000.0f * 0.12f};
+        g_due.push_back(d);
+    }
+    std::stable_sort(g_due.begin(), g_due.end(), [](const Due& a, const Due& b) { return a.at < b.at; });
+}
+
+namespace { float g_snipe_at[3] = {}; Clock::time_point g_snipe{}; }
+bool Snipers(const float* from) {
+    return Clock::now() - g_snipe < std::chrono::milliseconds(250) && std::hypot(from[0] - g_snipe_at[0], from[1] - g_snipe_at[1], from[2] - g_snipe_at[2]) < 4;
+}
+
 float HearScale() { return std::max(Cfg().hear, 1.0f); }
 
 void Frame() {
@@ -158,6 +186,7 @@ void Frame() {
 X86_EXTERN_FUNC(__imp__sub_001DB860);
 X86_FUNC(sub_001DB860) {
     uint32_t gun = ctx.eax;
+    if (const uint32_t w = gun ? R32(gun + 4) : 0, who = w ? R32(w + 0xF0) : 0; who && who != R32(kWorld) + kWorldPlayer) onslaught::Flash(who);
     __imp__sub_001DB860(ctx, base);
     uint32_t world = R32(kWorld);
     uint32_t weapon = gun ? R32(gun + 4) : 0;
@@ -174,7 +203,21 @@ X86_FUNC(sub_001DB860) {
             told++, LOGR("light: a character's flash at %.1f %.1f %.1f, its forward %.2f %.2f %.2f", at[0], at[1], at[2], m[8], m[9], m[10]);
     }
 #endif
-    if (!world || !owner || owner == world + kWorldPlayer || coop::npcs::IsBody(owner)) return;
+    if (!world || !owner || owner == world + kWorldPlayer) return;
+    // an onslaught sniper's (user 2026-12-31): Naszran Town's cemetery sniper's own sound; levels 5 to 8 have it themselves
+    const bool quiet = onslaught::Shared(onslaught::kEventBit + onslaught::eSilent);
+    if (onslaught::Active() && weapons::TypeCode(uint32_t(G<int8_t>(weapon))) == "SNR") {
+        std::memcpy(audible::g_snipe_at, HostPtr(owner + 0xA0), 12), audible::g_snipe_at[1] += 1.5f;
+        audible::g_snipe = audible::Clock::now();
+        const int l = onslaught::ai::Level();
+        const bool own = l >= 5 && l <= 8;
+        const bool played = !quiet && !own && ::game::VrSniperSound(audible::g_snipe_at, 1.0f);
+        static int told = 0;
+        if (told++ < 20) LOGR("sound: a sniper's shot from %.1f %.1f %.1f: %s", double(audible::g_snipe_at[0]), double(audible::g_snipe_at[1]), double(audible::g_snipe_at[2]),
+                              played ? "Naszran Town's" : quiet ? "silenced" : own ? "the level's own" : "not played");
+        if (played) return ::game::TestEvent("onslaught_sniper_shot");
+    }
+    if (coop::npcs::IsBody(owner) || quiet) return;
     const audible::Settings& cfg = audible::Cfg();
     float me[3];
     if (!sound::Listener(me)) return;

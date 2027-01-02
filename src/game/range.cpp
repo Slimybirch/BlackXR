@@ -20,11 +20,11 @@ namespace game { void TestEvent(const std::string& name); }
 namespace onslaught { void RangeHint(const std::string& text); }
 namespace weapons {
 // weapons.cpp: that gun laid out as a pickup at m (4x4, rows right up forward place); its record in the pickups, -1 none
-int RackGun(X86Context& ctx, const std::string& code, const float* m);
+int RackGun(X86Context& ctx, const std::string& code, const float* m, int keep = 1);
 bool RackHolds(int rec, const float* m);  // still there and not taken: held to its place
 uint64_t RackLoose();   // the guns lying about, a bit a pickup
 void RackClear(int rec);
-void RackReclaim();      // the gone pickups' records made free again
+void RackReclaim(X86Context& ctx);      // the gone pickups' records made free again
 void RackSpares();       // the gun in hand's magazine and spare rounds kept in bounds
 std::vector<std::string> RackCodes();     // the level's table of guns
 }  // namespace weapons
@@ -132,12 +132,12 @@ void LayRack(X86Context& ctx, bool first) {
 // a gun left on the floor by a swap goes after a while (64 pickups in all: the rack must find room)
 uint64_t g_first = 0;       // those of the level's own
 double g_loose_at[64] = {};
-void Sweep() {
+void Sweep(X86Context& ctx) {
     static double last = 0;
     const double now = Now();
     if (now - last < 1) return;
     last = now;
-    weapons::RackReclaim();
+    weapons::RackReclaim(ctx);
     uint64_t loose = weapons::RackLoose() & ~g_first;
     for (const Slot& s : g_slots) if (s.rec >= 0) loose &= ~(uint64_t(1) << s.rec);
     for (int i = 0; i < 64; i++) {
@@ -207,7 +207,7 @@ void Tick(X86Context& ctx) {
     last = now;
     LayRack(ctx, false);
     weapons::RackSpares();
-    Sweep();
+    Sweep(ctx);
     ObjectsTick(ctx, dt);
     ObjHit hits[16];
     const int n = ObjectsTakeHits(hits, 16);

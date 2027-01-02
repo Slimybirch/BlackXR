@@ -27,6 +27,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "game/layout.h"
+#include "game/onslaught.h"
 #include "game/vr_world_stock.h"
 #include "game/world_guns.h"
 #include "kernel/disc.h"
@@ -378,9 +379,43 @@ void Unregister(uint32_t list, uint32_t dict) {
         if (dict && R32(list + i * 4) == dict) W32(list + i * 4, 0);
 }
 
+// the models of the files brought in, all in one dictionary of ours (user 2026-12-29: every gun in onslaught's box; a
+// level has 11 places and a file took one each). 0x17FC0 walks a dictionary's entries (+8 how many, +0xC where, 16 bytes
+// each: the name's key, the model) in order: a file's are copied into it once the game has set it up, and its own two
+// places given back (its textures are bound by then, and sub_001FBCE0 below still looks in dicts[0])
+constexpr uint32_t kPoolMost = 96;
+uint32_t g_pool = 0;
+bool PoolGuns(uint32_t res, GunsFile& g) {
+    if (!g_pool) g_pool = mem::AllocContiguous(0x20 + kPoolMost * 16, 0, 0xFFFFFFFF, 0x1000);
+    if (!g_pool) return false;
+    bool in = false;
+    for (int i = 0; i < kDictSlots; i++) in |= R32(res + kModelDicts + i * 4) == g_pool;
+    if (!in) {
+        // (its place: the one the file's own had)
+        std::memset(HostPtr(g_pool), 0, 0x20);
+        W32(g_pool + 0xC, g_pool + 0x20);
+        for (int i = 0; i < kDictSlots && !in; i++)
+            if (R32(res + kModelDicts + i * 4) == g.dicts[1]) W32(res + kModelDicts + i * 4, g_pool), in = true;
+        if (!in) return false;
+    }
+    const uint32_t n = R32(g.dicts[1] + 8), from = R32(g.dicts[1] + 0xC);
+    uint32_t have = R32(g_pool + 8);
+    for (uint32_t i = 0; i < n && n <= 64 && have < kPoolMost; i++) {
+        bool there = false;
+        for (uint32_t k = 0; k < have && !there; k++) there = !std::memcmp(HostPtr(g_pool + 0x20 + k * 16), HostPtr(from + i * 16), 8);
+        if (!there) std::memcpy(HostPtr(g_pool + 0x20 + have++ * 16), HostPtr(from + i * 16), 16);
+    }
+    W32(g_pool + 8, have);
+    Unregister(res + kTextureDicts, g.dicts[0]);
+    Unregister(res + kModelDicts, g.dicts[1]);
+    LOGR("weapons: %s's models in ours, %u there; dictionaries free %d %d", g.path.c_str(), have, FreeSlots(res + kTextureDicts), FreeSlots(res + kModelDicts));
+    return true;
+}
+
 // a level is loading: what this one registered goes, the game may have cleared it already
 void ForgetExtraGuns() {
     uint32_t res = R32(kResources);
+    if (res && g_pool) Unregister(res + kModelDicts, g_pool);
     for (GunsFile& g : GunsFiles()) {
         if (res) {
             Unregister(res + kTextureDicts, g.dicts[0]);
@@ -390,18 +425,14 @@ void ForgetExtraGuns() {
     }
 }
 
-// a world model, from another level's Guns.bin when this level lacks it; false when there is no room
-bool EnsureModel(X86Context& ctx, uint64_t key, bool silver) {
-    uint32_t res = R32(kResources);
-    if (!res) return false;
-    if (CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)})) return true;
-    GunsFile* pick = nullptr;
-    for (GunsFile& g : GunsFiles()) {
-        if (g.dicts[1] || std::find(g.models.begin(), g.models.end(), key) == g.models.end()) continue;
-        if (!pick || (g.silver == silver && pick->silver != silver)) pick = &g;
-    }
-    if (!pick) return false;
-    if (FreeSlots(res + kTextureDicts) <= g_slots_kept || FreeSlots(res + kModelDicts) <= g_slots_kept) {
+// a level's Guns.bin added to this level's: false when there's no room
+bool LoadGuns(X86Context& ctx, GunsFile* pick) {
+    const uint32_t res = R32(kResources);
+    // (with ours in, a file needs a place only while it's set up)
+    bool ours = false;
+    for (int i = 0; i < kDictSlots && g_pool; i++) ours |= R32(res + kModelDicts + i * 4) == g_pool;
+    const int keep = ours ? 0 : g_slots_kept;
+    if (FreeSlots(res + kTextureDicts) <= keep || FreeSlots(res + kModelDicts) <= keep) {
         LOGR("weapons: no room for %s: dictionaries free %d %d", pick->path.c_str(), FreeSlots(res + kTextureDicts), FreeSlots(res + kModelDicts));
         return false;
     }
@@ -417,10 +448,23 @@ bool EnsureModel(X86Context& ctx, uint64_t key, bool silver) {
     ctx.eax = pick->buffer;
     CallGuest(ctx, kFixGuns, {});
     ctx.eax = eax;
+    PoolGuns(res, *pick);
     LOGI("weapons: world models from %s", pick->path.c_str());
-    return CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)}) != 0;
+    return true;
 }
-
+// a world model, from another level's Guns.bin when this level lacks it; false when there is no room
+bool EnsureModel(X86Context& ctx, uint64_t key, bool silver) {
+    uint32_t res = R32(kResources);
+    if (!res) return false;
+    if (CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)})) return true;
+    GunsFile* pick = nullptr;
+    for (GunsFile& g : GunsFiles()) {
+        if (g.dicts[1] || std::find(g.models.begin(), g.models.end(), key) == g.models.end()) continue;
+        if (!pick || (g.silver == silver && pick->silver != silver)) pick = &g;
+    }
+    if (!pick) return false;
+    return LoadGuns(ctx, pick) && CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)}) != 0;
+}
 bool EnsureWorldModel(X86Context& ctx, const std::string& weapon_name, bool silver) {
     return EnsureModel(ctx, Encode(weapon_name + "_LOD"), silver);
 }
@@ -998,6 +1042,19 @@ void Give(int type) { g_give = type; }
 void FillAmmo() { g_fill = true; }
 std::atomic<int> g_add_mags{0};
 void AddMagazines(int n) { g_add_mags += n; }
+std::string HeldCode();
+uint32_t HeldWeapon();
+// the gun in the hand: its number in the level's table (-1 none), and its magazine's size
+int HeldType(int& size) {
+    Level l;
+    const std::string code = HeldCode();
+    const uint32_t gun = HeldWeapon(), ammo = gun ? R32(gun + 0xF4) : 0, kind = ammo ? R32(ammo + 0x08) : 0;
+    if (code.empty() || !kind || !ReadLevel(l)) return -1;
+    size = int(std::min(R32(kind + 0x60), 200u));
+    for (int t = 0; t < l.count; t++)
+        if (CodeOf(Decode(EntryKey(l, t))) == code) return t;
+    return -1;
+}
 void FillMedkits() { g_medkits = true; }
 
 void SetAutoSuppressor(bool on) { g_auto_suppressor = on; }  // add its declaration to game/weapons.h
@@ -1079,11 +1136,26 @@ bool CancelSuppressorAttach() {
 // the game's own attach (or detach) on the gun in hand: its state switch (0x1EF08D) takes +0xD8 = 0x17 to start
 // the attach (busy 0x13, the suppressor flag on half a second in, the sound with it), 0x18 the detach; false while
 // another animation runs. Game thread
+// (user 2026-12-31: its first part alone, over within 2 s; it ran 3.0. hooks.cpp SkipInspection asks each frame, and then
+// runs the clip to its end: the game's own way out of it. The flag, the detach's comes at 2.3 s, is set here; a sound goes on)
+constexpr double kSuppCut = 1.75;
+static double g_supp_cut = 0;
+static bool g_supp_to = false;
+static uint32_t g_supp_gun = 0;
+bool SuppressorAnimCut() {
+    if (!g_supp_cut || Seconds() < g_supp_cut) return false;
+    Level l;
+    const uint32_t w = ReadLevel(l) ? R32(l.inventory + kInvHeld) : 0, anim = w ? R32(w + kWeaponAnim) : 0;
+    if (w != g_supp_gun || (anim != 0x19 && anim != 0x1A)) return g_supp_cut = 0, false;
+    if (bool(G<uint8_t>(w + kWeaponSuppressed)) != g_supp_to) G<uint8_t>(w + kWeaponSuppressed) = g_supp_to;
+    return true;
+}
 bool RequestSuppressorAnim(bool attach) {
     Level l;
     uint32_t w = ReadLevel(l) ? R32(l.inventory + kInvHeld) : 0;
     if (!w || R32(w + kWeaponAnim) || R32(l.inventory + kInvBusy)) return false;
     W32(w + kWeaponAnim, attach ? 0x17 : 0x18);
+    g_supp_cut = Seconds() + kSuppCut, g_supp_to = attach, g_supp_gun = w;
     return true;
 }
 
@@ -1207,8 +1279,45 @@ std::vector<std::string> RackCodes() {
         for (int t = 0; t < l.count; t++) out.push_back(CodeOf(Decode(EntryKey(l, t))));
     return out;
 }
-constexpr uint32_t kPickupsUsed = 0x5804, kPickupPlace = 0xA0, kPickupTaken = 0x154;
-int RackGun(X86Context& ctx, const std::string& code, const float* m) {
+// the player's guns, in hand and away
+std::vector<std::string> CarriedCodes() {
+    std::vector<std::string> out;
+    Level l;
+    if (!ReadLevel(l)) return out;
+    for (int i = 0; i < std::min<int>(G<uint8_t>(l.inventory + kInvSlotCount), 4); i++)
+        if (const uint32_t w = Slot(l, i)) out.push_back(CodeOf(Decode(EntryKey(l, G<uint8_t>(w + kWeaponType)))));
+    return out;
+}
+// onslaught's start: the gun in hand stays, the other slots' are freed, and the spares are so many magazines of its own
+// (nothing of any other kind). false: a switch is under way, or no gun yet
+bool OnlyHeld(X86Context& ctx, int magazines) {
+    Level l;
+    if (!ReadLevel(l)) return false;
+    const uint32_t held = R32(l.inventory + kInvHeld);
+    if (!held || R32(l.inventory + kInvRequest) || held != R32(l.inventory + kInvSwitchTo)) return false;
+    std::string gone;
+    for (int i = 0; i < std::min<int>(G<uint8_t>(l.inventory + kInvSlotCount), 4); i++) {
+        const uint32_t w = Slot(l, i);
+        if (!w || w == held) continue;
+        gone += " " + CodeOf(Decode(EntryKey(l, G<uint8_t>(w + kWeaponType))));
+        W32(R32(l.inventory + kInvSlots) + uint32_t(i) * 4, 0);
+        const uint32_t edi = ctx.edi, edx = ctx.edx;
+        ctx.edi = l.manager, ctx.edx = w;
+        CallGuest(ctx, kFreeWeapon, {});
+        ctx.edi = edi, ctx.edx = edx;
+        g_applied.erase(w);
+    }
+    for (int t = 0; t < kAmmoTypes; t++) G<uint16_t>(l.inventory + uint32_t(t) * 2) = 0;
+    const uint32_t mag = R32(held + kWeaponMagazine), data = mag ? R32(mag + kMagazineData) : 0;
+    const uint32_t type = data ? R32(data + kDataAmmoType) : kAmmoTypes, clip = data ? G<uint16_t>(data + kDataClip) : 0;
+    if (type < uint32_t(kAmmoTypes)) G<uint16_t>(l.inventory + type * 2) = uint16_t(clip * uint32_t(magazines));
+    LOGR("weapons: onslaught starts with %s and %u spare rounds (%d x %u); taken away:%s", CodeOf(Decode(EntryKey(l, G<uint8_t>(held + kWeaponType)))).c_str(),
+         clip * uint32_t(magazines), magazines, clip, gone.empty() ? " nothing" : gone.c_str());
+    Refresh();
+    return true;
+}
+constexpr uint32_t kPickupsUsed = 0x5804, kPickupPlace = 0xA0, kPickupTaken = 0x154, kPickupLink = 0x158;
+int RackGun(X86Context& ctx, const std::string& code, const float* m, int keep) {
     Level l;
     const uint32_t pm = R32(0x2D0D64);
     if (!pm || !ReadLevel(l)) return -1;
@@ -1217,7 +1326,7 @@ int RackGun(X86Context& ctx, const std::string& code, const float* m) {
         if (CodeOf(Decode(EntryKey(l, t))) == code) type = t;
     if (type < 0) return LOGR("range: %s: not in this level's table", code.c_str()), -1;
     const int was = g_slots_kept;
-    g_slots_kept = 1;  // (nothing else is loaded here later: no enemies, no script)
+    g_slots_kept = keep;  // (the range's 1: nothing else is loaded there later, no enemies, no script)
     const bool model = DropHasModel(ctx, pm, uint8_t(type));
     g_slots_kept = was;
     if (!model) return LOGR("range: %s: no world model", code.c_str()), -1;
@@ -1241,6 +1350,46 @@ int RackGun(X86Context& ctx, const std::string& code, const float* m) {
         return i;
     }
     return LOGR("range: %s: the drop made none", code.c_str()), -1;
+}
+// the game's own medkit or grenades laid as a gun's pickup is (0x1E0EB0 makes guns alone), then given their model (the record's
+// +0x118; found with the table's others at [pm+0x5800]: the guns', the ammo's, the medkits') and a kind nothing collects: 5, past
+// the touch test's five (0x1EAD59). It was 4, the suppressors': standing by the box took them for nothing (user 2026-12-31)
+int RackExtra(X86Context& ctx, const char* what, const float* m) {
+    const uint32_t pm = R32(0x2D0D64), table = pm ? R32(pm + kPickupTable) : 0, models = pm ? R32(pm + kPickupModels) : 0;
+    if (!table || !models) return -1;
+    const int guns = G<uint8_t>(table), ammo = G<uint8_t>(table + 1), meds = G<uint8_t>(table + 2);
+    uint32_t model = 0;
+    std::string name;
+    for (int i = 0; i < ammo + meds && !model; i++) {
+        const uint32_t e = i < ammo ? R32(table + 0xC) + uint32_t(i) * kDropEntrySize : R32(table + 0x10) + uint32_t(i - ammo) * kDropEntrySize;
+        name = Decode(R32(e) | uint64_t(R32(e + 4)) << 32) + Decode(R32(e + 8) | uint64_t(R32(e + 12)) << 32);  // (an ammo row's own name is its number)
+        if (name.find(what) == std::string::npos) continue;
+        model = R32(models + uint32_t(guns + i) * 4);
+        if (model) break;
+        // (this level's own files lack it: another's, as a gun's)
+        const uint64_t key = R32(e + 8) | uint64_t(R32(e + 12)) << 32;
+        const uint32_t res = R32(kResources);
+        if (EnsureModel(ctx, key, false)) model = CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)});
+        LOGR("box: %s's model %s %s", name.c_str(), Decode(key).c_str(), model ? "from another level" : "on no disc file that fits");
+    }
+    if (!model) {
+        std::string all;
+        for (int i = 0; i < ammo + meds; i++) {
+            const uint32_t e = i < ammo ? R32(table + 0xC) + uint32_t(i) * kDropEntrySize : R32(table + 0x10) + uint32_t(i - ammo) * kDropEntrySize;
+            all += " " + Decode(R32(e + 8) | uint64_t(R32(e + 12)) << 32);
+        }
+        return LOGR("box: no %s in this level, of%s", what, all.c_str()), -1;
+    }
+    int rec = -1;
+    for (const char* code : {"PST", "GK1", "AK1", "M16", "SMG"})
+        if (rec = RackGun(ctx, code, m, 1); rec >= 0) break;
+    if (rec < 0) return -1;
+    static const int kind = [] { FILE* f = std::fopen((app::ExeDir() / "dev_extra_kind").string().c_str(), "r"); int k = 5; if (f) { if (std::fscanf(f, "%d", &k) != 1) k = 5; std::fclose(f); } return k; }();
+    const uint32_t r = pm + uint32_t(rec) * kPickupSize;
+    W32(r + 0x118, model);
+    W32(r + 0x140, uint32_t(kind));
+    LOGR("box: %s beside it, pickup %d", name.c_str(), rec);
+    return rec;
 }
 bool RackHolds(int i, const float* m) {
     const uint32_t pm = R32(0x2D0D64);
@@ -1284,12 +1433,114 @@ void RackClear(int i) {  // gone, as one taken is
 }
 // a gone pickup's record is never used again by the game (0x1CE380 wants both its bytes 0, its removal 0x1BED90 leaves the
 // taken one 1): 64 swaps and it took the rack's own guns for new ones (user's log 2026-12-25: "the drop made none")
-void RackReclaim() {
+// (one still in the world's list, +0x13B, is taken out of it first, as the game does before using it again (0x1CE43F): put in
+// twice, the list went round for ever and the game hung, 2026-12-30)
+void RackReclaim(X86Context& ctx) {
+    const uint32_t pm = R32(0x2D0D64), world = R32(0x2D45D4);
+    for (uint32_t i = 0; pm && world && i < 64; i++) {
+        if (G<uint8_t>(pm + kPickupsUsed + i)) continue;
+        const uint32_t rec = pm + i * kPickupSize;
+        if (G<uint8_t>(rec + 0x13B)) {
+            const uint32_t eax = ctx.eax, ebx = ctx.ebx, ecx = ctx.ecx, edx = ctx.edx, esi = ctx.esi, edi = ctx.edi, ebp = ctx.ebp;
+            ctx.esi = rec, ctx.edi = world;
+            CallGuest(ctx, 0x1CE270, {0});
+            ctx.eax = eax, ctx.ebx = ebx, ctx.ecx = ecx, ctx.edx = edx, ctx.esi = esi, ctx.edi = edi, ctx.ebp = ebp;
+        }
+        // its map id and the scripts linked to it, a mission's own: a drop's setup (0x1DDE90) leaves the link as it was, and the
+        // gun, taken, ran the scripts of a unit long unloaded (a crash in 0x1B7FF0, user 2026-12-30)
+        W32(rec + 0x08, 0), W32(rec + 0x0C, 0), W32(rec + kPickupLink, 0);
+        G<uint8_t>(rec + kPickupTaken) = 0;
+    }
+}
+// the records the level itself placed (0x1DDEF0 sets one up; a record taken for anything, 0x1CE380, is no more the level's
+// till then): its guns, ammo and suppressors go in onslaught, only what enemies drop and the box sells is left (user
+// 2026-12-31). Its medkits stay (kind 0: he likes the search for them), and level 0's shotguns, the way out of there
+bool g_mapped[64] = {};
+void MapPickup(uint32_t rec, bool on) {
     const uint32_t pm = R32(0x2D0D64);
-    for (uint32_t i = 0; pm && i < 64; i++)
-        if (!G<uint8_t>(pm + kPickupsUsed + i)) G<uint8_t>(pm + i * kPickupSize + kPickupTaken) = 0;
+    if (pm && rec >= pm && (rec - pm) / kPickupSize < 64) g_mapped[(rec - pm) / kPickupSize] = on;
+}
+int ClearMapPickups(X86Context& ctx, bool keep_shotguns) {
+    const uint32_t pm = R32(0x2D0D64), table = pm ? R32(pm + kPickupTable) : 0, rows = table ? R32(table + 8) : 0;
+    if (!rows) return 0;
+    int gone = 0;
+    std::string names;
+    for (uint32_t i = 0; i < 64; i++) {
+        const uint32_t rec = pm + i * kPickupSize, kind = R32(rec + 0x140);
+        if (!g_mapped[i] || !G<uint8_t>(pm + kPickupsUsed + i) || G<uint8_t>(rec + kPickupTaken)) continue;
+        if (kind != 1 && kind != 2 && kind != 4) continue;
+        std::string name = kind == 1 ? "ammo" : "suppressor";
+        if (kind == 2) {
+            const uint32_t row = rows + G<uint8_t>(rec + 0x148) * 24u;
+            name = CodeOf(Decode(uint64_t(R32(row)) | uint64_t(R32(row + 4)) << 32));
+            if (keep_shotguns && (name == "SHG" || name == "SH5" || name == "RM1" || name == "RM5")) {
+                LOGR("weapons: the map's %s left at %.1f %.1f %.1f", name.c_str(), double(G<float>(rec + kPickupPlace)),
+                     double(G<float>(rec + kPickupPlace + 4)), double(G<float>(rec + kPickupPlace + 8)));
+                g_mapped[i] = false;
+                continue;
+            }
+        }
+        names += " " + name;
+        RackClear(int(i));
+        g_mapped[i] = false, gone++;
+    }
+    if (gone) RackReclaim(ctx), LOGR("weapons: %d of the map's own pickups gone:%s", gone, names.c_str());
+    return gone;
+}
+// room for new ones: a mission's own fill the 64 (Bombed Square's: the box's gun, its medkit and the enemies' guns never came,
+// 2026-12-30), so the farthest from there go till so many are free. keep: those never to go, a bit each
+int RackRoom(X86Context& ctx, const float* from, int want, uint64_t keep) {
+    const uint32_t pm = R32(0x2D0D64);
+    if (!pm) return 0;
+    RackReclaim(ctx);
+    int left = want, gone = 0;
+    std::vector<std::pair<float, int>> far_ones;  // (the medkits after all else: they're to be found)
+    auto medkit = [&](int i) { return R32(pm + uint32_t(i) * kPickupSize + 0x140) == 0; };
+    for (int i = 0; i < 64; i++) {
+        if (!G<uint8_t>(pm + kPickupsUsed + uint32_t(i))) { left--; continue; }
+        if (keep >> i & 1) continue;
+        const float* p = &G<float>(pm + uint32_t(i) * kPickupSize + kPickupPlace);
+        far_ones.push_back({std::hypot(p[0] - from[0], p[1] - from[1], p[2] - from[2]), i});
+    }
+    std::sort(far_ones.begin(), far_ones.end(), [&](const auto& a, const auto& b) {
+        const bool ma = medkit(a.second), mb = medkit(b.second);
+        return ma != mb ? mb : a.first > b.first;
+    });
+    float near_one = 1e9f;
+    for (const auto& [d, i] : far_ones) {
+        if (left <= 0) break;
+        if (d <= 15) continue;
+        RackClear(i), left--, gone++, near_one = std::min(near_one, d);
+    }
+    if (gone) RackReclaim(ctx), LOGR("weapons: %d far pickups gone, the nearest %.0f m away: room for %d", gone, double(near_one), want);
+    return gone;
 }
 }  // namespace weapons
+
+// the frame's contacts ([0x2D45F4]+0x2980, 0x30 each, the two things at +0x24 and +0x28, their count at +0x8B00), handled at the
+// frame's end: a pickup a blast touched and RackReclaim then took out of the world has no body any more (+0xB4), and 0x14B5F0
+// read it (kinds +0xC4 of 3, 4 and 7) through null: a crash, every scripted fight on the Quest 2026-12-31. Those are left out
+X86_EXTERN_FUNC(__imp__sub_001780B0);
+X86_FUNC(sub_001780B0) {
+    const uint32_t game = R32(0x2D45F4), count = game ? R32(game + 0x8B00) : 0;
+    auto bodiless = [](uint32_t thing) {
+        if (!thing) return false;
+        const uint32_t kind = R32(thing + 0xC4);
+        return (kind == 3 || kind == 4 || kind == 7) && !R32(thing + 0xB4);
+    };
+    uint32_t kept = 0;
+    for (uint32_t i = 0; count <= 520 && i < count; i++) {
+        const uint32_t at = game + 0x2980 + i * 0x30;
+        if (bodiless(R32(at + 0x24)) || bodiless(R32(at + 0x28))) continue;
+        if (kept != i) std::memcpy(HostPtr(game + 0x2980 + kept * 0x30), HostPtr(at), 0x30);
+        kept++;
+    }
+    if (count <= 520 && kept != count) {
+        W32(game + 0x8B00, kept);
+        LOG_FIRST(20, "weapons: %u contacts of things gone from the world left out", count - kept);
+    }
+    __imp__sub_001780B0(ctx, base);
+}
 
 // dev (the control channel's droppickup <CODE>): the game's own drop of that gun as a pickup 1.5 m ahead of the eye,
 // as the player's swap drops one (0x1E2A45: eax the pickup manager *0x2D0D64; type, &position, &velocity,
@@ -1562,6 +1813,13 @@ X86_FUNC(sub_001FBCE0) {
 // a weapon dropped as a pickup: eax the pickup manager, (type, ...) stdcall, five arguments
 X86_EXTERN_FUNC(__imp__sub_001E0EB0);
 X86_FUNC(sub_001E0EB0) {
+    // (a dead character's, 0x1E7213: onslaught's SCAVENGER and RECESSION cards)
+    if (R32(ctx.esp) == 0x1E7218 && onslaught::Active()) {
+        const int was = int(G<uint8_t>(ctx.esp + 4));
+        int now = was;
+        const int rounds = onslaught::DropRounds(now, int(R32(ctx.esp + 0x14) & 0xFFFF));
+        if (now == was || DropHasModel(ctx, ctx.eax, uint8_t(now))) W32(ctx.esp + 4, uint32_t(now)), W32(ctx.esp + 0x14, uint32_t(rounds));
+    }
     uint8_t type = G<uint8_t>(ctx.esp + 4);
     if (!DropHasModel(ctx, ctx.eax, type)) {
         LOGI("weapons: no world model for weapon %u, the drop makes no pickup", type);
@@ -1867,6 +2125,28 @@ bool GiveCode(X86Context& ctx, const std::string& code) {
     return false;
 }
 
+bool GiveAs(X86Context& ctx, const std::string& code, bool suppressed) {  // the same, its silencer on or off
+    Level l;
+    if (!ReadLevel(l)) return false;
+    for (int t = 0; t < l.count; t++)
+        if (CodeOf(Decode(EntryKey(l, t))) == code) return DoGive(ctx, t | (suppressed ? 0x100 : 0)), true;
+    return false;
+}
+bool InTable(const std::string& code) {  // this level has it
+    Level l;
+    if (!ReadLevel(l)) return false;
+    for (int t = 0; t < l.count; t++)
+        if (CodeOf(Decode(EntryKey(l, t))) == code) return true;
+    return false;
+}
+bool CarriedSuppressed(const std::string& code) {  // a carried gun's silencer is on
+    Level l;
+    if (!ReadLevel(l)) return false;
+    for (int i = 0; i < std::min<int>(G<uint8_t>(l.inventory + kInvSlotCount), 4); i++)
+        if (const uint32_t w = Slot(l, i); w && CodeOf(Decode(EntryKey(l, G<uint8_t>(w + kWeaponType)))) == code) return G<uint8_t>(w + kWeaponSuppressed) != 0;
+    return false;
+}
+
 // a gun's world model (BG1_<code>_LOD) for an enemy to carry: from another level's Guns.bin when this one lacks it
 // a gun's world model is in already
 bool HasGunModel(X86Context& ctx, const std::string& code) {
@@ -1874,17 +2154,63 @@ bool HasGunModel(X86Context& ctx, const std::string& code) {
     const uint64_t key = Encode("BG1_" + code + "_LOD");
     return res && CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)}) != 0;
 }
+// the file with the most of these the level still lacks (onslaught's weapon box: one place for them, not one a gun).
+// must: only a file with that one, none if the level has it; true: it has now
+bool EnsureGunModels(X86Context& ctx, const std::vector<std::string>& codes, const char* must) {
+    const uint32_t res = R32(kResources), world = R32(kWorld);
+    if (!res || !world) return false;
+    const uint64_t need = must ? Encode(std::string("BG1_") + must + "_LOD") : 0;
+    if (need && CallGuest(ctx, kFindModel, {res, uint32_t(need), uint32_t(need >> 32)})) return true;
+    std::vector<uint64_t> missing;
+    auto look = [&] {
+        missing.clear();
+        for (const auto& c : codes) {
+            const uint64_t key = Encode("BG1_" + c + "_LOD");
+            if (!CallGuest(ctx, kFindModel, {res, uint32_t(key), uint32_t(key >> 32)})) missing.push_back(key);
+        }
+    };
+    look();
+    GunsFile* pick = nullptr;
+    int best = 0;
+    for (GunsFile& g : GunsFiles()) {
+        if (g.dicts[1] || (need && std::find(g.models.begin(), g.models.end(), need) == g.models.end())) continue;
+        int n = 0;
+        for (uint64_t k : missing) n += std::find(g.models.begin(), g.models.end(), k) != g.models.end();
+        if (n > best || (n && n == best && g.silver == (G<uint8_t>(world + kWorldSilver) != 0) && pick->silver != g.silver)) pick = &g, best = n;
+    }
+    const bool in = pick && LoadGuns(ctx, pick);
+    if (in) look();
+    if (in && !must && !missing.empty()) return EnsureGunModels(ctx, codes, nullptr);  // (one more file, till all are there)
+    LOGR("weapons: %d of %d models there (%d more by %s%s)", int(codes.size() - missing.size()), int(codes.size()), best, pick ? pick->path.c_str() : "none",
+         pick && !in ? ": no room" : "");
+    return in;
+}
 void KeepSlots(int n) { g_slots_kept = n > 0 ? n : kDictSlotsKept; }
 bool EnsureGunModel(X86Context& ctx, const std::string& code) {
     uint32_t world = R32(kWorld);
     return world && EnsureWorldModel(ctx, "BG1_" + code, G<uint8_t>(world + kWorldSilver) != 0);
 }
-// the co-op partner's: one more of the dictionaries' places than a dropped gun may take (a level loads one at most later)
+// the co-op partner's: two more of the dictionaries' places than a dropped gun may take. A mission well under way has 2
+// free (3 as it starts) and all of ours share one, so one is still left for the level (user 2026-12-30: partners'
+// pistols held as rifles: with 2 kept none came in after the first seconds)
 bool EnsurePartnerGunModel(X86Context& ctx, const std::string& code) {
     const int was = g_slots_kept;
-    g_slots_kept = std::min(was, 2);
+    g_slots_kept = std::min(was, 1);
     const bool ok = EnsureGunModel(ctx, code);
     g_slots_kept = was;
     return ok;
 }
 }  // namespace weapons
+
+// a pickup's record taken for use (eax the manager; eax back the record, 0 none), then a level's own set up in it
+X86_EXTERN_FUNC(__imp__sub_001CE380);
+X86_FUNC(sub_001CE380) {
+    __imp__sub_001CE380(ctx, base);
+    if (ctx.eax) weapons::MapPickup(ctx.eax, false);
+}
+X86_EXTERN_FUNC(__imp__sub_001DDEF0);
+X86_FUNC(sub_001DDEF0) {
+    const uint32_t rec = ctx.eax;
+    __imp__sub_001DDEF0(ctx, base);
+    weapons::MapPickup(rec, true);
+}

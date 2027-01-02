@@ -12,6 +12,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "game/arena_select.h"
+#include "game/checkpoints.h"
 #include "game/coop.h"
 #include "game/onslaught.h"
 #include "game/range.h"
@@ -30,6 +32,8 @@ using flash::kSprite;
 using flash::Member;
 
 namespace game {
+void TestEvent(const std::string& name);  // vr_totest.cpp
+bool TakeCoopBack();  // vr_coop.cpp
 void OpenCredits(const char* title_page);  // options_menu.cpp
 void OpenTitlePage(const char* title_page, int mode);  // options_menu.cpp: 7 CO-OP, 8 CHEATS
 void CoopMenuTick(X86Context& ctx, uint32_t ui, uint32_t root, const char* page, const char* title_page);  // vr_coop.cpp
@@ -70,6 +74,8 @@ constexpr char kOptionsPage[] = "OptionsMenuXbox";
 constexpr char kCoopName[] = "CoopButton";
 constexpr char kCoopDepth[] = "102";
 constexpr char kCoopText[] = "$RC_COOP";
+constexpr char kOnsName[] = "OnslaughtButton";  // under SINGLEPLAYER (user 2026-12-29), its arena select
+constexpr char kOnsDepth[] = "106";
 constexpr char kRangeName[] = "RangeButton";
 constexpr char kRangeDepth[] = "104";
 constexpr char kRangeText[] = "$RC_RANGE";  // the shooting range (user 2026-12-24), under CO-OP
@@ -77,6 +83,10 @@ constexpr char kCheatsName[] = "CheatsButton";
 constexpr char kCheatsDepth[] = "103";
 constexpr char kCheatsText[] = "$RC_CHEATS";
 constexpr char kSingleText[] = "$RC_SINGLEPLAYER";
+constexpr char kLoadName[] = "LoadMissionButton";  // under CONTINUE MISSION, which loads the save (checkpoints.cpp)
+constexpr char kLoadDepth[] = "105";
+constexpr char kLoadText[] = "$RC_LOADMISSION";
+constexpr char kSelectPage[] = "MissionModeSelect";  // where continue led
 constexpr int kCoopMode = 7, kCheatsMode = 8;  // options_menu.cpp's title pages
 constexpr float kPitch = 25.0f;  // between the stock buttons
 
@@ -218,9 +228,11 @@ struct Title {
     uint32_t first_clip = 0;            // the first stock button's clip: another means the page loaded again
     std::vector<uint32_t> stock;        // the stock button objects, top to bottom
     std::string label;                  // the first's own text binding (CONTINUE MISSION or NEW GAME)
-    uint32_t coop = 0, range = 0, cheats = 0, credits = 0, quit = 0;
+    uint32_t ons = 0, coop = 0, range = 0, cheats = 0, credits = 0, quit = 0;
+    uint32_t load = 0;                  // LOAD MISSION, in SINGLEPLAYER; none where the first is NEW GAME
     bool sub = false;                   // SINGLEPLAYER opened: only the stock first shows
     bool ready = false;
+    int relight = 0;                    // ticks till the first is lit again: a new label comes in unlit
 };
 Title g_title;
 
@@ -241,8 +253,12 @@ void SetLabel(X86Context& ctx, uint32_t clip, const char* binding) {
 // the ring as shown: the open SINGLEPLAYER alone, or every button top to bottom and round
 void Relink(X86Context& ctx) {
     Title& t = g_title;
-    if (t.sub) return flash::Link(ctx, t.stock[0], t.stock[0]);
-    std::vector<uint32_t> ring = {t.stock[0], t.coop, t.range};
+    if (t.sub) {
+        flash::Link(ctx, t.stock[0], t.load ? t.load : t.stock[0]);
+        if (t.load) flash::Link(ctx, t.load, t.stock[0]);
+        return;
+    }
+    std::vector<uint32_t> ring = {t.stock[0], t.ons, t.coop, t.range};
     ring.insert(ring.end(), t.stock.begin() + 1, t.stock.end());
     ring.insert(ring.end(), {t.credits, t.cheats, t.quit});
     for (size_t i = 0; i < ring.size(); i++) flash::Link(ctx, ring[i], ring[(i + 1) % ring.size()]);
@@ -298,28 +314,38 @@ void UpdateButton(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_t
         t.quit = Member(ctx, holder, kButtonName);
         if (!failed && t.quit) {
             t.credits = AddCopy(ctx, title, root, holder, kCreditsName, kCreditsDepth, kCreditsText, kOptionsPage);
+            t.ons = AddCopy(ctx, title, root, holder, kOnsName, kOnsDepth, arena_select::kTitleText, kSelectPage);
             t.coop = AddCopy(ctx, title, root, holder, kCoopName, kCoopDepth, kCoopText, kOptionsPage);
             t.range = AddCopy(ctx, title, root, holder, kRangeName, kRangeDepth, kRangeText, title.page);
             t.cheats = AddCopy(ctx, title, root, holder, kCheatsName, kCheatsDepth, kCheatsText, kOptionsPage);
         }
-        if (failed || !t.quit || !t.credits || !t.coop || !t.range || !t.cheats || t.stock.empty()) {
+        if (!failed && t.quit && std::strcmp(title.first, "continueButton") == 0) {
+            // CONTINUE MISSION starts the save's mission (0x20DE00) in place of opening the mission select
+            t.load = AddCopy(ctx, title, root, holder, kLoadName, kLoadDepth, kLoadText, kSelectPage);
+            if (!t.load) failed = "load mission";
+            flash::Set(ctx, first, "actionSelectGameCode", flash::String(ctx, "StartGame"));
+            flash::Set(ctx, first, "actionSelectPage", 0);
+        }
+        if (failed || !t.quit || !t.credits || !t.ons || !t.coop || !t.range || !t.cheats || t.stock.empty()) {
             ReportOnce(title.page, failed ? failed : "the title buttons");
             return;
         }
         SetLabel(ctx, first_clip, kSingleText);
         Relink(ctx);
         t.ready = true;
-        LOGR("menus: %s: SINGLEPLAYER, CO-OP, %zu stock, CREDITS, CHEATS, QUIT (its first's own text %s)", title.page,
+        LOGR("menus: %s: SINGLEPLAYER, ONSLAUGHT, CO-OP, %zu stock, CREDITS, CHEATS, QUIT (its first's own text %s)", title.page,
              t.stock.size(), t.label.c_str());
     }
     // the places, each tick (the page fades its clips in)
     const int n = int(t.stock.size());
-    Place(t.coop, first_clip, 1, t.sub);
-    Place(t.range, first_clip, 2, t.sub);
-    for (int k = 1; k < n; k++) Place(ClipOf(ctx, t.stock[size_t(k)]), first_clip, k + 2, t.sub);
-    Place(t.credits, first_clip, n + 2, t.sub);
-    Place(t.cheats, first_clip, n + 3, t.sub);
-    Place(t.quit, first_clip, n + 4, t.sub);
+    if (t.load) Place(t.load, first_clip, 1, !t.sub);
+    Place(t.ons, first_clip, 1, t.sub);
+    Place(t.coop, first_clip, 2, t.sub);
+    Place(t.range, first_clip, 3, t.sub);
+    for (int k = 1; k < n; k++) Place(ClipOf(ctx, t.stock[size_t(k)]), first_clip, k + 3, t.sub);
+    Place(t.credits, first_clip, n + 3, t.sub);
+    Place(t.cheats, first_clip, n + 4, t.sub);
+    Place(t.quit, first_clip, n + 5, t.sub);
 }
 
 // SINGLEPLAYER opens in place (only the stock first, its own text and action), back closes it; CO-OP, CHEATS and
@@ -329,12 +355,16 @@ void UpdateCredits(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_
     if (!t.ready || R32(ui + kPageLeaving) || R32(ui + kPageAsked) == 1 || !InputTaken(ui)) return;
     const uint32_t id = R32(ui + kMenuInput);
     uint32_t focus = Member(ctx, Member(ctx, root, "MyMenu"), "mFocusButton");
+    if (t.relight && !--t.relight && id == kNoInput && focus == t.stock[0]) {
+        if (const uint32_t other = t.sub && t.load ? t.load : t.coop) flash::Focus(ctx, other), flash::Focus(ctx, t.stock[0]);
+    }
     if (id == kInputConfirm && !t.sub && focus == t.stock[0]) {
         W32(ui + kMenuInput, 0);
         t.sub = true;
         SetLabel(ctx, t.first_clip, t.label.c_str());
         Relink(ctx);
         flash::Focus(ctx, t.stock[0]);
+        t.relight = 6;
         LOGR("menus: SINGLEPLAYER opened");
         return;
     }
@@ -344,6 +374,7 @@ void UpdateCredits(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_
         SetLabel(ctx, t.first_clip, kSingleText);
         Relink(ctx);
         flash::Focus(ctx, t.stock[0]);
+        t.relight = 6;
         return;
     }
     if (id != kInputConfirm) return;
@@ -354,6 +385,7 @@ void UpdateCredits(X86Context& ctx, uint32_t ui, const TitleMenu& title, uint32_
         LOGR("menus: SHOOTING RANGE%s", coop::LoadMission(ctx, range::Level(), 1) ? "" : " refused (the game busy)");
         return;
     }
+    if (focus == t.ons) arena_select::Open();
     if (focus == t.credits) game::OpenCredits(title.page);
     if (focus == t.coop) game::OpenTitlePage(title.page, kCoopMode);
     if (focus == t.cheats) game::OpenTitlePage(title.page, kCheatsMode);
@@ -454,11 +486,39 @@ void Tick(X86Context& ctx, uint32_t ui) {
     if (!root) return;
     static const char* last_title = kTitleMenus[1].page;  // the title menu the CO-OP page goes back to
     if (const TitleMenu* title = FindTitleMenu(page)) last_title = title->page;
+    static bool again = false;  // the title menu on its way to a page of ours by itself
+    if (!FindTitleMenu(page)) again = false;
+    // onslaught's end page, its QUIT: out at once, as the "are you sure" page's yes (user 2026-12-31), and back to the
+    // difficulty page (in co-op each to the CO-OP page, as ever)
+    if (static bool told = false; !told && onslaught::EndPage() && HasPrefix(page, "MissionFailed") && Member(ctx, root, "MyMenu"))
+        told = true, DumpMembers(ctx, root, "MissionFailed");
+    if (onslaught::EndPage() && HasPrefix(page, "MissionFailed") && !R32(ui + kPageLeaving) && R32(ui + kPageAsked) != 1 && InputTaken(ui) &&
+        R32(ui + kMenuInput) == kInputConfirm) {
+        const uint32_t quit = Member(ctx, root, "quitButton"), focus = Member(ctx, Member(ctx, root, "MyMenu"), "mFocusButton");
+        if (quit && focus == quit) {
+            constexpr uint32_t kQuitFailed = 0x124750;  // "QuitFromMissionFailed", its page's own callback (0x12483D)
+            W32(ui + kMenuInput, 0);
+            LOGR("menus: ONSLAUGHT quit from its end page, not asked again");
+            game::TestEvent("onslaught_quit");
+            const uint32_t world = R32(0x2D45D4);  // its level, +0x5AEC
+            if (!coop::Networked()) arena_select::Again(world ? G<int8_t>(world + 0x5AEC) : 0);
+            CallGuest(ctx, kQuitFailed, {});
+            return;
+        }
+    }
     if (InFrontEnd()) game::CoopMenuTick(ctx, ui, root, page, last_title);
     if (const TitleMenu* title = FindTitleMenu(page)) {
         ReleaseTitleAudio();
+        if (!again && !R32(ui + kPageLeaving) && R32(ui + kPageAsked) != 1) arena_select::Closed();
         UpdateButton(ctx, ui, *title, root);
         UpdateCredits(ctx, ui, *title, root);
+        // back from a run or a co-op match: on to its page by the title menu's own button (its back asks to quit the app)
+        if (!again && g_title.ready && !R32(ui + kPageLeaving) && R32(ui + kPageAsked) != 1 && InputTaken(ui)) {
+            uint32_t button = 0;
+            if (game::TakeCoopBack()) game::OpenTitlePage(title->page, kCoopMode), button = g_title.coop;
+            else if (arena_select::TakeAgain()) button = g_title.ons, flash::Set(ctx, button, "actionSelectPage", flash::String(ctx, kOptionsPage));
+            if (button) again = true, flash::Focus(ctx, button), W32(ui + kMenuInput, kInputConfirm);
+        }
         ApplyQuestion(ctx, ui, *title, root);
     }
     if (confirm) UpdateConfirm(ctx, ui, root);
@@ -472,7 +532,7 @@ namespace game {
 uint32_t MenuText(uint32_t id) {
     // CREDITS and the front end plan's buttons (user 2026-12-09)
     static const struct { const char* binding; const char* text; } kTexts[] = {
-        {kCreditsText, "CREDITS"}, {kSingleText, "SINGLEPLAYER"}, {kCoopText, "CO-OP"}, {kCheatsText, "CHEATS"}, {kRangeText, "SHOOTING RANGE"}};
+        {kCreditsText, "CREDITS"}, {kSingleText, "SINGLEPLAYER"}, {arena_select::kTitleText, "ONSLAUGHT"}, {kCoopText, "CO-OP"}, {kCheatsText, "CHEATS"}, {kRangeText, "SHOOTING RANGE"}, {kLoadText, "LOAD MISSION"}};
     static uint32_t made[std::size(kTexts)] = {};
     for (size_t i = 0; i < std::size(kTexts); i++) {
         if (id != flash::StringId(kTexts[i].binding + 1)) continue;
@@ -491,6 +551,8 @@ uint32_t MenuText(uint32_t id) {
 // ebp the front end, after the cursor's input and before the Flash player runs the page's script
 void ExitMenu(X86Context& ctx, uint8_t*) {
     X86Context saved = ctx;
+    game::CheckpointButton(ctx, saved.ebp);
+    ctx = saved;
     Tick(ctx, ctx.ebp);
     ctx = saved;
 }

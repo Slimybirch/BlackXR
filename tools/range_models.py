@@ -345,7 +345,7 @@ names = [m[0] for m in MESHES]
 with open(out, "w") as f:
     f.write("// made by tools/range_models.py: the shooting range's meshes\n#pragma once\n#include <cstdint>\nnamespace range_models {\n")
     f.write("struct Vertex { float p[3]; uint32_t n, c, m; float u, v; };\nstruct Mesh { uint32_t first, count; };\n")
-    f.write("enum : uint8_t { %s, kMeshCount };\n" % ", ".join(["k" + n for n in names] + ["kStaticMeshes", "kTin0 = kStaticMeshes", "kTin1", "kTin2", "kWall0", "kWall1"]))
+    f.write("enum : uint8_t { %s, kMeshCount };\n" % ", ".join(["k" + n for n in names] + ["kStaticMeshes", "kTin0 = kStaticMeshes", "kTin1", "kTin2", "kWall0", "kWall1", "kCrate", "kCrateBody", "kCrateLid"]))
     f.write("inline constexpr int kBottleShards = %d, kPaneShards = %d;\n" % (nb, np))
     f.write("inline constexpr float kPaneHalfW = %rf, kPaneHalfH = %rf, kPaneY = %rf;\n" % (PW, PH, PY))
     f.write("inline constexpr float kBenchTop = %rf, kBenchHalfW = %rf, kBenchHalfD = %rf;\n" % (BENCH_TOP, BENCH_W, BENCH_D))

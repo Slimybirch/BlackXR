@@ -117,6 +117,7 @@ struct Hit {
     uint8_t seq = 0, code = 0, part = 0, back = 0;
 };
 std::unordered_map<uint64_t, Hit> g_hits;
+constexpr uint8_t kStumble = 0xE0;  // a hit reaction's clip from here up: none of the game's, off its balance, the way in 16ths
 
 bool g_host = false, g_puppets = false, g_bodies = false;
 
@@ -170,6 +171,7 @@ struct BodyState {
     uint64_t shown = 0;   // the gun whose model it holds (a plain one for a gold, a like one where there's no room)
     uint64_t weapon = 0;  // the weapon to make it with (0: the ally's rifle), and whether it was made with a pistol
     bool pistol = false;
+    uint64_t asked = 0;  // the pistol its model was last asked for
 };
 std::array<BodyState, coop::kMaxPlayers> g_body_states;
 BodyState& CurrentBody() { return g_body_states[coop::CurrentPartner()]; }
@@ -566,6 +568,14 @@ bool IsPistol(uint64_t name) {
     return false;
 }
 
+// "PST" of bg1_pst
+std::string CodeOfName(uint64_t name) {
+    std::string code;
+    for (uint64_t n = name, k = 0; k < 12; k++, n /= 40)
+        if (const int d = int(n % 40); k >= 5 && k <= 7) code.insert(0, 1, char(d >= 13 ? 'A' + d - 13 : '0' + d - 3));
+    return code;
+}
+
 void ShowPartnerGun(X86Context& ctx) {
     uint32_t lo, hi;
     if (!coop::PartnerWeapon(lo, hi)) return;
@@ -578,10 +588,7 @@ void ShowPartnerGun(X86Context& ctx) {
     name = Plain(name), lo = uint32_t(name), hi = uint32_t(name >> 32);
     // (a gun of another level's: its model from there, else the body went on holding the last gun shown)
     if (!world && !HasThirdPerson(ctx, name)) {
-        std::string code;
-        for (uint64_t n = name, k = 0; k < 12; k++, n /= 40)
-            if (const int d = int(n % 40); k >= 5 && k <= 7) code.insert(0, 1, char(d >= 13 ? 'A' + d - 13 : '0' + d - 3));
-        if (weapons::EnsurePartnerGunModel(ctx, code)) world = WorldModel(ctx, name);
+        if (weapons::EnsurePartnerGunModel(ctx, CodeOfName(name))) world = WorldModel(ctx, name);
         // no room for it: the nearest gun there is
         for (const auto& s : kStandIns) {
             if (world || HasThirdPerson(ctx, name)) break;
@@ -684,7 +691,16 @@ void BodyTick(X86Context& ctx) {
         uint64_t want = 0;
         if (coop::PartnerWeapon(lo, hi)) {
             uint64_t name = Plain(uint64_t(lo) | uint64_t(hi) << 32);
-            if (IsPistol(name) && HasThirdPerson(ctx, name)) want = name;
+            if (IsPistol(name)) {
+                // (its model brought in first, once a change of gun: the hold comes with it)
+                BodyState& b = CurrentBody();
+                if (b.asked != name && !HasThirdPerson(ctx, name)) weapons::EnsurePartnerGunModel(ctx, CodeOfName(name));
+                b.asked = name;
+                if (HasThirdPerson(ctx, name)) want = name;
+                // not to be had: any pistol here, for the hold
+                for (uint64_t p : kPistols)
+                    if (!want && HasThirdPerson(ctx, p)) want = p;
+            } else CurrentBody().asked = 0;
         }
         BodyState& b = CurrentBody();
         b.weapon = want;
@@ -914,6 +930,10 @@ void PlayHit(X86Context& ctx, uint32_t ch, Puppet& pp) {
     const Entry& e = pp.e;
     if (pp.hit_played != e.hit_seq) {
         pp.hit_played = e.hit_seq;
+        if (e.hit_code >= kStumble) {
+            const float a = float(e.hit_code - kStumble) * 0.3926991f, way[3] = {std::sin(a), 0, std::cos(a)};
+            return ragdoll::Stumble(ch, way);
+        }
         static uint32_t request = 0;
         if (!request) request = mem::AllocSystem(0x20, 16);
         std::memset(HostPtr(request), 0, 0x20);
@@ -1068,6 +1088,12 @@ void OnOwned(const uint8_t* p, int bytes, int count, int8_t level, int player, d
         if (swing && !pp.melee_was) pp.melee = true;
         pp.melee_was = swing;
     }
+}
+
+void Stumbled(uint32_t ch, const float way[3]) {
+    if (!g_host) return;
+    Hit& h = g_hits[NameOf(ch)];
+    h.seq++, h.code = uint8_t(kStumble + (int(std::lround(std::atan2(way[0], way[2]) / 0.3926991f)) & 15));
 }
 
 bool Elsewhere(uint32_t ch) { return FromOwner(ch) != nullptr; }
@@ -1483,8 +1509,13 @@ X86_FUNC(sub_001E74B0) {
             LOGR("hit: a partner's body %08X (player %d), by %08X, part %u type %u, a partner's bullet %d (player %d)", ctx.ecx, BodyOf(ctx.ecx),
                  R32(ctx.esp + 0x18), R32(ctx.esp + 0x10) & 0xFF, R32(ctx.esp + 0x14) & 0xFF, int(coop::shots::SteppingPartner()),
                  coop::CurrentPartner());
+        // (FRIENDLY FIRE: this player's own bullet)
+        const uint32_t w = R32(kWorld);
+        if (w && R32(ctx.esp + 0x18) == w + layout::kWorldPlayer && !coop::shots::SteppingPartner()) onslaught::FriendHit(BodyOf(ctx.ecx), G<float>(ctx.esp + 0xC));
         return Return(ctx, 0, 7);
     }
+    if (const uint32_t w = R32(kWorld), by = R32(ctx.esp + 0x18); w && by && (by == w + layout::kWorldPlayer || IsBody(by)))
+        onslaught::Touched(ctx.ecx, coop::shots::SteppingPartner() ? coop::CurrentPartner() + 1 : by == w + layout::kWorldPlayer ? 0 : BodyOf(by) + 1);
     // the attacker (its sixth argument, [ebp+0x1C]: told to the victim's AI, 0x1BE350, and the kill's score): a
     // partner's bullet here is fired with a weapon of this copy's player, yet it is the partner's body's, so the enemy
     // it hurts turns on the partner and not on the host's player
@@ -1503,7 +1534,10 @@ X86_FUNC(sub_001E74B0) {
         // dropped where they stood)
         const uint32_t world = R32(kWorld), me = world ? world + layout::kWorldPlayer : 0;
         if (me && R32(ctx.esp + 0x18) == me && coop::shots::SteppingPartner() && BodyAlive()) W32(ctx.esp + 0x18, g_body);
-        if (const uint32_t by = R32(ctx.esp + 0x18); by && (by == me || IsBody(by))) ragdoll::Hit(ctx, true);
+        if (const uint32_t by = R32(ctx.esp + 0x18); by && (by == me || IsBody(by))) {
+            ragdoll::Hit(ctx, true);
+            if (by == me) onslaught::MyHit(ctx.ecx, int(R32(ctx.esp + 0x10) & 0xFF));
+        }
         return Return(ctx, 0, 7);
     }
     CheatTakeDamage(ctx, base);
@@ -1520,6 +1554,7 @@ X86_EXTERN_FUNC(__imp__sub_001DFA90);
 X86_FUNC(sub_001DFA90) {
     if (IsBody(ctx.ecx)) return Return(ctx, 0, 4);
     if (HostOwned(ctx.ecx) && !coop::world::Applying()) {
+        onslaught::MeleeHit(ctx.ecx);
         coop::world::SendMelee(NameOf(ctx.ecx), R32(ctx.esp + 8));  // the host's decides; &dir its second
         return Return(ctx, 0, 4);
     }

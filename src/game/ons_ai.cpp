@@ -4,6 +4,7 @@
 // cover it can shoot from, waits down there, peeks (stands up, or steps out at the side), fires a few short bursts,
 // goes back, reloads there, and after some peeks moves up to the next cover. No cover about: fights walking.
 #include "game/ons_ai.h"
+#include "game/onslaught.h"
 
 #include <chrono>
 #include <algorithm>
@@ -25,10 +26,14 @@
 #include "game/audible.h"
 #include "game/coop.h"
 #include "game/layout.h"
+#include "game/coop_npcs.h"
+#include "game/ragdoll.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
 
 using namespace kernel;
+
+namespace game { void TestEvent(const std::string& name); }  // vr_totest.cpp
 
 namespace onslaught::ai {
 namespace {
@@ -42,9 +47,9 @@ constexpr uint32_t kAimDir = 0x20, kPitch = 0x4C, kAimYaw = 0x50, kBodyYaw = 0x5
 constexpr uint32_t kWeaponState = 0xD8, kWeaponBarrel = 0xF4;
 constexpr float kDeg = 57.2957795f;
 
-enum class St { Hunt, Fight, ToCover, Hide, Peek, Back, Push, Route, Advance, Wait, Dodge };
-constexpr int kStates = 11;
-constexpr const char* kStName[] = {"hunt", "fight", "to cover", "hide", "peek", "back", "push", "route", "advance", "wait", "dodge"};
+enum class St { Hunt, Fight, ToCover, Hide, Peek, Back, Push, Route, Advance, Wait, Dodge, Nest };
+constexpr int kStates = 12;
+constexpr const char* kStName[] = {"hunt", "fight", "to cover", "hide", "peek", "back", "push", "route", "advance", "wait", "dodge", "nest"};
 // what one can decide on (Decide): peek and shoot from where it is; round to a side; up close; back to cover further
 // off; still and silent with the gun on where the player will come; fire on at its place to keep it down
 enum Plan { kHold, kFlank, kPush, kFallBack, kAmbush, kSuppress, kPlans };
@@ -71,13 +76,13 @@ struct Way {
 };
 constexpr Way kWay[] = {
     {14, 80, 1.0f, 1.0f, 1.0f, 0, 0, 0.35f, 0.8f, {1, 1, 1, 1, 1, 1}, false, false},           // rifleman
-    {6, 16, 0.9f, 1.3f, 0.7f, 1, 2, 0.5f, 0.9f, {0.1f, 1, 2, 0.4f, 1.2f, 0}, false, false},          // shotgunner
-    {38, 90, 1.6f, 0.45f, 1.5f, 1, 1, 2.6f, 4.0f, {1, 0, 0, 0.6f, 0.3f, 0}, true, false},            // sniper
-    {20, 70, 1.2f, 1.7f, 0.7f, 12, 22, 0.8f, 1.6f, {1, 0, 0.1f, 0.3f, 0.3f, 1.5f}, false, true},           // machine gunner
+    {6, 16, 0.9f, 1.3f, 0.7f, 1, 2, 0.5f, 0.9f, {0.1f, 1, 1.6f, 0.4f, 1.8f, 0}, false, false},          // shotgunner
+    {38, 90, 1.6f, 0.3f, 1.5f, 1, 1, 2.4f, 3.6f, {1, 0, 0, 0.6f, 0.3f, 0}, true, false},            // sniper
+    {27, 70, 1.2f, 1.7f, 0.7f, 12, 22, 0.8f, 1.6f, {1.4f, 0, 0, 0.3f, 0.2f, 1.8f}, false, true},           // machine gunner
     {26, 60, 1.8f, 0.8f, 1.6f, 1, 1, 5.0f, 7.0f, {1, 0, 0, 0.5f, 0.2f, 0}, true, false},             // rocketeer
-    {10, 80, 0.8f, 0.95f, 0.7f, 0, 0, 0.3f, 0.6f, {0.3f, 2, 1, 0.6f, 1, 0.5f}, false, false},        // commando
+    {10, 80, 0.8f, 0.95f, 0.7f, 0, 0, 0.3f, 0.6f, {0.3f, 2.6f, 0.6f, 0.6f, 1, 0.5f}, false, false},        // commando
     {5, 40, 1.0f, 1.3f, 1.0f, 2, 4, 0.5f, 1.0f, {0, 0, 1, 0, 0, 0}, false, false},             // riot shield
-    {13, 80, 0.75f, 0.8f, 0.8f, 5, 9, 0.3f, 0.6f, {1, 1.5f, 1, 0.7f, 1, 1}, false, true},         // elite
+    {13, 80, 0.75f, 0.8f, 0.8f, 5, 9, 0.3f, 0.6f, {0.8f, 1.2f, 1.6f, 0.5f, 0.6f, 1}, false, true},         // elite
     {16, 80, 0.7f, 0.8f, 0.8f, 0, 0, 0.3f, 0.6f, {1, 1, 1, 0.4f, 1, 0.5f}, false, false},        // the shadow
 };
 enum { kRifle, kShotgun, kSniper, kGunner, kRocket, kCommando, kShield, kElite, kShadow };
@@ -102,6 +107,7 @@ struct Mind {
     int refused = 0;
     float way[3] = {}, way_for[3] = {};  // the hunt's: the graph's point it goes to, and the player's place then
     bool has_way = false;
+    float roam[3] = {}, roam_at = -100;  // where it looks for a player it can't know of (GHOST)
     float held[3] = {}, held_at = -1;  // the hunt's: not 5 m from here since then: jammed
     bool lost = false;
     // cover
@@ -142,6 +148,11 @@ struct Mind {
     float bomb_at = -1, from[3] = {};  // a grenade by it noticed at; the place it runs from
     float looked = -100, told_at = -100;  // its last look; the others' word it last took
     int gun = 0;
+    bool anchor = false;           // one rifleman in three: stays well off and trades fire from cover (user 2026-12-31: not all rushing)
+    bool nested = false, dry = false;  // up high: its place there, the one behind the edge; nobody in sight from it
+    float nest[3] = {}, nest_back[3] = {}, nest_at = 0, off_graph = 0;
+    int nest_step = 0;                 // 0 down behind the edge, 1 out to it, 2 there, 3 back
+    float knock = 0, off_at = -100, shove[3] = {}, off_from[3] = {}, back = 0;  bool has_way_off = false, steadied = true;  // (the harm of the last moments; off its balance since, and where to)
     float in_state[kStates] = {};     // (tests: the seconds in each)
 };
 std::unordered_map<uint32_t, Mind> g_minds;
@@ -464,7 +475,12 @@ void Lived(Mind& m, const float* at, float t) {
     if (l.deaths.size() > 60) l.deaths.erase(l.deaths.begin());
     Danger();
 }
-float Bias(const Mind& m, int p) { return W(m).plan[p]; }
+bool g_finish = false;  // (Finish)
+bool Anchored(const Mind& m) { return m.anchor && !g_finish; }
+float Bias(const Mind& m, int p) {
+    static constexpr float kStays[kPlans] = {1.8f, 0.35f, 0.15f, 1, 1.3f, 1.5f};
+    return W(m).plan[p] * (Anchored(m) ? kStays[p] : 1.0f);
+}
 std::string Worths() {
     std::string s;
     char b[60];
@@ -608,6 +624,7 @@ void Decide(Mind& m, const Body& b) {
     // (its back to this one: now's the time. Its gun on it: not here)
     const float away = Reads() ? std::min(1.0f, m.unwatched / 1.2f) : 0, seen = Reads() ? std::min(1.0f, m.marked / 0.6f) : 0;
     u[kFlank] += 0.2f * away + 0.3f * seen, u[kPush] += 0.45f * away - 0.4f * seen, u[kHold] -= 0.35f * seen, u[kFallBack] += 0.2f * seen - 0.3f * away;
+    if (g_finish) u[kPush] += 1.0f, u[kFlank] += 0.3f, u[kHold] -= 0.6f, u[kAmbush] -= 1.0f, u[kFallBack] -= 0.8f;
     float mean = 0, w[kPlans], sum = 0;
     for (int p = 0; p < kPlans; p++) mean += g_learn.worth[p] / kPlans;
     constexpr float kLoose[4] = {0.45f, 0.30f, 0.22f, 0.16f};
@@ -717,7 +734,7 @@ bool Go(Mind& m, const Body& b, const float* to, bool run) {
 }
 
 // how far from the player it likes to be
-float Ideal(const Mind& m) { return std::max(4.0f, W(m).ideal + (m.kind == kShield || m.kind == kShotgun ? 0
+float Ideal(const Mind& m) { return std::max(4.0f, W(m).ideal + (Anchored(m) ? 9.0f : 0.0f) + (m.kind == kShield || m.kind == kShotgun ? 0
     : g_learn.range + Sure() * (6 * g_read.rush + 4 * g_read.near - (W(m).perch ? 0 : 4 * g_read.far))) + (m.plan == kPush ? -4.0f : m.plan == kFallBack ? 6.0f : 0.0f)); }
 
 // a way round over the graph to a place lo-hi m from the player, min_angle at least from where the others are (from
@@ -760,7 +777,7 @@ bool StartRoute(Mind& m, const Body& b, float lo, float hi, float min_angle, boo
             for (auto& x : m.bad) bad |= Dist(x.data(), p) < 2;
             if (!bad)
                 if (const float score = c + g_danger[size_t(i)] * 6 - std::min(a, 120.0f) * (min_angle > 0 ? 0.15f : 0) +
-                                        std::fabs(r - Ideal(m)) * 1.2f + (q.view[size_t(i)] == 1 ? 0 : 14) + float(uint32_t(i * 7919 + int(b.ch >> 4)) % 60) * 0.1f - (min_angle > 0 ? std::fabs(Wrap(YawTo(m.known, p) - g_read.fwd)) * 0.08f : 0); score < best_s) {
+                                        std::fabs(r - Ideal(m)) * 1.2f - (in_view ? std::clamp((p[1] - m.known[1] + 1.6f) * 1.5f, 0.0f, 12.0f) : 0) + (q.view[size_t(i)] == 1 ? 0 : 14) + float(uint32_t(i * 7919 + int(b.ch >> 4)) % 60) * 0.1f - (min_angle > 0 ? std::fabs(Wrap(YawTo(m.known, p) - g_read.fwd)) * 0.08f : 0); score < best_s) {
                     const float h[3] = {p[0], p[1] + 0.6f, p[2]};
                     if (!about || (g_lines-- > 0 && Line(b.ctx, h, about))) best_s = score, best = i;
                 }
@@ -854,7 +871,7 @@ void Shoot(Mind& m, const Body& b, bool still, bool blind = false) {
         // (in metres at the player, 0.5 and 0.012 more each metre off. In degrees they hit with everything close by and nothing far off)
         const float d = std::max(2.0f, Dist(b.at, p));
         const float deg = std::min(9.0f, (0.5f + 0.012f * d) / d * kDeg) * S().error * way.error / g_learn.edge * (blind ? 1.8f : 1.0f) * (2.0f - on) * (1 + 0.15f * std::min(speed, 5.0f)) * (still ? 1.0f : 1.6f) /
-                          (1 + 0.02f * float(std::min(Wave(), 20)));
+                          (1 + 0.02f * float(std::min(Wave(), 20))) * (Shared(kEventBit + eAim) ? 0.001f : 1.0f);  // (PERFECT AIM)
         std::normal_distribution<float> n(0, deg);
         m.err_to[0] = std::clamp(n(g_rng), -3 * deg, 3 * deg), m.err_to[1] = std::clamp(n(g_rng) * 0.6f, -2 * deg, 2 * deg);
     }
@@ -892,12 +909,26 @@ void Shoot(Mind& m, const Body& b, bool still, bool blind = false) {
     G<uint8_t>(b.motor + kFire) = 1;
 }
 
+// the players they may know the place of without a look: not one with GHOST on (user 2026-12-31: found at once all the
+// same: whoever saw none walked to where the nearest really was, and one's sight of it was told to all)
+int Known(uint32_t* chars, float (*eyes)[3]) {
+    const int n = Players(chars, eyes);
+    int k = 0;
+    for (int i = 0; i < n; i++)
+        if (!CharFx(chars[i], cGhost)) {
+            if (k != i) chars[k] = chars[i], std::memcpy(eyes[k], eyes[i], 12);
+            k++;
+        }
+    return k;
+}
+
 // its looks: a line to each player five times a second, twelve while it fights or has something in the corner of its eye, seen within its sight's cone, noticed after a reaction time
 void Sense(Mind& m, const Body& b) {
     const float hp = G<float>(b.ch + kCharHealth);
     const bool hurt = m.hp > 0 && hp < m.hp - 0.01f;
+    m.knock *= std::exp(-b.dt / 0.3f);
+    if (hurt) m.hit_at = b.t, m.knock += m.hp - hp;
     m.hp = hp;
-    if (hurt) m.hit_at = b.t;
     if (b.t < m.look_at) return;
     const Timed timed{1};
     const float dt = std::clamp(b.t - m.looked, 0.0f, 0.25f);
@@ -911,19 +942,24 @@ void Sense(Mind& m, const Body& b) {
     float best_d = 80.0f;
     const bool alert = m.aware >= 1 || b.t - m.seen_at < 5;
     for (int i = 0; i < n; i++) {
+        if (!MayTarget(b.ch, chars[i])) continue;  // (the BOUNTY HUNTER's after one alone)
         const float d = Dist(head, eyes[i]);
         const uint32_t w = R32(chars[i] + kCharWeapon);
-        if ((w && R32(w + kWeaponState) == 1 && d < 35.0f * audible::HearScale()) || (hurt && d < 60)) {
+        // (the cards: GHOST seen only from near and in front, its shots heard from nearer; THEY HEAR YOU: always known of)
+        const bool ghost = CharFx(chars[i], cGhost), loud = CharFx(chars[i], kDeckCards + uLoud) || Hunts(b.ch);
+        if ((w && R32(w + kWeaponState) == 1 && d < (ghost ? 4.0f : 35.0f) * audible::HearScale()) || (hurt && d < 60) || (loud && d < 70)) {
             m.heard_at = b.t;
             if (b.t - m.known_at > 0.5f && !m.los) {
-                m.known[0] = eyes[i][0] + U(-2, 2), m.known[1] = eyes[i][1], m.known[2] = eyes[i][2] + U(-2, 2);
+                const float off = ghost ? 9.0f : 2.0f;  // (GHOST: the wrong place searched)
+                m.known[0] = eyes[i][0] + U(-off, off), m.known[1] = eyes[i][1], m.known[2] = eyes[i][2] + U(-off, off);
                 m.known_at = b.t;
             }
         }
-        if (d >= best_d) continue;
+        if (d >= best_d || (ghost && d > (m.aware >= 1 ? 14.0f : 8.0f))) continue;
         // (the cone: 65 degrees each side; all round close by, or once it knows)
-        if (!alert && d > 5 && std::fabs(Wrap(YawTo(head, eyes[i]) - G<float>(b.ctl + kCtlYaw))) > 65) continue;
-        if (Line(b.ctx, head, eyes[i])) best = i, best_d = d;
+        if (!alert && d > 5 && std::fabs(Wrap(YawTo(head, eyes[i]) - G<float>(b.ctl + kCtlYaw))) > (ghost ? 45 : 65)) continue;
+        // (the world's faces stop a line from their front alone: one under a road saw up through it. Both ways where one's well over the other)
+        if (Line(b.ctx, head, eyes[i]) && (std::fabs(eyes[i][1] - head[1]) < 1.5f || Line(b.ctx, eyes[i], head))) best = i, best_d = d;
     }
     const bool had = m.los;
     m.los = false;
@@ -954,7 +990,7 @@ void Sense(Mind& m, const Body& b) {
     if (!m.los_was) m.los_from = b.t;
     m.los = m.los_was = true, m.target = chars[best], m.seen_at = m.known_at = b.t;
     std::memcpy(m.eye, e, 12), std::memcpy(m.known, e, 12);
-    std::memcpy(g_team, e, 12), g_team_at = b.t;
+    if (!CharFx(chars[best], cGhost)) std::memcpy(g_team, e, 12), g_team_at = b.t;  // (GHOST: not told to the others)
 }
 
 // ---- cover: places it can walk to (nearer the player when moving up), a few line tests a frame ----
@@ -1089,15 +1125,16 @@ void Grenade(Mind& m, const Body& b) {
     static const bool off = Dev("dev_ons_nonades");
     if (off || m.kind == kSniper || m.kind == kRocket || m.kind == kShield || g_minds.empty()) return;
     Squad& q = g_squad;
-    const float gap = S().nades * (1 - 0.45f * g_read.camp * Sure()) * (Learns() ? g_learn.nades : 1.0f) * (m.kind == kElite || m.kind == kCommando ? 0.8f : 1.0f);
-    if (b.t - q.nade_at < gap || b.t - m.nade_at < 15 || b.t - m.known_at > 8 || b.t - q.camp_at < gap * 0.6f) return;
+    const float more = Shared(kEventBit + eGrenades) ? 2.0f : 1.0f;  // (the card's: twice as many)
+    const float gap = S().nades * (1 - 0.45f * g_read.camp * Sure()) * (Learns() ? g_learn.nades : 1.0f) * (m.kind == kElite || m.kind == kCommando ? 0.8f : 1.0f) / more;
+    if (b.t - q.nade_at < gap || b.t - m.nade_at < 15 / more || b.t - m.known_at > 8 || (more < 2 && b.t - q.camp_at < gap * 0.6f)) return;  // (the card's: in the open too)
     const float d = Dist(b.at, m.known);
-    if (d < 10 || d > 28 || Dist(m.known, q.camp) > 4 || g_lines < 4) return;
+    if (d < 10 || d > 28 || (more < 2 && Dist(m.known, q.camp) > 4) || g_lines < 4) return;
     const float hand[3] = {b.at[0], b.at[1] + 1.7f, b.at[2]}, feet[3] = {m.known[0], m.known[1] - 1.6f, m.known[2]};
     const float up = 1.2f + d * 0.13f;
     const float top[3] = {(hand[0] + feet[0]) / 2, std::max(hand[1], feet[1]) + up, (hand[2] + feet[2]) / 2};
     const float over[3] = {feet[0], feet[1] + 1.2f, feet[2]};
-    g_lines -= 2, m.nade_at = b.t - 14;  // (looked at again in a second)
+    g_lines -= 2, m.nade_at = b.t - 15 / more + 1;  // (looked at again in a second)
     if (!Line(b.ctx, hand, top) || !Line(b.ctx, top, over) || !Throw(b.ctx, b.ch, feet)) return;
     m.nade_at = q.nade_at = b.t, g_cost.nades++;
     LOGR("ons ai: %08X kind %d a grenade %.0f m, the player there %.0f s", b.ch, m.kind, double(d), double(b.t - q.camp_at));
@@ -1154,18 +1191,21 @@ void OnHunt(Mind& m, const Body& b, const Now& n) {
         Engage(m, b);
         return;
     }
+    bool unknown = false;
     // no need to see one to go round it, or to where there's a view
     if (Squads() && b.t - m.route_at > 6 && g_heavy > 0 && (W(m).perch || m.plan == kFlank || m.kind == kShotgun) && m.plan != kAmbush && !m.lost) {
         if (b.t - m.known_at > 10) {
             uint32_t chars[coop::kMaxPlayers + 1];
             float eyes[coop::kMaxPlayers + 1][3], near = 1e9f;
-            const int n = Players(chars, eyes);
+            const int n = Known(chars, eyes);
             for (int i = 0; i < n; i++)
                 if (const float d = Dist(b.at, eyes[i]); d < near) near = d, std::memcpy(m.known, eyes[i], 12);
+            unknown = n == 0;
         }
         m.route_at = b.t;
         const float i = Ideal(m);
-        if (W(m).perch ? StartRoute(m, b, i * 0.6f, i * 1.6f, 0, true)
+        if (unknown) {}
+        else if (W(m).perch ? StartRoute(m, b, i * 0.6f, i * 1.6f, 0, true)
                        : m.kind == kShotgun ? StartRoute(m, b, 3, 8, 0, false) : StartRoute(m, b, 8, 22, 55, false)) {
             Enter(m, b, St::Route);
             return;
@@ -1186,10 +1226,31 @@ void OnHunt(Mind& m, const Body& b, const Now& n) {
     else {
         uint32_t chars[coop::kMaxPlayers + 1];
         float eyes[coop::kMaxPlayers + 1][3], best = 1e9f;
-        const int n = Players(chars, eyes);
+        const int n = Known(chars, eyes);
         for (int i = 0; i < n; i++)
             if (const float d = Dist(b.at, eyes[i]); d < best) best = d, std::memcpy(to, eyes[i], 12), to[1] -= 1.6f;
-        if (best > 1e8f) { Stop(m, b); return; }
+        if (best > 1e8f) {
+            // only ones with GHOST on: round the part of the arena they're in, a place at a time, 9 to 35 m from one
+            if (!Players(chars, eyes)) { Stop(m, b); return; }
+            if (b.t - m.roam_at > 16 || Dist(b.at, m.roam) < 5) {
+                if (g_heavy <= 0) return;  // (next frame)
+                g_heavy--;
+                const float feet[3] = {eyes[0][0], eyes[0][1] - 1.6f, eyes[0][2]};
+                std::memcpy(m.roam, b.at, 12), m.roam_at = b.t;
+                const Graph& g = Walk();
+                if (const int near = Nearest(g, b.at, 60); near >= 0) {
+                    const std::vector<float>& far = Walked(g, near, 90);
+                    std::vector<int> pick, any;  // (any: it can't get near one)
+                    for (uint32_t k = 0; k < g.n; k++)
+                        if (const float d = Dist(g.p[k].data(), feet); far[k] < 90 && far[k] > 7 && d > 9) (d < 35 ? pick : any).push_back(int(k));
+                    if (pick.empty()) pick.swap(any);
+                    if (!pick.empty()) std::memcpy(m.roam, g.p[size_t(pick[size_t(g_rng() % pick.size())])].data(), 12);
+                }
+                static int told = 0;
+                if (told++ < 60) LOGR("ons ai: %08X looks for a ghost %.0f m from it", b.ch, double(Dist(m.roam, feet)));
+            }
+            std::memcpy(to, m.roam, 12);
+        }
     }
     // a point of the graph 3-12 m round it, each its own: they come from several sides. Another once there, stuck
     // or the player elsewhere
@@ -1280,7 +1341,7 @@ void OnHide(Mind& m, const Body& b, const Now& n) {
         return;
     }
     if (found && (m.toward || m.away)) { m.away = false; Take(m, b); return; }
-    if (!m.los) Grenade(m, b);
+    if (!m.los || Shared(kEventBit + eGrenades)) Grenade(m, b);
     // what now: each few seconds, or as the player's gun runs dry
     if (m.scan < 0 && in > 0.3f && !m.wounded && (b.t - m.planned_at > 7 || (g_squad.weak && m.plan != kPush && b.t - m.planned_at > 2 && Bias(m, kPush) > 0) || (m.unwatched > 0.8f && b.t - m.planned_at > 3) ||
                                                       (g_read.death_at > m.planned_at && b.t - m.planned_at > 2 && Dist(g_read.death, b.at) < 12))) Decide(m, b);
@@ -1411,7 +1472,9 @@ void OnWait(Mind& m, const Body& b, const Now& n) {
     Stop(m, b);
     // (its steps heard close by: up, the gun on it, before it's round the corner)
     const float near = Dist(b.at, g_read.was);
-    const bool comes = near < 13 && Dist(g_read.was, m.known) < 25 && std::hypot(g_read.vel[0], g_read.vel[2]) > 1;
+    uint32_t all[coop::kMaxPlayers + 1];
+    float eyes[coop::kMaxPlayers + 1][3];
+    const bool comes = near < 13 && Known(all, eyes) > 0 && Dist(g_read.was, m.known) < 25 && std::hypot(g_read.vel[0], g_read.vel[2]) > 1;
     if (comes) std::memcpy(m.watch, g_read.was, 12), std::memcpy(m.known, g_read.was, 12), m.known_at = m.heard_at = b.t;
     Crouch(b, !(near < 10 && b.t - m.heard_at < 3));
     if (clip * 2 < m.clip_max && !reloading && near > 15) G<uint8_t>(b.motor + kReload) = 1;
@@ -1444,6 +1507,79 @@ void OnBack(Mind& m, const Body& b, const Now& n) {
     if (Dist(b.at, m.spot.at) < 0.5f) { Enter(m, b, St::Hide); return; }
     Go(m, b, m.spot.at, false);
     if (in > 3 || m.refused > 2) Enter(m, b, St::Hide), m.refused = 0;
+}
+
+// up high: out to the edge, a shot or two, back behind it to load; nowhere to step back to: down on a knee where it is. The
+// mover sent straight there: there's no walking graph up on a roof
+bool Straight(Mind& m, const Body& b, const float* to) {
+    const uint32_t st = R32(b.mover + kMoverState);
+    const bool same = m.moving && Dist(m.goal, to) < 0.2f;
+    if (same && (Under(st) || st == 8)) return true;
+    if (b.t - m.goal_at < 0.35f) return false;
+    if (!m.moving) m.moved_at = b.t;
+    m.goal_at = b.t, m.moving = true;
+    std::memcpy(m.goal, to, 12);
+    G<uint8_t>(b.mover + 0x35) = 1;
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(16, 16);
+    const float v[4] = {to[0], to[1], to[2], 1};
+    std::memcpy(HostPtr(buf), v, 16);
+    static constexpr hle::Map kMap = hle::Make({hle::ecx, hle::eax, hle::stack, hle::stack});
+    hle::Call(b.ctx, 0x18D4B0, kMap, {b.mover, buf, 1u, 0u});
+    return true;
+}
+void OnNest(Mind& m, const Body& b) {
+    const float in = b.t - m.nest_at;
+    const int clip = b.Clip();
+    const bool reloading = b.WeaponState() == 4, open = Dist(m.nest, m.nest_back) < 0.5f, rocket = m.kind == kRocket;
+    auto step = [&](int s) {
+        if (s == 2) m.burst = 0, m.bursts = 0, m.on_since = -1, m.pulled = false, m.next_burst = b.t;
+        m.nest_step = s, m.nest_at = b.t, m.goal_at = -100;
+        Stop(m, b);
+    };
+    // (it knows about where the player is: it looks out over all of it)
+    if (!m.los && b.t - m.known_at > 1.5f) {
+        uint32_t chars[coop::kMaxPlayers + 1];
+        float eyes[coop::kMaxPlayers + 1][3], near = 1e9f;
+        const int n = Known(chars, eyes);
+        for (int i = 0; i < n; i++)
+            if (const float d = Dist(b.at, eyes[i]); d < near) near = d, std::memcpy(m.known, eyes[i], 12);
+        // (GHOST: about there, a new guess every 5 s)
+        if (!n && b.t - m.roam_at > 5 && Players(chars, eyes))
+            m.roam_at = b.t, m.known[0] = eyes[0][0] + U(-14, 14), m.known[1] = eyes[0][1], m.known[2] = eyes[0][2] + U(-14, 14);
+    }
+    if (m.los) m.blind = 0, m.dry = false;
+    switch (m.nest_step) {
+    case 0:
+        Crouch(b, true);
+        Face(b, m.known);
+        if (clip * 2 < std::max(2, m.clip_max) && !reloading) G<uint8_t>(b.motor + kReload) = 1;
+        if (reloading) m.rounds = -1;
+        if (in > m.hide_for && clip > 0 && !reloading) step(open ? 2 : 1);
+        break;
+    case 1:
+        Crouch(b, false);
+        Straight(m, b, m.nest);
+        if (Flat(b.at, m.nest) < 0.35f || in > 4 || (m.los && Flat(b.at, m.nest) < 1.0f)) step(2);
+        break;
+    case 2: {
+        Crouch(b, false);
+        Stop(m, b);
+        if (m.los) Shoot(m, b, true);
+        else Face(b, m.known), Aim(m, b, m.known);
+        const bool hit = b.t - m.hit_at < 0.15f && in > 0.5f, blind = b.t - m.seen_at > 3 && in > 3;
+        if (hit || blind || clip <= 0 || m.bursts >= (rocket ? 1 : 2) || in > 12) {
+            if (blind && ++m.blind >= 2) m.dry = true;
+            m.hide_for = (rocket ? U(4.0f, 6.5f) : U(1.4f, 2.8f)) * (hit ? 1.4f : 1.0f);
+            step(open ? 0 : 3);
+        }
+        break;
+    }
+    default:
+        Crouch(b, false);
+        Straight(m, b, m.nest_back);
+        if (Flat(b.at, m.nest_back) < 0.4f || in > 4) step(0);
+    }
 }
 
 // away from a grenade that lands by it, after a moment to see it. True: running
@@ -1486,9 +1622,71 @@ void Watched(Mind& m, const Body& b) {
     m.unwatched = g_read.has && d < 60 && !Eyed(b, b.at, 55) ? m.unwatched + b.dt : 0;
 }
 
+// off its balance by a hard hit (user 2026-12-31): its aim goes, it goes back a step the way it was struck, and
+// then it goes on with what it was at. Not again for a while: they fight as hard as they did
+constexpr float kOffFor = 0.7f, kOffAgain = 6.0f;
+bool Stumbles(Mind& m, const Body& b) {
+    static const bool none = Dev("dev_ons_nostumble");
+    const float off = b.t - m.off_at;
+    if (off >= 0 && off < kOffFor) {
+        Crouch(b, false);
+        Stop(m, b);
+        // (moved here: the game's own hit reaction holds it where it is, whatever the mover's told. Fast, then dying away)
+        constexpr float kBack = 0.5f;
+        if (const float x = off / kBack; m.has_way_off && x < 1) {
+            float* at = &G<float>(b.ch + kCharPos);
+            const float step = 2 * m.back / kBack * (1 - x) * std::min(b.dt, 0.05f);
+            at[0] += m.shove[0] * step, at[2] += m.shove[2] * step;
+        }
+        Face(b, m.known);
+        m.since += b.dt, m.moved_at = b.t;  // (its state's clock waits)
+        return true;
+    }
+    if (m.off_at > 0 && off < 90 && !m.steadied) {  // up again: on with it, the aim to settle anew
+        m.steadied = true;
+        Stop(m, b);
+        m.goal_at = -100, m.burst = 0, m.on_since = -1, m.next_burst = std::max(m.next_burst, b.t + 0.3f);
+        static int told = 0;
+        if (told++ < 40) LOGR("ons ai: %08X caught itself, %.2f m on", b.ch, double(Flat(b.at, m.off_from)));
+    }
+    if (none || m.knock <= 0 || b.t - m.hit_at > 0.05f || off < kOffAgain || !ragdoll::Enabled()) return false;
+    float way[3], up = 1;
+    if (!ragdoll::LastHit(b.ch, way, up)) return false;
+    // (a leg shot from under it does it sooner; the big ones and the shield stand more)
+    const float need = (up < 0.75f ? 0.16f : 0.28f) * (m.kind == kGunner || m.kind == kShield ? 2.0f : 1.0f) * m.hp0;
+    if (m.knock < need) return false;
+    m.off_at = b.t, m.steadied = false, m.goal_at = -100;
+    std::memcpy(m.off_from, b.at, 12);
+    std::memcpy(m.shove, way, 12);
+    m.back = std::clamp(0.35f + 0.5f * m.knock / m.hp0, 0.45f, 0.8f);
+    const float mid[3] = {b.at[0], b.at[1] + 0.7f, b.at[2]}, to[3] = {b.at[0] + way[0] * 1.2f, mid[1], b.at[2] + way[2] * 1.2f}, down[3] = {to[0], b.at[1] - 0.5f, to[2]};
+    m.has_way_off = Line(b.ctx, mid, to) && !Line(b.ctx, to, down);  // (nothing in the way, and a floor there)
+    ragdoll::Stumble(b.ch, way);
+    coop::npcs::Stumbled(b.ch, way);
+    game::TestEvent("onslaught_stumble");
+    static int told = 0;
+    if (told++ < 40) LOGR("ons ai: %08X off its balance: %.0f of %.0f, %.1f m up, kind %d, %s%s", b.ch, double(m.knock), double(m.hp0), double(up), m.kind, kStName[int(m.st)], m.has_way_off ? "" : ", no room to step");
+    m.knock = 0;
+    return true;
+}
+
 void Think(Mind& m, const Body& b) {
     if (m.hp0 == 0) m.hp0 = G<float>(b.ch + kCharHealth);
     Sense(m, b);
+    if (Stumbles(m, b)) return;
+    // (one with a sniper's or a rocketeer's ways where no walking graph is, another copy's nest: it stays and shoots from there)
+    if (W(m).perch && !m.nested && b.t - m.off_graph > 2) {
+        m.off_graph = b.t;
+        const Graph& g = Walk();
+        const int i = Nearest(g, b.at, 9);
+        if (g.Ok() && (i < 0 || std::fabs(g.p[size_t(i)][1] - b.at[1]) > 2.4f)) m.nested = true, std::memcpy(m.nest, b.at, 12), std::memcpy(m.nest_back, b.at, 12), m.nest_at = b.t;
+    }
+    if (m.nested) {
+        if (m.st != St::Nest) Enter(m, b, St::Nest);
+        m.in_state[int(m.st)] += b.dt, g_cost.in[int(m.st)] += b.dt, g_cost.seen += m.los ? b.dt : 0;
+        OnNest(m, b);
+        return;
+    }
     Watched(m, b);
     // (each its own time to think again: about as long as a decision takes to show)
     if (m.planned_at == 0 || (b.t - m.planned_at > 14 && (m.st == St::Hunt || m.st == St::Fight))) Decide(m, b);
@@ -1526,42 +1724,212 @@ void Think(Mind& m, const Body& b) {
     case St::Wait: OnWait(m, b, n); break;
     case St::Dodge: OnDodge(m, b, n); break;
     case St::Back: OnBack(m, b, n); break;
+    case St::Nest: Enter(m, b, St::Hunt); break;
     }
 }
 
 }  // namespace
 
+void Finish(bool on) {
+    if (on != g_finish) g_finish = on;
+}
+// (from the director's WaysTo: the nearest point may be joined to nothing, or one that's only left, a ledge's: City Street's
+// start and the cemetery's gave no place at all, 2026-12-31)
 bool SpotOnGraph(const float* pl, float rmin, float rmax, float aim, bool (*good)(X86Context&, const float*), X86Context& ctx,
                  float* out) {
-    const Graph& g = Walk();
-    const int from = Nearest(g, pl, 30);
-    if (from < 0) return false;
-    const std::vector<float>& walk = Walked(g, from, 200, true);
-    std::vector<int> pick;
-    for (uint32_t i = 0; i < g.n; i++)
-        if (const float d = Dist(g.p[i].data(), pl); walk[i] < 200 && d >= rmin && d <= rmax) pick.push_back(int(i));
-    std::shuffle(pick.begin(), pick.end(), g_rng);
-    int tried = 0;
-    for (int pass = aim > -9 ? 0 : 1; pass < 2; pass++)
-        for (int i : pick) {
-            const float* p = g.p[size_t(i)].data();
-            if (!pass && std::fabs(Wrap((std::atan2(p[0] - pl[0], p[2] - pl[2]) - aim) * kDeg)) > 40) continue;
-            if (++tried > 40) return false;
+    static std::vector<WayIn> all;
+    WaysTo(pl, 0, 200, all);
+    std::erase_if(all, [&](const WayIn& w) { const float d = Dist(w.at, pl); return d < rmin || d > rmax; });
+    std::shuffle(all.begin(), all.end(), g_rng);
+    for (int pass = aim > -9 ? 0 : 1; pass < 2; pass++) {
+        int tried = 0;
+        for (const WayIn& w : all) {
+            if (!pass && std::fabs(Wrap((std::atan2(w.at[0] - pl[0], w.at[2] - pl[2]) - aim) * kDeg)) > 40) continue;
+            if (++tried > (pass ? 60 : 25)) break;  // (that side given up for any)
             float y;
-            if (!Floor(ctx, p[0], p[1], p[2], y)) continue;
-            const float c[3] = {p[0], y, p[2]};
+            if (!Floor(ctx, w.at[0], w.at[1], w.at[2], y)) continue;
+            const float c[3] = {w.at[0], y, w.at[2]};
             if (!good(ctx, c)) continue;
             std::memcpy(out, c, 12);
             return true;
         }
+    }
     return false;
+}
+
+// the graph's biggest joined part (one-way links as joined): 1 for each of its points
+const std::vector<uint8_t>& Main() {
+    static std::vector<uint8_t> in;
+    static uint32_t at = 0, count = 0, first = 0;
+    const Graph& g = Walk();
+    if (at == g.at && count == g.n && first == g.first && in.size() == g.n) return in;
+    at = g.at, count = g.n, first = g.first;
+    std::vector<int> part(g.n, -1), size, q;
+    for (uint32_t s = 0; s < g.n; s++) {
+        if (part[s] >= 0) continue;
+        const int id = int(size.size());
+        size.push_back(0), q.assign(1, int(s)), part[s] = id;
+        while (!q.empty()) {
+            const size_t i = size_t(q.back());
+            q.pop_back(), size[size_t(id)]++;
+            for (const auto* l : {&g.links[i], &g.back[i]})
+                for (const auto& [k, len, link] : *l) if (part[size_t(k)] < 0) part[size_t(k)] = id, q.push_back(k);
+        }
+    }
+    in.assign(g.n, 0);
+    if (size.empty()) return in;
+    const int best = int(std::max_element(size.begin(), size.end()) - size.begin());
+    {
+        std::vector<int> by = size;
+        std::sort(by.rbegin(), by.rend());
+        std::string s;
+        for (size_t i = 0; i < std::min<size_t>(by.size(), 6); i++) s += " " + std::to_string(by[i]);
+        LOGR("ons ai: the graph's parts:%s (%zu in all)", s.c_str(), by.size());
+    }
+    for (uint32_t i = 0; i < g.n; i++) in[i] = part[i] == best;
+    return in;
+}
+void WaysTo(const float* pl, float wmin, float wmax, std::vector<WayIn>& out, bool from_it) {
+    out.clear();
+    const Graph& g = Walk();
+    // the nearest points of its main part, in turn till one that can be walked to: some are only left (a ledge's: mission
+    // 6's start had none leading to it, 2026-12-29)
+    const auto& in = Main();
+    std::vector<std::pair<float, int>> by;
+    for (uint32_t i = 0; i < g.n && i < in.size(); i++) {
+        if (!in[i]) continue;
+        const float x = g.p[i][0] - pl[0], y = (g.p[i][1] - pl[1]) * 2, z = g.p[i][2] - pl[2], d = x * x + y * y + z * z;
+        if (d < 900) by.push_back({d, int(i)});
+    }
+    const size_t few = std::min<size_t>(by.size(), 12);
+    std::partial_sort(by.begin(), by.begin() + std::ptrdiff_t(few), by.end());
+    for (size_t k = 0; k < few; k++) {
+        const std::vector<float>& walk = Walked(g, by[k].second, wmax, !from_it);
+        const float off = std::sqrt(by[k].first);
+        out.clear();
+        for (uint32_t i = 0; i < g.n; i++)
+            if (walk[i] + off >= wmin && walk[i] + off < wmax) out.push_back({{g.p[i][0], g.p[i][1], g.p[i][2]}, walk[i] + off});
+        if (out.size() >= 30) return;
+    }
+}
+bool Clear(X86Context& ctx, const float* a, const float* b) { return Walkable(ctx, a, b); }
+// can a player walk from one place to the other: a way there in the graph's own direction (an enemy drops off ledges, and
+// its way back up is none), its ground looked along for steps no player gets up; one found is left out and looked round
+float g_rise = 0.4f;  // the highest step, metres in 20 cm
+bool PlayerWay(X86Context& ctx, const float* a, const float* b, bool (*floor)(X86Context&, float, float, float, float&)) {
+    constexpr float kStep = 0.2f;
+    static float rise = 0;
+    const Graph& g = Walk();
+    static std::vector<uint8_t> known;  // by link: 0 not looked at, 1 good, 2 too steep
+    static uint32_t of = 0;
+    if (known.size() != g.shut.size() || of != g.n || rise != g_rise) known.assign(g.shut.size(), 0), of = g.n, rise = g_rise;
+    // a stretch gone straight: no step too high (what's blocked is CheckLinks' to say: LinksKnown)
+    const auto climbs = [&](const float* u, const float* v) {
+        const int n = std::max(1, int(std::ceil(std::hypot(v[0] - u[0], v[2] - u[2]) / kStep)));
+        float was = u[1], y;
+        for (int s = 0; s <= n; s++) {
+            const float t = float(s) / float(n), h = u[1] + (v[1] - u[1]) * t;
+            if (!floor(ctx, u[0] + (v[0] - u[0]) * t, h - 0.5f, u[2] + (v[2] - u[2]) * t, y)) y = h;
+            if (s && y - was > g_rise) return false;
+            was = y;
+        }
+        return true;
+    };
+    // a link that's shut is one straight line a body wide: a player steps round what it clips (2026-12-29: the wrecked
+    // house's way in was shut, the user had walked in). By up to 1.2 m to a side, over a third, half or two thirds of it
+    static std::vector<uint8_t> round;  // by link: 0 not looked at, 1 there's a way round, 2 none
+    static uint32_t round_of = 0;
+    if (round.size() != g.shut.size() || round_of != g.passes) round.assign(g.shut.size(), 0), round_of = uint32_t(g.passes);
+    const auto steps_round = [&](const float* u, const float* v) {
+        const float dx = v[0] - u[0], dz = v[2] - u[2], l = std::max(0.01f, std::hypot(dx, dz));
+        for (const float side : {0.4f, -0.4f, 0.8f, -0.8f, 1.2f, -1.2f})
+            for (const float t : {0.5f, 0.33f, 0.67f}) {
+                float m[3] = {u[0] + dx * t - dz / l * side, u[1] + (v[1] - u[1]) * t, u[2] + dz * t + dx / l * side}, y;
+                if (!floor(ctx, m[0], m[1] - 0.5f, m[2], y) || std::fabs(y - m[1]) > 0.6f) continue;
+                m[1] = y;
+                if (Walkable(ctx, u, m) && Walkable(ctx, m, v) && climbs(u, m) && climbs(m, v)) return true;
+            }
+        return false;
+    };
+    const int goal = Nearest(g, b, 4);
+    // (an open street's points stand far apart: those to 30 m that can be gone straight to)
+    std::vector<std::pair<float, int>> near_by, starts;
+    for (uint32_t i = 0; i < g.n; i++) if (const float d = Dist(g.p[i].data(), a); d < 30) near_by.push_back({d, int(i)});
+    std::sort(near_by.begin(), near_by.end());
+    for (size_t k = 0; k < std::min<size_t>(near_by.size(), 60) && starts.size() < 6; k++)
+        if (Walkable(ctx, a, g.p[size_t(near_by[k].second)].data()) && climbs(a, g.p[size_t(near_by[k].second)].data())) starts.push_back(near_by[k]);
+    // (and off the start's own ledge: the nearest of the main part's points no higher than it, mission 1's 3 m over the street)
+    const auto& in = Main();
+    int below = 0;
+    for (const auto& w : near_by) {
+        if (below == 6 || w.first > 15) break;
+        if (in[size_t(w.second)] && g.p[size_t(w.second)][1] < a[1] + 0.5f) starts.push_back(w), below++;
+    }
+    if (goal < 0 || starts.empty()) return false;
+    static Heap q;
+    std::vector<float> d(g.n);
+    std::vector<std::pair<int, uint32_t>> back(g.n);
+    for (int tries = 0; tries < 200; tries++) {
+        std::fill(d.begin(), d.end(), 1e9f);
+        q.v.clear();
+        for (const auto& [far, i] : starts) back[size_t(i)] = {-1, 0}, q.Push(d[size_t(i)] = far, i);
+        while (!q.v.empty()) {
+            const auto [c, i] = q.Pop();
+            if (c > d[size_t(i)]) continue;
+            if (i == goal) break;
+            for (const auto& [k, l, id] : g.links[size_t(i)])
+                if (const float t = c + l + (g.shut[id] ? 2 : 0); (g.shut[id] ? g.shut[id] == 1 && round[id] != 2 : known[id] != 2) && t < d[size_t(k)]) back[size_t(k)] = {i, uint32_t(id)}, q.Push(d[size_t(k)] = t, k);
+        }
+        if (d[size_t(goal)] > 1e8f) return false;
+        bool good = true;
+        for (int i = goal; back[size_t(i)].first >= 0; i = back[size_t(i)].first) {
+            const auto [p, id] = back[size_t(i)];
+            if (g.shut[id]) {
+                if (!round[id]) round[id] = steps_round(g.p[size_t(p)].data(), g.p[size_t(i)].data()) ? 1 : 2;
+                if (round[id] == 2) good = false;
+                continue;
+            }
+            if (!known[id]) {
+                known[id] = climbs(g.p[size_t(p)].data(), g.p[size_t(i)].data()) ? 1 : 2;
+            }
+            if (known[id] == 2) good = false;
+        }
+        if (good) return true;
+    }
+    return false;
+}
+bool LinksKnown() { return Walk().passes > 0; }  // (each link looked along once: ten seconds into a level)
+bool OnMain(const float* p) {
+    const int i = Nearest(Walk(), p, 8);
+    return i >= 0 && Main()[size_t(i)];
+}
+// the arena's middle (the point the graph's main part is nearest round) and how far its ground goes: all of it to 100 m,
+// else what 95 in 100 of its points take, 160 m at most. False: no graph, or `at` isn't by it
+bool Bounds(const float* at, float* c, float& r) {
+    const Graph& g = Walk();
+    const auto& in = Main();
+    std::vector<int> all;
+    for (uint32_t i = 0; i < g.n; i++) if (in[i]) all.push_back(int(i));
+    if (all.size() < 20 || (at && Nearest(g, at, 40) < 0)) return false;
+    const auto flat = [&](int a, int b) { return std::hypot(g.p[size_t(a)][0] - g.p[size_t(b)][0], g.p[size_t(a)][2] - g.p[size_t(b)][2]); };
+    float best = 1e9f, far = 0;
+    std::vector<float> d(all.size());
+    for (size_t k = 0; k < all.size(); k += std::max<size_t>(1, all.size() / 200)) {
+        for (size_t i = 0; i < all.size(); i++) d[i] = flat(all[k], all[i]);
+        const size_t n = d.size() * 95 / 100;
+        std::nth_element(d.begin(), d.begin() + std::ptrdiff_t(n), d.end());
+        if (d[n] >= best) continue;
+        best = d[n], far = *std::max_element(d.begin() + std::ptrdiff_t(n), d.end());
+        std::memcpy(c, g.p[size_t(all[k])].data(), 12);
+    }
+    r = far + 10 <= 100 ? std::max(far + 10, 30.0f) : std::clamp(best + 10, 100.0f, 160.0f);
+    return true;
 }
 
 bool On() {
     static const bool old = Dev("dev_onslaught_oldai"), fresh = Dev("dev_onslaught_newai");
     if (old || fresh) return fresh;
-    if (const int host = coop::OnslaughtHostAi(); host >= 0) return host != 0;
-    return game::Opt().onslaught_ai;
+    return true;  // (the old one's option gone, user 2026-12-31)
 }
 bool Takes(int kind) {
     static const bool plain = Dev("dev_ons_nokinds");
@@ -1621,6 +1989,8 @@ void Add(uint32_t ch, uint64_t name, int kind, float power, int gun) {
     Mind m;
     m.name = name, m.kind = kind, m.power = power, m.gun = gun;
     if (kind == kShadow) Mirror(gun);
+    static int turn = 0;
+    m.anchor = kind == kRifle && turn++ % 3 == 1;
     g_minds[ch] = std::move(m);
 }
 void Drop(uint32_t ch) {
@@ -1629,6 +1999,51 @@ void Drop(uint32_t ch) {
     const uint32_t world = R32(layout::kWorld);
     if (world && (G<float>(ch + kCharHealth) <= 0 || R32(ch + kCharState) != 0)) Lived(it->second, &G<float>(ch + kCharPos), G<float>(world + 0x20));
     g_minds.erase(it);
+}
+void Moved(uint32_t ch) {
+    auto it = g_minds.find(ch);
+    if (it == g_minds.end()) return;
+    Mind m;
+    const Mind& o = it->second;
+    m.name = o.name, m.kind = o.kind, m.power = o.power, m.gun = o.gun, m.hp0 = o.hp0, m.hp = o.hp, m.anchor = o.anchor;
+    it->second = std::move(m);
+}
+void Nest(uint32_t ch, const float* at, const float* back) {
+    Moved(ch);
+    auto it = g_minds.find(ch);
+    if (it == g_minds.end()) return;
+    Mind& m = it->second;
+    m.nested = true, m.hide_for = U(0.3f, 1.0f), m.clip_max = 1;
+    std::memcpy(m.nest, at, 12), std::memcpy(m.nest_back, back, 12);
+}
+bool Nested(uint32_t ch) {
+    auto it = g_minds.find(ch);
+    return it != g_minds.end() && it->second.nested;
+}
+bool NestDry(uint32_t ch) {
+    auto it = g_minds.find(ch);
+    return it != g_minds.end() && it->second.nested && it->second.dry;
+}
+bool Pit(const float* p) {
+    static std::vector<uint8_t> low;
+    static uint32_t at = 0, count = 0, first = 0;
+    const Graph& g = Walk();
+    if (at != g.at || count != g.n || first != g.first || low.size() != g.n) {
+        at = g.at, count = g.n, first = g.first, low.assign(g.n, 0);
+        int all = 0;
+        for (uint32_t i = 0; i < g.n; i++) {
+            int near = 0, over = 0;
+            for (uint32_t k = 0; k < g.n; k++) {
+                const float x = g.p[k][0] - g.p[i][0], z = g.p[k][2] - g.p[i][2];
+                if (x * x + z * z > 18 * 18) continue;
+                near++, over += g.p[k][1] > g.p[i][1] + 2.8f;
+            }
+            all += low[i] = over * 10 > near * 6;
+        }
+        if (all) LOGR("ons ai: %d of the graph's %u points are down in a ditch or under something", all, g.n);
+    }
+    const int i = Nearest(g, p, 8);
+    return i >= 0 && low[size_t(i)];
 }
 bool Runs(uint32_t ch) { return !g_minds.empty() && g_minds.count(ch) != 0; }
 uint32_t Target(uint32_t ch) {
@@ -1780,16 +2195,41 @@ bool Turn(X86Context& ctx, uint32_t brain) {
 
 }  // namespace onslaught::ai
 
+// BODY ARMOR: what the hit took off the health and the armor together, off the armor first
+static void ArmorBack(uint32_t me, float was, float armor) {
+    float& now = G<float>(me + 0x2F0);
+    const float took = was + armor - now;
+    onslaught::ArmorTook(took);
+    if (armor > 0 && now > 0) now = std::min(was, now);
+}
+
+static void AngelBack(uint32_t me, float angel) {
+    float& now = G<float>(me + 0x2F0);
+    if (angel <= 0 || now <= 0) return;
+    now -= angel;
+    if (now > 0) return;
+    now = onslaught::FullHealth() * 0.25f;
+    onslaught::AngelSaved();
+}
+
 // 0x1ED990: the player takes damage (its class's 0x1E74B0, the same seven arguments, the attacker the sixth): counted
 // by attacker for the test channel ("onslaught hurts")
 X86_EXTERN_FUNC(__imp__sub_001ED990);
 X86_FUNC(sub_001ED990) {
     const uint32_t me = ctx.ecx, by = R32(ctx.esp + 0x18);
     const float was = me ? G<float>(me + 0x2F0) : 0;
-    G<float>(ctx.esp + 0xC) *= onslaught::ai::Harm(by);  // (the third argument, [ebp+0x10] in there: the damage)
+    G<float>(ctx.esp + 0xC) *= onslaught::ai::Harm(by) * onslaught::Vest();  // (the third argument, [ebp+0x10] in there: the damage)
+    const float armor = me && was > 0 ? onslaught::Armor() : 0;  // (on top of the health for the hit: it goes first)
+    const float angel = me && was > 0 ? onslaught::Angel() : 0;  // (GUARDIAN ANGEL: lent for the hit, taken back)
+    const float share = me && was > 0 ? onslaught::Frail() : 1;  // (the hit taken on that much of it all, then put back in full's terms)
+    if (armor > 0 || angel > 0 || share < 1) G<float>(me + 0x2F0) = (was + armor + angel) * share;
     __imp__sub_001ED990(ctx, base);
     if (!me) return;
+    if (share < 1 && G<float>(me + 0x2F0) > 0) G<float>(me + 0x2F0) = std::min(was + armor + angel, G<float>(me + 0x2F0) / share);
+    AngelBack(me, angel);
+    ArmorBack(me, was, armor);
     onslaught::ai::Hurt(by, was - G<float>(me + 0x2F0));
+    onslaught::Hurt(by, was + armor - G<float>(me + 0x2F0) - onslaught::Armor(), was > 0 && G<float>(me + 0x2F0) <= 0);
     if (was > 0 && G<float>(me + 0x2F0) <= 0) onslaught::ai::Died();
 }
 
@@ -1798,8 +2238,20 @@ X86_EXTERN_FUNC(__imp__sub_001ED2B0);
 X86_FUNC(sub_001ED2B0) {
     const uint32_t me = ctx.ecx;
     const float was = me ? G<float>(me + 0x2F0) : 0, power = G<float>(ctx.esp + 0xC);
+    const float armor = me && was > 0 ? onslaught::Armor() : 0;
+    const float angel = me && was > 0 ? onslaught::Angel() : 0;
+    const float share = me && was > 0 ? onslaught::Frail() : 1;  // (the hit taken on that much of it all, then put back in full's terms)
+    if (armor > 0 || angel > 0 || share < 1) G<float>(me + 0x2F0) = (was + armor + angel) * share;
     __imp__sub_001ED2B0(ctx, base);
-    if (me) onslaught::ai::Blast(was - G<float>(me + 0x2F0), power);
+    if (!me) return;
+    if (share < 1 && G<float>(me + 0x2F0) > 0) G<float>(me + 0x2F0) = std::min(was + armor + angel, G<float>(me + 0x2F0) / share);
+    AngelBack(me, angel);
+    float& now = G<float>(me + 0x2F0);
+    if (onslaught::Boom() && now > 0) now = was + armor;  // (CHAIN REACTION's own blast)
+    if (now > 0 && now < was + armor) now = std::max(1.0f, now + (was + armor - now) * (1 - onslaught::Vest()));
+    ArmorBack(me, was, armor);
+    onslaught::ai::Blast(was - now, power);
+    onslaught::Hurt(0, was - now, was > 0 && now <= 0);
 }
 
 // 0x195A00: the brain's tick (eax the brain)

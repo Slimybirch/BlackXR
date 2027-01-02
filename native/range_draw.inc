@@ -354,10 +354,11 @@ void VulkanBackend::RangeEmit(int group) {
     RangeGpu& r = *range_;
     RangeGpu::Eye& e = r.eye[std::clamp(eye_, 0, 2)];
     VkImageView views[4] = {};
-    for (int i = 0; group == 0 && i < range::kPictures; i++) {
+    for (int k = 0; group == 0 && k < 4; k++) {
+        const int i = k == 1 && range::BoxShown() ? 4 : k;  // (onslaught's box: its crates' picture where the tins' is)
         if (!r.there[i]) continue;
         const Image* hd = r.tex[i].hash && hd::On() ? HdFor(r.tex[i].hash) : nullptr;
-        views[i] = hd ? hd->view : r.tex[i].img.view;
+        views[k] = hd ? hd->view : r.tex[i].img.view;
     }
     VkSamplerCreateInfo sd{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sd.minFilter = sd.magFilter = VK_FILTER_LINEAR, sd.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR, sd.maxLod = VK_LOD_CLAMP_NONE;

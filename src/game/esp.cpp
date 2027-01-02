@@ -3,9 +3,11 @@
 // turns to the body of the living enemy nearest the crosshair
 #include <chrono>
 #include <cmath>
+#include "xr.h"
 #include <cstring>
 
 #include "common/options.h"
+#include "game/onslaught.h"
 #include "game/layout.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
@@ -131,7 +133,7 @@ void Aimbot(X86Context& ctx) {
     static uint32_t turned;
     uint32_t c = ctx.esi;
     uint32_t me = R32(kWorld) ? R32(kWorld) + kWorldPlayer : 0;
-    if (!Opt().aimbot || !g_camera || !me || turned == g_camera_frame || !(G<float>(me + kPlayerZoom) > 1.01f)) return;
+    if (!Opt().aimbot || onslaught::CheatsOff() || !g_camera || !me || turned == g_camera_frame || !(G<float>(me + kPlayerZoom) > 1.01f)) return;
     turned = g_camera_frame;
     auto now = std::chrono::steady_clock::now();
     float best = kCone, yaw = 0, pitch = 0;
@@ -150,9 +152,30 @@ void Aimbot(X86Context& ctx) {
     G<float>(c + kControllerPitch) += pitch * kPull;
 }
 
+// onslaught's RADAR: the enemies there now, the nearest first; game thread
+int EspNearest(const float* from, float (*at)[3], float* dist, int most) {
+    const auto now = std::chrono::steady_clock::now();
+    int n = 0;
+    for (size_t i = 0; i < g_count; i++) {
+        const uint32_t who = g_seen[i].who;
+        if (now - g_seen[i].at > kSeen || R32(who + kCharKind) != kEnemyKind || R32(who + kCharDying)) continue;
+        const float* p = &G<float>(who + kCharPosition);
+        const float d = std::sqrt((p[0] - from[0]) * (p[0] - from[0]) + (p[1] - from[1]) * (p[1] - from[1]) + (p[2] - from[2]) * (p[2] - from[2]));
+        int k = std::min(n, most - 1);
+        if (n >= most && d >= dist[most - 1]) continue;
+        for (; k > 0 && dist[k - 1] > d; k--) dist[k] = dist[k - 1], std::memcpy(at[k], at[k - 1], 12);
+        dist[k] = d, at[k][0] = p[0], at[k][1] = p[1] + 2.05f, at[k][2] = p[2];
+        n = std::min(n + 1, most);
+    }
+    return n;
+}
+
 // D3DVIEWPORT8: x, y, width, height. Called between the 2D layer's begin and end
 void DrawEsp(X86Context& ctx, float unit) {
-    if (!Opt().esp || !g_camera || !R32(kWorld)) return;
+    // (onslaught's RADAR card: the boxes alone, without the lines from the player)
+    const bool radar = onslaught::Fx(onslaught::cRadar);
+    if (radar && xr::Stereo()) return;  // (tags of their own there: vr_tags.cpp)
+    if ((!radar && (!Opt().esp || onslaught::CheatsOff())) || !g_camera || !R32(kWorld)) return;
     uint32_t viewport = SYM(D3D_Device) + XDK_CDevice_Viewport;
     float vx = float(R32(viewport)), vy = float(R32(viewport + 4));
     float vw = float(R32(viewport + 8)), vh = float(R32(viewport + 12));
@@ -179,7 +202,7 @@ void DrawEsp(X86Context& ctx, float unit) {
         if (!Project(feet, vx, vy, vw, vh, f) || !Project(head, vx, vy, vw, vh, h)) continue;
         float half = (f[1] - h[1]) * kBoxWidth * 0.5f;
         float left = f[0] - half, right = f[0] + half;
-        v = Segment(v, vx + vw * 0.5f, vy + vh, f[0], f[1], width);
+        if (!radar) v = Segment(v, vx + vw * 0.5f, vy + vh, f[0], f[1], width);
         v = Segment(v, left, h[1], right, h[1], width);
         v = Segment(v, left, f[1], right, f[1], width);
         v = Segment(v, left, h[1], left, f[1], width);
@@ -204,6 +227,6 @@ void DrawEsp(X86Context& ctx, float unit) {
 X86_EXTERN_FUNC(__imp__sub_001DFD90);
 X86_FUNC(sub_001DFD90) {
     uint32_t who = ctx.ecx;
-    if ((game::Opt().esp || game::Opt().aimbot) && who && R32(who + kCharKind) == kEnemyKind && !R32(who + kCharDying)) Remember(who);
+    if ((game::Opt().esp || game::Opt().aimbot || onslaught::Fx(onslaught::cRadar)) && who && R32(who + kCharKind) == kEnemyKind && !R32(who + kCharDying)) Remember(who);
     __imp__sub_001DFD90(ctx, base);
 }

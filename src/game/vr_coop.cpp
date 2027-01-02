@@ -32,18 +32,21 @@ inline int CloseSocket(int s) { return ::close(s); }
 #include "app/app.h"
 #include "common/options.h"
 #include "core/log.h"
+#include "game/arena_select.h"
 #include "game/coop.h"
 #include "game/coop_net.h"
 #include "game/coop_voice.h"
 #include "game/flash.h"
 #include "game/layout.h"
 #include "game/onslaught.h"
+#include "game/range.h"
 #include "xdk/hle.h"
 
 using namespace kernel;
 
 namespace game {
 void OpenTitlePage(const char* title_page, int mode);  // options_menu.cpp
+void OptionsFocus(int row);
 namespace {
 
 std::mutex g_lock;
@@ -256,10 +259,12 @@ std::atomic<int> g_ask{0};  // 1 the game's mission select, 2 start the mission,
 std::atomic<int> g_ons_difficulty{0};
 std::atomic<bool> g_from_level{false};  // a level played since the front end was last here (co-op: back to CO-OP)
 // onslaught's difficulties: the waves to win (0 until death), and unlocked once the one before was won
-constexpr int kOnsWaves[4] = {9, 15, 21, 0};
+int OnsWaves(int d) { return d == 3 ? 0 : std::clamp(int(Opt().onslaught_waves) / 5 * 5, 5, 25); }
 bool OnsUnlocked(int d) { return d == 0 || (Opt().onslaught_won >> (d - 1) & 1u); }
-std::string OnsLabel(int d) { return kOnsWaves[d] ? std::to_string(kOnsWaves[d]) + " WAVES" : std::string("UNLIMITED WAVES"); }
+std::string OnsLabel(int d) { return OnsWaves(d) ? std::to_string(OnsWaves(d)) + " WAVES" : std::string("UNLIMITED WAVES"); }
 std::atomic<bool> g_onslaught{false};  // CO-OP's MODE
+constexpr int kPickRow = 5;            // MISSION's or ARENA's place on the page (menu.cpp kCoopRows)
+std::atomic<int> g_arena{0};           // and its ARENA (onslaught::ArenaAt)
 std::atomic<bool> g_picking{false};  // the mission select opened from here: its pick comes back, not started
 
 // the title menu's CO-OP page (user 2026-12-09: the panel's functions in the game's own menu, its font and colours,
@@ -397,38 +402,41 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
                 Opt().coop_port = uint32_t(std::clamp(int(Opt().coop_port) + step, 1024, 65535));
             put(std::to_string(Opt().coop_port));
             break;
-        case 10:  // MISSION: left and right step through them, A opens the game's own mission select
-            if (step && !confirm) g_mission = (g_mission + 8 + step) % 8;
+        case 10:  // MISSION, or ONSLAUGHT's ARENA: left and right step through them, A opens the map select
             if (step && confirm) g_ask = 1;
-            put(kMissionName[g_mission]);  // (user 2026-12-16: the mode shows on its own row; was " (ONSLAUGHT WIP)" too)
-            break;
-        case 12:  // MODE: STANDARD or ONSLAUGHT, where it runs
-            if (!onslaught::Available(kMissionLevel[g_mission])) {
-                put("STANDARD");
+            if (g_onslaught) {
+                const int n = onslaught::Arenas();
+                if (step && !confirm) g_arena = (g_arena + n + step) % n;
+                const onslaught::ArenaSpot a = onslaught::ArenaAt(g_arena);
+                put(std::string(a.name) + " - " + a.mission);
                 break;
             }
+            if (step && !confirm) g_mission = (g_mission + 8 + step) % 8;
+            put(kMissionName[g_mission]);
+            break;
+        case 12:  // MODE
             if (step) g_onslaught = !g_onslaught;
-            put(g_onslaught ? "ONSLAUGHT (WIP)" : "STANDARD");
+            put(g_onslaught ? "ONSLAUGHT" : "CO-OP CAMPAIGN");
             break;
-        case 13:  // the MISSION MODE page: STANDARD MISSION, on to the game's difficulty
-            if (step && confirm) onslaught::SetRequested(false), g_ask = 3;
-            put("PRESS A");
+        case 15:  // ONSLAUGHT's difficulty page: DIFFICULTY, the locked ones shown as such
+            if (step) g_ons_difficulty = (g_ons_difficulty + 4 + step) % 4;
+            put(std::string(kDifficultyName[g_ons_difficulty]) + (OnsUnlocked(g_ons_difficulty) ? "" : " (LOCKED)"));
             break;
-        case 14:  // ONSLAUGHT: on to its own difficulty page
-            if (step && confirm) onslaught::SetRequested(true), g_ask = 4;
-            put("PRESS A");
+        case 16: {  // YOUR BEST there
+            const uint32_t game = R32(layout::kGame);
+            int wave = 0, score = 0;
+            const bool best = game && onslaught::BestOf(int(G<int8_t>(game + 0x2020C)), onslaught::Section(), g_ons_difficulty, wave, score);
+            put(best ? "WAVE " + std::to_string(wave) + ", " + std::to_string(score) : "NONE YET");
             break;
-        case 15:  // ONSLAUGHT's difficulty page: EASY, NORMAL, HARD, BLACK OPS, each with its waves
-        case 16:
-        case 17:
-        case 18: {
-            const int d = row - 15;
+        }
+        case 17: {  // PRESS HERE TO START
+            const int d = g_ons_difficulty;
             if (!OnsUnlocked(d)) {
-                put("LOCKED: WIN " + std::string(kDifficultyName[d - 1]) + " FIRST");
+                put("WIN " + std::string(kDifficultyName[d - 1]) + " FIRST");
                 break;
             }
-            if (step && confirm) g_ons_difficulty = d, g_ask = 5;
-            put(OnsLabel(d) + " - PRESS A");
+            if (step && confirm) g_ask = 5;
+            put(" ");
             break;
         }
         case 11:  // START MISSION: left and right the difficulty, A starts it (the host's: a partner follows)
@@ -437,7 +445,7 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
                 break;
             }
             if (step && !confirm) g_difficulty = (g_difficulty + 4 + step) % 4;
-            if (g_onslaught && onslaught::Available(kMissionLevel[g_mission])) {
+            if (g_onslaught) {
                 // (onslaught: its waves after the difficulty, locked till the one before is won)
                 const int d = g_difficulty;
                 if (!OnsUnlocked(d)) {
@@ -445,38 +453,35 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
                     break;
                 }
                 if (step && confirm) g_ask = 2;
-                put(std::string(kDifficultyName[d]) + " - " + OnsLabel(d) + " - PRESS A");
+                put(std::string(kDifficultyName[d]) + " - " + OnsLabel(d));
                 break;
             }
             if (step && confirm) g_ask = 2;
             put(std::string(kDifficultyName[g_difficulty]) + " - PRESS A");
             break;
-        case 20: {  // ONSLAUGHT's SECTION (user 2026-12-16): the level's units from its start; mission 1 its start
-            const uint32_t game = R32(layout::kGame);
-            const int level = game ? int(G<int8_t>(game + 0x2020C)) : -1;
-            if (level == 0) {
-                put("1 (THIS MISSION HAS ONE)");
-                break;
-            }
-            // (user 2026-12-16: every part of the mission: its units, known once it was loaded here; else up to 8,
-            // cut to its count at the load)
-            const int known = onslaught::SectionCount(level), n = known ? known : 8;
-            if (onslaught::Section() > n) onslaught::SetSection(n);
-            if (step) onslaught::SetSection((onslaught::Section() - 1 + n + step) % n + 1);
-            // (user 2026-12-17) past the sections with no outdoor start (level 5's 6: a basement with no way out)
-            for (int k = 0; k < n && onslaught::SectionShut(level, onslaught::Section()); k++)
-                onslaught::SetSection((onslaught::Section() - 1 + n + (step < 0 ? -1 : 1)) % n + 1);
-            put(std::to_string(onslaught::Section()) + (known ? " OF " + std::to_string(known) : std::string()));
-            break;
-        }
-        case 21:  // ENEMY AI (user 2026-12-22): the riflemen's new brain or the old one; a guest has the host's
+        case 23:  // WAVES: 5 to 25 (user 2026-12-29); black ops has no end
             if (step) {
                 std::lock_guard<std::recursive_mutex> ui(app::UiLock());
-                Opt().onslaught_ai = !Opt().onslaught_ai;
+                const int n = std::clamp(int(Opt().onslaught_waves) / 5, 1, 5) - 1;
+                Opt().onslaught_waves = uint32_t((n + 5 + (step > 0 ? 1 : -1)) % 5 + 1) * 5;
                 app::Save();
             }
-            put(Opt().onslaught_ai ? "NEW (TEST)" : "OLD");
+            put(std::to_string(OnsWaves(0)) + (OnsWaves(0) < 10 ? " (10 OR MORE UNLOCKS)" : ""));
             break;
+        case 24:  // CO-OP's: the difficulty in the campaign, the waves in ONSLAUGHT
+            if (joined) { put("THE HOST'S"); break; }
+            if (g_onslaught) return CoopRow(23, step, confirm, text);
+            if (step) g_difficulty = (g_difficulty + 4 + step) % 4;
+            put(kDifficultyName[g_difficulty]);
+            break;
+        case 22: {  // FIRST WAVE: 1, or 5 on an arena where it's been passed
+            const uint32_t game = R32(layout::kGame);
+            const int level = game ? int(G<int8_t>(game + 0x2020C)) : -1;
+            const bool may = onslaught::PassedFive(level, onslaught::Section());
+            if (step && may) onslaught::SetStartWave(onslaught::StartWaveAt() > 1 ? 1 : 5);
+            put(!may ? "1 (PASS 5 TO START THERE)" : onslaught::StartWaveAt() > 1 ? "5, WITH $3000" : "1");
+            break;
+        }
         case 19:  // CONNECTION: DIRECT IP or ROOM CODE (user 2026-12-16), changed while not in a game
             if (step && !s.running && !s.pending) {
                 std::lock_guard<std::recursive_mutex> ui(app::UiLock());
@@ -491,8 +496,18 @@ void CoopRow(int row, int step, bool confirm, char (&text)[64]) {
     }
 }
 
+bool CoopOnslaught() { return g_onslaught; }
+
 // coop_world.cpp, the level's logic tick (game thread): a level is played
 void NoteInLevel() { g_from_level = true; }
+
+// the same from the title menu (exit_menu.cpp): once a match over in co-op
+bool TakeCoopBack() {
+    if (!g_from_level || !coop::Networked()) return false;
+    g_from_level = false;
+    LOGR("menus: co-op: the match over, back to CO-OP (from the title menu)");
+    return true;
+}
 
 // exit_menu.cpp's front end tick (the game thread, every page): the CO-OP page's asks served. The mission select is
 // reached as the options page's back (its mstrPageBack, then a back); its pick is taken as the Difficulty page comes
@@ -500,21 +515,37 @@ void NoteInLevel() { g_from_level = true; }
 void CoopMenuTick(X86Context& ctx, uint32_t ui, uint32_t root, const char* page, const char* title_page) {
     const bool options = std::strncmp(page, "OptionsMenuXbox", 15) == 0;
     uint32_t menu = root ? flash::Member(ctx, root, "MyMenu") : 0;
+    if (std::strncmp(page, "MissionModeSelect", 17) != 0) arena_select::PageGone();
     if (options && g_ask == 2) {
         g_ask = 0;
         const int m = g_mission;
-        onslaught::SetRequested(g_onslaught && onslaught::Available(kMissionLevel[m]));
-        if (coop::LoadMission(ctx, kMissionLevel[m], g_difficulty)) {
-            LOGR("menus: co-op START MISSION: %s, %s", kMissionName[m], kDifficultyName[g_difficulty.load()]);
+        const onslaught::ArenaSpot a = onslaught::ArenaAt(g_arena);
+        const bool ons = g_onslaught;
+        if (ons) onslaught::SetSection(a.section);
+        onslaught::SetRequested(ons);
+        if (coop::LoadMission(ctx, ons ? a.level : kMissionLevel[m], g_difficulty)) {
+            LOGR("menus: co-op START %s: %s, %s", ons ? "ONSLAUGHT" : "MISSION", ons ? a.name : kMissionName[m], kDifficultyName[g_difficulty.load()]);
         } else {
             LOGR("menus: co-op START MISSION refused (the game busy)");
         }
     } else if (options && g_ask == 1 && menu) {
         g_ask = 0;
         g_picking = true;
+        if (g_onslaught) arena_select::Open(g_arena);
         flash::Set(ctx, menu, "mstrPageBack", flash::String(ctx, "MissionModeSelect"));
         W32(ui + layout::kMenuInput, layout::kInputBack);
-        LOGR("menus: co-op MISSION: the game's mission select");
+        LOGR("menus: co-op %s select", g_onslaught ? "ARENA: the arena" : "MISSION: the game's mission");
+    } else if (g_picking && arena_select::On() && std::strncmp(page, "MissionModeSelect", 17) == 0 && menu) {
+        // ONSLAUGHT's ARENA on the map: its pick back to CO-OP
+        if (!arena_select::Tick(ctx, ui, root, menu)) return;
+        g_picking = false;
+        g_arena = arena_select::At();
+        arena_select::Closed();
+        OptionsFocus(kPickRow);
+        LOGR("menus: co-op ARENA picked: %s", onslaught::ArenaAt(g_arena).name);
+        OpenTitlePage(title_page, 7);
+        flash::Set(ctx, menu, "mstrPageBack", flash::String(ctx, "OptionsMenuXbox"));
+        W32(ui + layout::kMenuInput, layout::kInputBack);
     } else if (g_picking && std::strncmp(page, "MissionModeSelect", 17) == 0 && menu && layout::InputTaken(ui) &&
                R32(ui + layout::kMenuInput) == layout::kInputConfirm) {
         // its A: the mission it shows is the pick (the game's, at +0x2020C as it steps), back to CO-OP with it
@@ -523,17 +554,11 @@ void CoopMenuTick(X86Context& ctx, uint32_t ui, uint32_t root, const char* page,
         const int level = game ? int(G<int8_t>(game + 0x2020C)) : -1;
         for (int m = 0; m < 8; m++)
             if (kMissionLevel[m] == level) g_mission = m;
+        OptionsFocus(kPickRow);
         LOGR("menus: co-op MISSION picked: level %d, %s", level, kMissionName[g_mission.load()]);
         OpenTitlePage(title_page, 7);
         flash::Set(ctx, menu, "mstrPageBack", flash::String(ctx, "OptionsMenuXbox"));
         W32(ui + layout::kMenuInput, layout::kInputBack);
-    } else if (options && g_ask == 4 && menu) {
-        // ONSLAUGHT picked on the MISSION MODE page: its own difficulty page, the options page loaded again as it
-        g_ask = 0;
-        OpenTitlePage("MissionModeSelect", 10);
-        flash::Set(ctx, menu, "mstrPageBack", flash::String(ctx, "OptionsMenuXbox"));
-        W32(ui + layout::kMenuInput, layout::kInputBack);
-        LOGR("menus: mission mode ONSLAUGHT, its difficulty page");
     } else if (options && g_ask == 5) {
         // its pick: the map picked in the mission select, at that difficulty
         g_ask = 0;
@@ -542,28 +567,18 @@ void CoopMenuTick(X86Context& ctx, uint32_t ui, uint32_t root, const char* page,
         onslaught::SetRequested(true);
         if (coop::LoadMission(ctx, level, d)) LOGR("menus: ONSLAUGHT on level %d, %s, %s", level, kDifficultyName[d], OnsLabel(d).c_str());
         else LOGR("menus: ONSLAUGHT start refused (the game busy)");
-    } else if (options && g_ask == 3 && menu) {
-        // the MISSION MODE page's choice made: on to the game's Difficulty, the map already picked
-        g_ask = 0;
-        flash::Set(ctx, menu, "mstrPageBack", flash::String(ctx, "Difficulty"));
-        W32(ui + layout::kMenuInput, layout::kInputBack);
-        LOGR("menus: mission mode %s", onslaught::Requested() ? "ONSLAUGHT" : "STANDARD");
+    } else if (!g_picking && std::strncmp(page, "MissionModeSelect", 17) == 0 && menu && (arena_select::On() || (g_from_level && !coop::Networked() && onslaught::Requested() && !range::Asked()))) {
+        // the title menu's ONSLAUGHT (or back from its game): the page is its arena select
+        if (!arena_select::On()) arena_select::Open();
+        g_from_level = false;
+        arena_select::Tick(ctx, ui, root, menu);
+        return;
     } else if (!g_picking && std::strncmp(page, "MissionModeSelect", 17) == 0 && menu && layout::InputTaken(ui) &&
                R32(ui + layout::kMenuInput) == layout::kInputConfirm) {
-        // singleplayer's pick: where ONSLAUGHT runs, the MISSION MODE page first (back from it: the select again)
-        const uint32_t game = R32(layout::kGame);
-        const int level = game ? int(G<int8_t>(game + 0x2020C)) : -1;
-        onslaught::SetRequested(false);
-        if (onslaught::Available(level)) {
-            OpenTitlePage("MissionModeSelect", 9);
-            flash::Set(ctx, menu, "mstrPageBack", flash::String(ctx, "OptionsMenuXbox"));
-            W32(ui + layout::kMenuInput, layout::kInputBack);
-            LOGR("menus: level %d picked, MISSION MODE", level);
-        }
+        onslaught::SetRequested(false);  // LOAD MISSION's pick: the mission (ONSLAUGHT has its own select)
     } else if (g_picking && std::strncmp(page, "blacktitlemenu", 14) == 0) {
         g_picking = false;  // (backed out of the mission select)
-    } else if (g_from_level && menu && coop::Networked() &&
-               (std::strcmp(page, title_page) == 0 || std::strncmp(page, "MissionModeSelect", 17) == 0)) {
+    } else if (g_from_level && menu && coop::Networked() && std::strncmp(page, "MissionModeSelect", 17) == 0) {
         // (user 2026-12-10) in co-op, after a match (a mission's end, or quit), each player back to the CO-OP page
         g_from_level = false;
         OpenTitlePage(title_page, 7);

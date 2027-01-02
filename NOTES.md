@@ -5667,3 +5667,540 @@ Ours: one pass, 80% (1686x1766), MSAA 4X, no dynamic resolution. blackVR: its de
 - The shotguns' root (bone 108) and frame were each held on their own clock, the game's gun swaying or kicking between them, and its live muzzle was put on the held frame. Now the held frame is
   worked out from the held root, as the magnum's (RootGrip; the locator is fixed to the root): kSpasGrip 0, -0.0465, 0.0607, kRemingtonGrip 0, -0.0213, 0.2099, measured with dev_retlog.
 - Simulator, standing, walking, shooting: before, the SPAS up to 0.9 deg off its drawn barrel, a Remington picked up while shooting 21 deg for good; now 0.00 both. dev_retold: the old way.
+
+### The Uzi in both hands (2026-12-28; user: "blackVR's two handed grip on the Uzi"; reverses 2026-11-25's one-handed)
+- kGrips' SMG and SM5 are two-handed; the off hand's placed by kUziFit on root bone 108 (place_fit): blackVR's support_grasp turn (MIT), the palm under the handguard at -0.004 -0.014 -0.100 in the
+  model (its box, blackVR's: x +-0.023, y 0.005 to 0.037, z -0.15 to -0.05); the fingers' and thumb's curls ours, by eye in the simulator from both sides.
+- Taken within 8.5 cm of there (kUziReach), and not when the bolt's zone is nearer (VrRackDistance). It keeps its angle as it's taken (the shotguns' at_grab). The hands' line aims it fully from
+  12 cm apart, not at all at 8 (they're about 12 apart on it). In both hands half the game's scatter. One-handed: as before.
+- Simulator, dev_reload: the magazine, the bolt, then the fore-grip each took. Not checked with real hands. dev_uzifit: 28 numbers (turn, palm, curls, thumb) read again as it runs.
+
+## 2026-12-29: Onslaught stage 1 (built, simulator only; the plan: .claude/onslaught-research/PLAN.md in the main folder)
+- **Arenas**: `kArenas` (onslaught.cpp), 23 (level, section) pairs with names (drafts, the user's to change), picked by measuring each
+  section's walking graph on the disc: main joined part, area, spawners. The other 19 (small or cut up) aren't offered.
+- **The wall**: `ai::Bounds` (ons_ai.cpp): the graph's biggest joined part; its middle is the point with the least 95% distance; the
+  radius its farthest point + 10 m if within 100, else the 95% distance + 10, 100-160. City Street (level 0) has none, as before.
+  The Quarry (3:1) is two halves with no way between (596 and 555 points): the arena is the bigger one.
+- **Level's own enemies**: 3:1 starts with six of the enemy's team; they held AI slots ([0x2D1988]+0x22C48+0x7C, sixteen, 0x1899F0)
+  and the wave stopped at 6 alive. `DropAllies` takes out every character before wave 1.
+- **Waves**: PickSpawner, RandomSpot and SpawnOne fall back in steps; `g_dry_ms` counts while enemies are owed and none can be made:
+  5 s looser places, 20 s with none alive the wave is cut short.
+- **Start**: `OnShot` (hooks.cpp's shot hook) or 30 s; the clocks shift by any gap in the ticks over 0.5 s (a pause).
+- **Coming back**: `SafeSpot`: 25 m from every enemy and unseen, then 25 m, then 15 m, else the farthest seen; the shield is
+  TakeDamage's invulnerable flag for 3 s or to the first shot.
+- **Cheats**: `CheatsOff()` in cheats.cpp, hooks.cpp, esp.cpp; the options themselves aren't changed.
+- **Records**: `onslaught_best.txt`: level section difficulty wave score.
+- **Checked in the simulator**: all 23 load and make enemies in wave 8; dying twice, the shield, a shot ending it, a pause, the store
+  opening, the end page, the menus and a start from them. **Not checked**: co-op, the store card's look, the Quest.
+- Test channel: onslaught section <n> | go | arena.
+
+## 2026-12-29: Onslaught stage 2 (built, simulator and two flat copies on one PC; uncommitted; undo: .claude/revert/2026-12-29-stage1.patch is the state before)
+- **Files**: `src/game/ons_director.inc` (included in onslaught.cpp): the director, the box, the buffs' ticks, co-op help. Cards, prices and the store in onslaught.cpp.
+- **Director** (`Direct`): stress 0-100 a player (health lost x1.2 a percent, enemies fighting near, kills within 12 m), build -> peak at 70 (4 s) -> fade (till 2 alive,
+  under 40, or 25 s) -> rest 8-15 s. A wave of 8 or more always has one rest. Only when and where: totals and skill are as before. Groups of 2 to 4 from `ai::WaysTo`
+  (points of the walking graph by the walk to the player), rules in kRules, looser each time none is found; 3 empty rounds: the old way for that wave.
+  The game's voice lines can't be told apart (Speech.ssh lists only places and lengths), so far-off shots (`audible::Far`) stand for the shout.
+  A point can have ways out and none in (mission 6's start): WaysTo tries the 12 nearest.
+- **Cards** kCardOf, CardWants, CardMost. NIGHT FALLS fades over 6 s (LookFade) and only when it isn't night already.
+- **The box**: the ammo crate of Levels\Level_00\Unit_01.bin: definition 0x8330D0 (magic 0x95820AD4 at +0x14), mesh 0x833160 (stride 0x18, a strip, 88 triangles), texture
+  "Ammo_Crate"; found by its blast effect's hash 0x6855DD9BB1665600 at 0x834458. Read from the disc as it runs (range_props.cpp LoadCrate), cut at 0.155 m into box and lid.
+  Its picture takes the paint tins' place in the shader (not on the range). Guns laid as the range's rack lays them; a hand that lifted the lid takes nothing till it lets go, and
+  the game's own reach never takes the box's gun (pickup manager +0x5848 emptied).
+- **Gun models**: a level has 11 dictionary places; `EnsureGunModels` picks the disc's Guns.bin with the most missing guns. A gun with no model is never rolled: 9 to 12 of 13 by level.
+- **Buffs**: VEST in ons_ai.cpp's 0x1ED990 and 0x1ED2B0 hooks (x 0.667); QUICK HANDS in CheatTakeDamage (x 1.5, five shots); HARD KNUCKLES in OnDeath.
+- **Co-op protocol 21**: `onslaught::Net` in State. Down 20 s with a partner up; helped by 3 s of a grip within 1.1 m; out of lives: back at the next wave, 1 life, half the cash.
+- **Markers**: dev_ons_oldspawns, dev_ons_nobox, dev_ons_soft (health growth 1.3 at most), dev_ons_card_1..6. **Control**: onslaught card <n> | cash | lives | buff <bits> | quick |
+  night <n> | stage | first <1|5> | box [near|buy|open|take|move|rolls].
+- **Checked**: all 23 arenas make the wave's enemies and hold a box; director stages and rests; every card's enemies; the store's new row bought from; vest, melee healing and a 2.6 s reload;
+  the lid lifted and the gun taken by a simulated hand; two copies: the box shared, a partner got up, a life lost after 20 s, out of lives and back, both out ends the run.
+  Quick hands' extra damage is the AK's own code, not measured. A start is only picked where enemies can walk to it.
+- **Not checked**: a headset; the store card's and wrist patches' look (layers of their own, not in the simulator's pictures); the lid with two real hands; how loud its sounds are.
+
+## 2026-12-29: Onslaught's buff cards, the box's medkit and grenades (built, simulator and two flat copies; uncommitted; undo: .claude/revert/2026-12-29-stage2.patch is the state before)
+- **The cards** (`src/game/ons_cards.inc`, in onslaught.cpp): two dealt after every wave, one bought a wave, 60 s; odds 50 / 34 / 13 / 3 for common, medium, rare, ultra; $500 / 1000 / 2200 / 4500
+  (a common costs what you have if that's less; the second card is always one you can pay for). A drawback on every card but half the commons, for the card's own waves (2 for those kept for good).
+  `g_fx`: a bit a card (Buff), the drawbacks from bit 16 (Curse). The last life takes them all.
+- **Co-op protocol 22**: `Net.fx`. Who shot decides (`ShooterFx`); SOFT TARGETS and MORE OF THEM hold for everyone; GHOST and THEY HEAR YOU by body (`CharFx`, ons_ai.cpp Sense).
+- **Head shots**: 0x1E74B0's fourth argument is the part, 0 the head (its own way to the kill, the rest the same harm: hits of 3 on parts 0 to 4); the head's word is bit 0x20 of [[0x2D12CC]+4],
+  set at 0x1E78F9 for the player's bullets. HEADSHOTS ONLY: the hit taken on 65536 more health, then put back unless that bit came on.
+- **BODY ARMOR**: 60% of the health on top for the length of 0x1ED990 / 0x1ED2B0, taken off first. Its blue: the health callback 0xD8D90's first argument, +0x10 r g b a.
+- **The pouch** (`vr_cards.cpp`): four parts (case, flap, two cards) on bones 0, 3, 6, 9 of the gun's own draw, own texture 4 = `vr/cards.png` (our drawings: tools/cards). Its cloth, webbing and
+  buckles are put in as it loads from `bc1_sd1_bla` (Levels\Level_08\stg_0001\stlevel.bin at 0x2bd80, DXT1, 512x256, found by the name at +0x44). The picture's alpha is the gun shader's shine.
+  On the back of the forearm as last drawn, carried with the left controller (`VrPouchArm`). The gun hand: `kHoldCards` (vr_grenade.cpp) puts the gun away; the palm on the controller's left, thumb up.
+- **SILVER**: (2026-12-31: in the pixel shader's last lines, ext.x under 0, from the lit colour: the texture swap of before never showed in test pictures, why wasn't found; our stocks turn silver too now.) Was the gun's texture redrawn in silver in vulkan.cpp, one copy a texture; no reloads (KeepAmmo). Our own stocks stay black.
+- **RADAR**: tags as the last enemy's, the nearest seven (the headset's layers are few).
+- **The box**: all 17 guns: `PoolGuns` puts every file's models in one dictionary of ours. The medkit and grenades (`RackExtra`): a gun's pickup given their model (+0x118) and kind 4, which nothing
+  collects. The pickup table's ammo rows are named by number, their model's key at +8 (BP1_HGR_AMO); the medkits' at +0 (BP1_MED).
+- **The sound**: assets_audio/card_eat.bin (tools/make_card_eat.py: the user's paper and chewing, mix 2 of 3).
+- **Control**: onslaught deal [a,b[,u,v]] | pick <0|1> | eat <card>[,<drawback>] | over | cards | hit <part>,<worth> | put <m>; hands ... [left grip [right grip [right trigger]]].
+- **Not checked**: a headset; how the reach, the flap and the mouth feel with real hands; the tags' look; the sound's level.
+- **The box's mark** (user 2026-12-29): `OnslaughtBox` gives a price while it can be opened (`g_box_ready`, BoxTick): a green tag at any distance, in a fight too; `onslaught box` ends with tag ready|plain|none and the distance x10.
+
+## 2026-12-29: checkpoints kept on disk, LOAD CHECKPOINT, CONTINUE MISSION (built; uncommitted; undo: .claude/revert/2026-12-29-before-checkpoints.patch is the state before)
+- **From** black-xberecomp (TGP482, MIT, 2026-12-28: c7c92e6, 2698fd8, 7b5b608; reading copy in ref/black-xberecomp): `src/game/checkpoints.cpp`, `load_checkpoint.cpp`, licence in
+  `src/game/CHECKPOINTS_LICENSE`. Its addresses are theirs, checked against our generated code (the asm comments). No new `[[hook]]`: the functions beside their hook places are wrapped, so the game isn't
+  recompiled and an update stays "quick".
+- **Theirs -> ours**: 0x20CE3A -> after 0x1B3E80 (a mission entered; one caller). 0x1EDFD0 -> before 0x13EF10 while world+0x5AE0 is 0x0A (objectives loaded, the player not made). 0x20EB92 -> after 0x1FC5D0
+  inside 0x20EB60 (mission done, in the profile). 0x203EAB -> 0x1F5A80 (new profile; one caller). 0x1F8BD2 / 0x113915 -> after 0x1F8B50 / 0x1138F0, the page asked for again through 0x14240 (eax name, esi front end).
+  0x1242FD -> 0x20DBC0 inside 0x124250 (RestartLevel). 0x12462A -> after 0x124330. 0x124374 -> our ExitMenu.
+- **The file**: `T:\checkpoint.bin` (hdd/E/TDATA/45410083), one: mission, difficulty, unit, time, stats, guns and ammo and health (world+0x3F0, 0x50 bytes; owned guns at +0x50), objectives. Written on a mission's
+  start, at each checkpoint (0x1C8D20: has 0x2F3BF8, unit 0x2A7EDC, continue allowed 0x2EC464), and the next mission after one is done.
+- **When the game makes one**: 0x1EB7F0 (state 0x1C of a streaming slot, world+0x49D0 and +0x880), as the section left behind is let go of: section left + 1; never at level 6's unit 7, nor with the slot's +0x39 on.
+- **Ours**: nothing kept and no button in onslaught, the range or as a partner's guest (`CheckpointsOff`); the host's co-op missions do count. SINGLEPLAYER opens CONTINUE MISSION (starts the save, or the furthest
+  mission with its briefing) and LOAD MISSION (the mission select, where continue led before). NEW GAME alone with no profile and no save.
+
+## 2026-12-29: ONSLAUGHT on the title menu, an arena select; the intro film once (built; uncommitted; undo: .claude/revert/2026-12-29-before-onslaught-menu.patch is the state before)
+- **The page** is the game's MissionModeSelect (`src/game/arena_select.cpp`, from CoopMenuTick): Main.Map's first child is one long satellite picture of the country, slid along per mission; Point1..8 the missions' markers
+  (the one picked plays to frame 69, its box 74x101 about 81,-42 from its clip). Found with the new control command `clips [depth] [level]` (the page's clip tree; `clips set <address> x y sx sy`). Ours holds the picture
+  (kClipPlaced 0x10000, else its timeline moves it) at 4x over the arena's spot (kArenas' x, y: by eye), the marker in the middle, and takes left, right (arenas), up, down (missions) before the script. The name:
+  bindings 0x2EC928 (shown) and 0x2EC6EC (0x11B9BB, 0x11B9C7), a line break for the mission under it. The column's middle is 162,240 in the Map clip.
+- Every arena is open, whatever missions were reached, as the CO-OP page's always were. The level byte (game+0x2020C) is given back on the title menu, so LOAD MISSION never opens on a mission not reached.
+- MISSION MODE (standard or onslaught, after a mission is picked) is gone; LOAD MISSION goes to the game's difficulty. ONSLAUGHT DIFFICULTY is as it was.
+- **The film after pressing start** is film 6, C_N_US on the us disc, on the page IntroCredits: SKIP INTROS looked for "02_" and never matched it. Now by the page. `intro_seen` (black.toml) is set as it first plays; a
+  settings file without the key is an earlier player's, taken as seen. `intro_film` plays it every time. The logos (LO_) are as before.
+- Checked in the simulator: all 23 pictures, an arena played and quit, one won, a new player with no save, LOAD MISSION, a co-op partner following, checkpoint.bin untouched, the film once then not.
+
+## 2026-12-29: the CO-OP page: CO-OP CAMPAIGN or ONSLAUGHT, its pick under it; long values scroll (built; uncommitted; undo: .claude/revert/2026-12-29-before-coop-modes.patch is the state before)
+- MODE (now over MISSION) is one or the other; the row under it is MISSION (the 8) or ARENA (the 23, onslaught::ArenaAt), its own label by a second pair of row lists (menu.cpp OnslaughtRows, swapped in place as
+  CONNECTION's are). A on ARENA opens the arena select for a pick (arena_select::Open(at)), and the page comes back on that row (OptionsFocus). The section is set as the game starts, not as the row steps.
+- options_menu.cpp Scrolled: a value wider than 158 stage units waits 1.6 s, goes by at 30 units a second, waits 2 s, starts over. No mask on the clips: letters past either end are left out, the clip slid by the rest.
+  Every page loaded as OptionsMenuXbox has it, so no value runs off the page's edge.
+- Checked in the simulator with two copies: an arena and a campaign mission each started from the page, the partner in both.
+
+## 2026-12-29: cards that add up, the bad cards, the gun stowed, the pouch always on (built; uncommitted; undo: .claude/revert/2026-12-29-before-card-stack.patch, then -before-stow.patch, with the folders beside them)
+- **On the flap**: three kept (`g_kept`), each with its waves left; a kept kind's twin stays in the pocket and goes up as the other is eaten. Full: one off by hand first; unplaced as it shuts, its price is back.
+  30% of cards have no drawback (50% of the number cards).
+- **The bad five** (`Event`, fx bits 24-28): 0.4% of deals for YOUR SHADOW, 1% each for the others, from wave 2; on by themselves for the next wave, two of each a run; a random kept one goes if three are on. ALL ROCKETS
+  has six alive at most. PERFECT AIM: hits per round 0.81, 0.37 without (simulator, 32 s each). GRENADIERS: half the gaps, thrown in the open too; most throws are still refused for a wall in the arc.
+- **Co-op** (protocol 23): SOFT TARGETS, RADAR, MORE OF THEM and the five count for all (`kSharedBits`), the rest for the eater.
+- **Stowed** (onslaught only): grip over the shoulder let go before 450 ms switches, held longer stows (`VrStow`, vr_grenade.cpp kHoldCards); pressed there again, another gun or a death brings it back. It replaces the gun
+  put away by itself near the pouch.
+- **The pouch** (`PouchTick`) is on the arm all the run; pockets empty but at a prize. The gun back shuts the flap, not the choosing.
+- **The numbers on it** with `vr_wrist_hud`: a plate on the flap's outside (`Plate`, vr_cards.cpp), digits and words in the sheet's row at y 1570 (now 1120x1700); the head hud's four words are left out then.
+- **The words** (ons_hud.cpp Word): the text font's frame scales, +8 across x0.46, +0xC down x1.35 (both were x0.5; the font is wide by itself).
+- **Sounds**: `card_take.bin` and `flap_lift.bin` (the user's take-a-card and lift-flap, by tools/make_card_eat.py).
+- **Every other wave** (the user, the same day; undo: .claude/revert/2026-12-29-before-every-other.patch): dealt after 2, 4.. (`DealsAfter`), so waves 9, 15 and 21 are fought with the last pick. The timed cards last twice as long (2 -> 4 waves, SILVER STORM 3 -> 6), else none
+  would meet the next deal. YOUR SHADOW comes by its card alone, no more each 5th wave.
+
+## 2026-12-29: twenty more cards, the difficulty in the draw, the waves to pick, silencers (built; uncommitted; undo: .claude/revert/2026-12-29-before-more-cards.patch with its -new folder is the state before)
+- fx is 64 bits (Buff 0-24, Curse 25-38, Event 39-47), protocol 24; Net also has the host's `waves`, flags 4 (BIG GAME's shot flying) and 8 (three of a suit). Suits and ranks: `kFace` (ons_cards.inc), as drawn by tools/cards/cards.html.
+- Good: VAMPIRE 8% health a kill; LAST STAND x2 under 25%; CHAIN REACTION a blast of 5 m, 400, at a head shot's kill, no harm to players; SCAVENGER the held gun's kind dropped; SLOW BLOOD speed 0.3 for 2 s under 20%, once a wave, never dealt in co-op; BIG GAME x3 on the
+  first shot after a reload (4 shells for a shell gun); PICKPOCKET; HOUSE MONEY the box's first turn a wave free; DEAD MAN'S HAND (only with two good ones kept): both twice (`Twice`), and their waves left. No new blood: a blast's kill chains no further.
+- Drawbacks: BUTTERFINGERS (over 8% health within 0.8 s, 60%, 5 s apart: the release button's path, vr_reload.cpp), ONE GUN, BLEEDER (1.2%/s in a fight down to 8%, 10 s off a kill), $50 A RELOAD, BLIND (hud.cpp HudItem places 1 and 2, VrHudPlane, the last enemy's tag), RECESSION (x0.25 rounds).
+- Bad: LIGHTS OUT (OnslaughtNight 0.28 (0.075 was too dark, user), +0.5 for 110 ms at each unsilenced shot), BOUNTY HUNTER (kind 9, `MayTarget`), MARTYRS, SILENT NIGHT (mixer: a game 3D voice within 1.3 m of an enemy at 2%, 45% if begun within 120 ms of its shot). Each 0.7% of a deal, the shadow 0.3%, times the difficulty's.
+- Hands (`HandsTick`), each paid once a run: a pair $1000, three of a suit all three `Twice`, three faces a life; three with drawbacks (a bad card counts) pay x2, "2x" by the money.
+- **Difficulty**: `kOdds` no drawback 65/45, 50/30, 35/18% (number cards/the rest), bad ones x0.5/1/2, the rarities; `kPayPct` 125/100/80; a medkit at the box each wave, one in 3, one in 5 (`MedkitWave`, by the place: the same on every copy). BLACK OPS: odds between easy's and hard's drawn each deal, pay 100, 1 in 3, no end.
+  Silently: the box's good guns (`Good`) x1/1.2/1.4/1.2 in weight. `onslaught_waves` 5-25, default 10; a win of 10 or more unlocks the next difficulty (`kUnlockWaves`).
+- **Silencers**: in onslaught every gun that takes one is `g_owned` as it's held (vr_silencer.cpp), never put on by itself (user).
+- Addresses (read in the disassembly): weapon+0x108 the silencer byte: 0x1DB8A4 and 0x1DBE4E pick the quiet fire effect by it, 0x1BDFDA the noise's class, 0x1EF51A the animation. 0x1E7090 (stdcall the character) drops a dead one's gun: type from [ch+0x29C], rounds the magazine or word [ch+0x2C0] when [ch+0x2C4] is 2,
+  through 0x1E0EB0 returning to 0x1E7218 (type at esp+4, rounds esp+0x14). The grenade's blast 0x1E3700-0x1E375E: 0x1E0970 with eax 3, edx the attacker, xmm2 [0x2888F4], the stack: [0x2D45D4], &place, 0x2AF560 (up), harm, effect 0x5E980000 0x6855DD90, 0, 1, side; ret 0x24.
+- Checked in the simulator: each card's effect (SCAVENGER: three magazines, 60 at most; RECESSION 90 rounds to 22); the odds over 4000 deals a difficulty; the hunter's kill ($9000 to $4500, a life) and its bounty; co-op with two copies: shared dark and silence, the hunter's $2000 to its drawer only. No ear on SILENT NIGHT, no headset.
+
+## 2026-12-29: Onslaught's crash on the headset, the difficulty page, the arena select's sound
+- Crash (21:31:03, level 5 section 7, SIGSEGV at 0xF8 in vulkan.adreno.so under vkCmdDrawIndexed, from draw_rounds with the cards,
+  vulkan.cpp): `own_ready(4)` made the cards' texture between BeginRender and the draw; the upload ends the pass, so the draw
+  had none open. Shown on the PC by holding the load back until the arm is posed: pass open 0, VUID-vkCmdDrawIndexed-renderpass.
+  (A plain run loads it a draw early, the pouch's bones not ready, and never shows it.) Now `own_ready(3)`/`(4)` run before the
+  room is made in the ring and anything's bound. Any new own texture drawn with the gun goes there too.
+- ONSLAUGHT DIFFICULTY: rows DIFFICULTY, YOUR BEST, WAVES, ENEMY AI, FIRST WAVE, then PRESS HERE TO START (rows::Big: 1.2 times
+  the size, 0.6 of a row apart). ARENA is gone from it (locked in on the map before).
+- The campaign's level-change sound: 0x11B890 (the LevelSelect command) at 0x11BA0B: bank = [[0x2D0D60]+0xD3C8]+0x38, number
+  [0x2F4128]; 0x13E460 (eax number, ecx bank) stops it, then its number as text to 0x1489D0 (eax text, ecx bank) where
+  bank+0x254 is set (a stereo pair), else 0x148BF0 (eax text, edi bank). Found with dev_dumpsound: hashes 513E3258 and 5DC110DD on both pages.
+
+## 2026-12-29: the elbows where the body tracking has them (built, simulator only; uncommitted)
+
+- User (Quest): elbow tracking doesn't work well, the elbow stays close; ask for the permission if that's it. It isn't:
+  dumpsys has com.oculus.permission.BODY_TRACKING granted, the play's log "body tracking at high fidelity: XR_SUCCESS",
+  "elbows tracked".
+- Was: xr.cpp needed the TRACKED bit of both elbows (one arm out of sight dropped both; how often was never logged);
+  vr_gun.cpp took only the elbow's way off a guessed shoulder's line, how far out coming from the mesh's bones (0.28 m,
+  forearm), so a nearly straight arm's elbow lay on the line; the off hand on the gun bent it away again.
+- Now: each arm by itself, the VALID bit enough (as blackVR's, MIT), the shoulder read too (LEFT/RIGHT_ARM_UPPER_FB).
+  VrPoseArms: forearm from the drawn wrist through the real elbow, upper arm toward the real shoulder, 0.25 s in and out;
+  the off hand on the gun: the wrist at most 75 degrees (kSeenWristMax). The upper arm's mesh (its lower half only, a
+  ragged end) drawn 2.2 times as long from the elbow (kSleeveOut), tracked arms only.
+- Logs every 10 s: "xr: body: N frames, N active (confidence); elbows placed / tracked", "vr arms: left elbow drawn N cm
+  off the real one". Control: elbows off | <right elbow xyz> <right shoulder> <left elbow> <left shoulder> from the head.
+- Simulator, fed elbows: drawn 1-3 cm off (10 with the off hand on the AK). Real tracking not seen yet.
+- Undo: .claude/revert/2026-12-29-before-elbows.patch (the whole uncommitted state before it).
+- Confirmed good by the user on the Quest the same evening. That play's log: "placed left 720 right 720, tracked left 0 right 0":
+  the runtime never sets the TRACKED bit, so the old check threw every elbow away. That was the fault.
+
+## 2026-12-29: silencer grip, the box's place, Onslaught's end screen (built, simulator only; uncommitted)
+
+- Silencer: its zone was put at kGrips' muzzle (back/down, by eye), 6 to 21 cm behind the game's (0x1D2860): over the
+  fore-end, so the off hand's grip took it. Now VrBarrelEnd (vr_gun.cpp, NoteBarrel each frame: that locator through
+  VrGunMap, local space; it stays put with the silencer on). Off: 1 cm behind to 7 ahead; on: 3 to 16 ahead; reach 5 cm,
+  7 once held (kReachSil, kReachKeep), nearer than the gun's hold, 500 ms (kHoldMs). kGrips left alone. Simulator: M16, AK1,
+  SMG, GK1, MP1, PST, P90, ASR: 0.25 s nothing, 8 cm behind nothing, 0.5 s on, 0.5 s off.
+- Box: the unreachable one stood on a ledge: ways were looked for *to* the start, and a ledge is only left. Now from the
+  start, and ai::PlayerWay: no step over 0.4 m in 20 cm along the floor, shut links only where one can step round.
+  Checked on the user's log: 96 places walked all pass, the ledge (-22.7 17.7 350) doesn't.
+  It waits for CheckLinks' first round (15 s at most) - before it a box could stand behind a shut door.
+- kBoxHouses: the first place picked by hand. 5/7: -25.2 13.2 294.5, the wrecked house by the rusted car, from the user's
+  last video (wave 9 cleared at 1028.6 s in the log: they stood at -14.6 13.5 286.5). NOT the house at -35 14 387: a sandbag
+  bunker closes it on a fresh map. Walked there in the simulator, bought, opened. All 23 arenas: a place with a way.
+- End screen: onslaught::Finishing with a page up = the pause menu's theater screen (VrPausePage), xr::SetHandsAway, the pad
+  only up/down, start, A, B, and the trigger as A once let go of. Held till the level goes (3 s at most). Won, lost, restart tried.
+- Control: muzzle; onslaught box way[:x:y:z[:step]] / box houses.
+- Undo: .claude/revert/2026-12-29-before-silencer-box-end.patch and the folder of that name.
+
+## 2026-12-30: the cards on now, on the holder's lid (built, simulator only; uncommitted)
+
+- User: no card tabs over the off hand; on the lower half of the holder's lid, so a look at the wrist has all of it.
+- vr_totest.cpp's DrawPatches and OnslaughtCards are gone (the tip strip there stays: LIFT THE FLAP and the like).
+  CardsLook.tabs (effect bits, a partner's shared ones too, 9 at most) -> vr_cards.cpp Tabs: to 4 two a row, else three;
+  the lid's buckles only while no card is on. Shown with the wrist hud off too.
+- cards.png is 1120 x 3162: from y 2642 a 224 x 52 tab per effect bit, five a row (cards, drawbacks, bad ones). A new card or
+  drawback needs its tab there, in its bit's order. dist/*/vr/cards.png must go with the exe.
+- Undo: .claude/revert/2026-12-30-before-card-tabs.patch and folder (its cards.png).
+
+## Co-op: a partner's pistol held as one (2026-12-30; undo: .claude/revert/2026-12-30-before-coop-grips)
+
+- The user, of a co-op test between two flat copies: pistols held like rifles. The soldiers have only a rifle's hold: a body made with a pistol (2026-12-04) still has its left hand out where a
+  fore-end would be. In vr the sent hands cover it. PartnerArms: with no hand sent and a pistol (kGunFits to 0), the gun is put 42 cm out and 13 cm under the body's eye the way the partner looks,
+  the off hand round it; one controller lost the same. Long guns keep the game's pose, which fits them.
+- Also: a gun of another level's never came in after a mission's first seconds: 2 dictionary places free by then and EnsurePartnerGunModel kept 2, so the pistol shown was another one, or in mission 6 still
+  the rifle. Now 1 is kept (all of ours share one place). Checked in missions 1 and 6: PST, GK1, MGN each shown as themselves. The model's asked for before the body is made again (BodyState::asked).
+- The Uzi's second hand (2026-12-28) wasn't known to the partner's body: kGunFits smg now has its fore-end (0.15 to 0.18 ahead).
+- Tests: dev_coop_nohands (a partner with no hands sent), with --coop-echo and echohold.
+
+## Onslaught: a wave's sound (2026-12-30)
+
+- The user's `gamestart1.mp3` (a rise, then a deep boom) plays as each wave starts, with its WAVE words: `StartWave` on the
+  copy that runs the waves, the host's new wave on a joining one. `VrWaveSound` (vr_magsound.cpp), in both ears, not placed;
+  `sound::CueStereo` (mixer.cpp) keeps its two channels. Cut by `tools/make_card_eat.py` -> `assets_audio/wave_start.bin`.
+
+## Onslaught: free cards, dear guns, the box's sounds (2026-12-30)
+
+- The user: too much cash. Their 10-wave run on easy ended with $33338 unspent after about $5400 of cards. Now the cards
+  cost nothing, one of the two a deal (every other wave, as before); cash is for the box, its medkit and its grenades.
+  `kPayPct` halved (was 125/100/80/100, now 62/50/40/50); the box $1500 + $500 for each bought that run, $5000 at most (was $900
+  flat; `BoxPrice`); wave 5's head start $2500 (was 3000). The free turns of HOUSE MONEY don't raise it. The same run would
+  bring about $19000: 6 guns or so. The poker pair's $1000 and the hunter's $2000 are as they were.
+- The rarities' weights (`kOdds`) are now all that keeps the rare cards rare.
+- The grip takes a card (was the trigger): pressed over it and held about a quarter of a second (`Pouch.gripped`). While the hand is
+  over a card or has the flap `CardsBusy` is true: that grip takes no grenade and doesn't bring the gun back.
+- The box's sounds: the user's openbox1.mp3 and closebox.mp3 (`assets_audio/source/open-box.mp3`, `close-box.mp3`), cut by
+  `tools/make_card_eat.py`: 0.13-0.60 s the hand (`box_touch.bin`), 0.70-1.775 s the creak (`box_creak.bin`), the close from its
+  first hit (`box_slam.bin`). Played by the lid's own motion on every copy (`BoxTick`): the creak as it passes 5%, the creak backwards as
+  it starts to shut by itself, the slam as it lands. The lid shuts by itself in about 0.9 s (was 0.45) so the creak fits.
+- Undo: `S:\BlackQuest\.claude\revert\2026-12-30-before-grip-cards-box-sounds` (and `.patch`).
+- **Bombed Square had no room for pickups**: the mission's own fill all 64 places (peeked: used bytes [0x2D0D64]+0x5804, 64 of 64 in
+  5:7, 39 in 0:1), so "the drop made none": the box's gun was given straight to the hand and its lid fell, no medkit or grenades
+  lay beside it, and dead enemies dropped no gun (the headset's log of 2026-12-29 too). `weapons::RackRoom`, each second from
+  `BoxTick`: the farthest from the player go (never the box's own, none within 15 m) till 12 are free.
+  A record freed and used again at once hung the game: 0x1CE1F0 puts it at the head of the world's list ([world+0x5CB4], next +0xB0),
+  and one still in it made the list a ring. 0x1CE270 (esi the pickup, edi the world, one argument 0) takes it out if +0x13B is set, as
+  the game's own reuse does at 0x1CE43F; `RackReclaim` now calls it. (Found by reading 0x1CE380, 0x1CE470.)
+- The user: the whole creak backwards sounded odd. Shutting is now the hinge's squeak alone (`box_squeak.bin`: open-box 1.445-1.76 s over 5 kHz,
+  backwards), then the slam; the lid shuts in 0.45 s.
+- Opening, the squeak comes 0.25 s sooner than recorded (0.50 s into the creak, was 0.75): filtered off and laid over it (user).
+
+## 2026-12-30 evening: the feel round (racking, grips, buzzes)
+- Undo: `S:\BlackQuest\.claude\revert\2026-12-30-before-feel-round` (the six sources and the lists).
+- **blackVR has no underhand hold**: racking lays one fitted grasp a gun (`rack_fit`, weapons.cpp 2071), always from above, whatever the
+  hand's turn; palm up only decides whether the fore-end or the handle is taken. Ours (vr_gun.cpp `OwnRack`): at the grab the hand's
+  roll about the gun's line (vr_reload.cpp `g_rack_roll`, from the controller; 0 palm inward, 90 palm up); from `kOwnRack` 45 to 170 degrees
+  the hand keeps the controller's turn, live, its fist's middle put on the handle (a pistol: the slide's middle, 3 cm under its top, where
+  along it it was taken), the fingers wrapped round it. Else the game's grip as before. Tried on the Quest first and dropped: the angle
+  between the palms (71..125 degrees at any roll, so always "own") and the palm's way up (the AK grip's 0.51: never "own"). The MP5 has
+  no grip of the game's: free as before. Each grab logs its roll.
+- Pistol slides: also taken with the fingers within 2.5 cm of the slide's box (vr_reload.cpp `kSlides`; the boxes and the open fingers' place,
+  5 cm ahead of the grip, are blackVR's, MIT). The nearer of slide and two-handed hold takes the hand, as on the Uzi.
+- A loaded rack: the round is taken off and thrown at 75% of the pull (was at the release, not shown): `VrRoundOut` -> hooks.cpp
+  `CylinderCaseTick` -> the game's spawn 0x162FE0 with the held weapon's case data ([[weapon+0xE8]+0x10], as the magnum's), at the port by
+  ShellEject. It's the game's spent case model: no bullet in its tip.
+- The two-handed aim: `AimShare`, 0.14 s in, 0.12 s out (was one frame); let go, the last turn fades in the gun hand's axes. A grip shut up to
+  0.3 s before the grab point takes it; let go after 0.25 s under 0.4 while still there (0.15 s away from it, as before).
+- Buzzes: melee 1.0/0.1 s an enemy, 0.6/0.06 s a thing; the box's lid ticks 0.3 (was 0.15), its slam 0.4..0.9 in both hands within 2.5 m;
+  the wrist flap ticks 0.2.
+- C: ran full (0 bytes) during this. The scratchpad's `quality` and `questmsaa` were moved to `S:\BlackQuest\.claude\scratch-old`.
+- Checked on the Quest by script (dev_control `hands`), AK and Glock: rolls -90/0/40 the game's grip, 70/110 the hand's own; a round out each loaded
+  rack; a grip shut 0.18 s early takes the gun; 72 fps, no crash. Buzzes and looks: the user's. A test run writes checkpoint.bin (one slot): back it up first.
+
+## 2026-12-30: Onslaught's co-op cards (ons_coop.inc; tested with two flat copies on the PC, not on a headset)
+
+- **Eleven good, four bad, and a rule**, dealt only with a partner in the game: BUDDY SYSTEM (5 m, a quarter less), CROSSFIRE (x2), BLOOD BROTHERS, TAG TEAM (x1.5
+  while a partner's magazine is empty), SPOTTER, COMBAT MEDIC, ADRENALINE (10 s), GUARDIAN ANGEL (once a wave), JOINT ACCOUNT, COPYCAT, SPLIT THE DECK; CHAINED (15 m),
+  FRIENDLY FIRE, HOT POTATO (20 s), RADIO SILENCE (one wave each). A PAIR: the same card eaten by both after the same wave, twice as strong for both.
+- fx bits: 36 cards + 14 drawbacks + 13 bad = 63 of 64. **Protocol 25**: Net has pairs, last card, kills, saves, pay, harm to partners, the one in the sights, the hunted.
+- Both players' draws come from one seed (the lower session's, with the wave): 14% SPLIT THE DECK for both, then to 50% one same card for both.
+- JOINT ACCOUNT: a kill always paid every player, so it adds the partner's whole pay to one's own. CHAINED and FRIENDLY FIRE stop at 8% health.
+- **The game holds its fire on its own side**: the weapon's tick 0x1EEFD0 at 0x1EF625: [weapon+4], what's in the sights, type +0xC4 0 and side +0x39C 0, then no
+  shot (its state +0xD8 0). Found by reading the tick for side checks after shots at a partner's body never left. Taken out for the call in FRIENDLY FIRE only.
+- Fixed in the test: SPOTTER wrote through an iterator its own insert had moved (a crash); GUARDIAN ANGEL's spent wave started at 0, spent before wave 1.
+- ctl: "onslaught coop" (the state), "onslaught dry 0|1", "onslaught eat 25..35", "onslaught event 9..12".
+- Undo: .claude/revert/2026-12-30-before-coop-cards has the files before it, but onslaught.cpp/.h, ons_ai.cpp and cheats.cpp only as they are after (after/).
+
+## 2026-12-30 (night): a crash on taking a dropped gun in Onslaught (user's headset, level 3 section 3)
+
+- Tombstone: 0x1B7FF0 (runs the triggers whose ids are in a list) from 0x1E4678, a taken pickup's update 0x1E4580; the list's address, [[pickup+0x158]], was junk (0xBF2B22D1).
+- Pickup +0x158 = its linked scripts (ids, a count byte at +4). Set by a mission's setup 0x1DDEF0; a drop's, 0x1DDE90, never writes it. The
+  game doesn't use a mission's record again (+0x154 stays 1), but RackReclaim does, so a drop had an unloaded unit's link. New with RackRoom (12 far ones let go).
+- Now: RackReclaim clears +0x158 and the id (+8, +0xC); in Onslaught 0x1E4580 clears the link before every update. Undo: .claude/revert/2026-12-30-before-pickup-crash.
+
+## 2026-12-30 (late): the elbows' start, the box refused, one gun, enemies let go (user's play of 22:23, level 3)
+
+- **Elbows**: the runtime gave isActive false for 260 s (none at all in the 85 s run before), then every frame. Its service logs an "Automatic calibration"; the tracker was made at 2.1 s,
+  before the session's focus. Now made 0.3 s after focus; silent, it's told the player's height (XR_META_body_tracking_calibration: head over the stage's floor + 0.11 m, 1.72 with none) after 1 s
+  and every 5 s, and made anew after 12 s, 5 times. Log: "xr: body live N ms after it was made (calibration N)". Which of the two did it isn't known: read that log.
+- **Box**: three tries with $527 to $1147 of $1500, each refused after the touch's sound. No try with the money in the log. Now LidSound Slam at 0.35 and HintNow with what's missing; "box: locked",
+  "box: a grip by it at x y z".
+- **One gun**: weapons::OnlyHeld (0x1C9B90 frees the other slots' guns; inventory +0..+0x13, a word an ammo kind, to 0 but the held gun's 3 clips), from Start till it takes.
+- **Let go, another made**: a stuck (ai::Lost) or far enemy was released and a new kind drawn. Now PlaceAt of the same one at a RandomSpot (else the graph 14-120 m, else a spawner's place, all unseen), ai::Moved; let go only after 12 failed tries (a minute), and then the same kind is made with the health it had (g_again). ctl "onslaught lost".
+- Undo: .claude/revert/2026-12-30-before-box-elbows-loadout.
+
+## 2026-12-30 (23:06 play, level 4 section 7, EASY, 5 waves survived): pickups by hand only, grenades back, 75% health, the end page
+
+- The play: elbows live 0 ms after the tracker was made (calibration 2), made at 2.1 s; the box paid and opened; health never under 842 of 1200 in the 10 s log lines. Difficulty 0: enemies' rounds are already x0.65 there (ai::Harm).
+- **Pickups**: 0x1EAF40 (the pickups' update, called at 0x1F12E9) clears [0x2D0D64]+0x5848 and each pickup's touch test 0x1EACE0 sets it to a weapon by the feet; VrPickupTouch clears it after, in the headset only.
+  VrPickupBefore still sets it to one in a hand's reach, so only a hand takes one; the hud's "pick up" hint (0x1314F6 reads it) shows then too. Ammo, health and the rest go another way in 0x1EACE0 and are as they were.
+- **Grenades**: the grip held 150 ms (his accident's was 180 ms from take to let go, at 0.1 m/s), the front band 0.30 across and 0.20 forward (were 0.40, 0.25). Let go within 8 cm of a belt zone at under 1.2 m/s (fastest of 150 ms, in the room): back, none used. Log "put back on the belt" / "let go at|off the belt".
+- **Health**: onslaught::Frail 0.75: 0x1ED990 (rounds) and 0x1ED2B0 (blasts) run on that share of health + armor + angel, the rest put back in full's terms. Checked flat: a rifle round 26 -> 35, a blast 134 -> 179.
+- **End page**: MissionFailed's Main > Continue at y -88.8, RESTART -63.8, title -160. Its two inner clips moved to -23 and 0.78 (Continue itself placed no longer fades in: invisible); best gun dropped, shorter words.
+- Undo: .claude/revert/2026-12-30-before-pickup-grenade-health.
+
+## 2026-12-31 (user: "perfectly difficult"): no map guns or ammo in onslaught, quit without the question
+
+- **The level's own pickups**: 0x1DDEF0 (called once, 0x1E14B2, by the level's pickup setup) marks its record in weapons.cpp's g_mapped; 0x1CE380 (a free record taken, eax) unmarks it. ClearMapPickups each onslaught
+  tick takes out the marked ones of kind (+0x140) 1 ammo, 2 gun, 4 suppressor. Left: kind 0 medkits, kind 3 (no touch case; read as the intel items, not checked). Kinds from the jump tables 0x1EAF28 (touch) and 0x1E14E0
+  (setup), read from the xbe. Level 0 keeps SHG/SH5/RM1/RM5. Not in the range or the campaign.
+- Checked flat: City Street 26 gone, the SPAS at -6.6 -0.3 61.0 and 7 medkits left, a dropped AK stays; Tank Yard (level 3 section 3) 17+4+23 gone over its three units: it has no medkit of its own there.
+- **Quit**: 0x124750 is "QuitFromMissionFailed" (registered at 0x12483D), 0x124850 the pause menu's "QuitLevel". On the end page, A on quitButton calls 0x124750 itself. The title menu then goes on by its own ONSLAUGHT button
+  with OptionsMenuXbox as its page (arena_select::Again/TakeAgain): a "back" on the title menu is its quit-the-app question, which also met co-op players after a match (TODO's co-op quit): theirs goes by the CO-OP button now.
+- Checked flat: quit on City Street and Tank Yard to their difficulty page, B to the arena select; a host alone to the CO-OP page. Restart on that page still asks.
+- Undo: .claude/revert/2026-12-31-before-map-pickups-quit.
+
+## 2026-12-31 (00:01 play, River Road, EASY, 5 waves, won): the box's medkit, the blank CONTINUE, the empty SPAS
+
+- **Box medkit and grenades**: RackExtra gave them kind 4, which the touch test 0x1EACE0 does collect (0x1EAEBA, the suppressors): standing by the box took them for nothing, laid again five times, then never. Seen in a flat run
+  (silencer line "a suppressor picked up for type 0" at each). Kind 5 now: 0x1EAD59 leaves anything over 4.
+- Medkit types (table+0x10, 16 bytes a row, +8 its use): 0 carried (0x1EA6B0, player +0x8E1 to 3), 1 used at once (0x1EA730: health = sqrt(health + 0.25), of 1). Both work flat. River Road places only type 0 (24 of them).
+- The play had NO MEDKITS eaten at wave 2 for 4 waves: every medkit taken was put by unsaid. Now said. RackRoom also took far medkits for room: now last of all.
+- **Blank top button**: 0x2EC464 (kAllowContinue), set by the arena's sections as checkpoints, made MissionFailed's CONTINUE live: without its text, and it started the level again (0x1240D0). Finish sets it 0.
+- **SPAS**: clip 0 and nothing waiting left g_spent on, so pump_need: each grip unlocked the pump (log 335-338 s: opened and shut three times). blackVR's (weapons.cpp, a pump gun not owed a pump is locked) taken as a rule: none owed
+  while empty, a pull of 1 m/s past the gun hand's own speed still opens it. The hands' line comes back over 160 ms after a stroke (vr_gun.cpp frozen).
+- ENEMY AI row and the onslaught_ai setting gone; ai::On is true but for the dev files.
+- Undo: .claude/revert/2026-12-31-before-medkits-continue-spas.
+- **Silencer**: hold 500 -> 100 ms; the attach (0x19) and detach (0x1A) clips, 3.0 s, are run to their end 1.75 s in (SuppressorAnimCut, hooks.cpp SkipInspection), the flag set there (the detach's own comes at 2.3 s).
+
+## 2026-12-31: the Quest's late frames, and the resolution's changes
+
+- Four of the user's plays (12-30 22:34 to 12-31 00:02, 29 min of Onslaught, 125,010 frames): median 72 fps, 207 frames late (0.17%). Of 208 "hitch:" lines 65 came within 90 ms of a "dynres:" line; 57 of 75 changes had one, the
+  renderer's own cpu then 14-20 ms against 9. "resolution changed (worst 0.0 ms)" missed it: the targets are made at their next draws, two frames running (the game's two front surfaces). Taken to be vkAllocateMemory of the frame's
+  pictures (not timed on the headset yet: "targets remade" in a hitch line now has it).
+- vulkan.cpp: the frame-sized pictures have memory of their own, big enough for RENDER RESOLUTION, kept through a change (Allocator Keep/GetKept) and taken by the next ones at once; their first barrier waits for all before it
+  (Image::reused). Targets of a fixed size (the glow's, the scope's) stay. The shading rate's picture is kept for each of the last resolutions.
+- dynamic_resolution.cpp: a step up needs 8 s of measures and fits the worst of them, and goes all that fits at once (was: a step of 5% by the last second).
+- dev_dynres (a file, read at the start): the resolution swung every 2 s. PC, flat and in the simulator with the Quest's letters and MSAA 2x, Vulkan validation with sync checks: every picture in kept memory, no errors of it; the eyes' pictures right.
+- Undo: .claude/revert/2026-12-31-before-smooth-resolution.
+
+## 2026-12-31: the world's draws neither eye sees, left out
+- The game culls through its own wide view (160 x 150 degrees, so a turned head finds everything there); the eyes see about 110. The rest was still
+  copied and drawn. native/cull.h + VulkanBackend::OutOfSight (Lean letter 'u', on everywhere): a draw's box (kept by its vertices' address, looked at
+  again each frame by two of six sample vertices, whole every ~150 frames; one that changed 3 times is always drawn) through the draw's own vertex program
+  (the position's part of the microcode, run for 5 points: if it's no matrix, or it's skinned or reads a relative constant, the draw is drawn) and both
+  eyes' EyeMatrix. Not for the gun list, shadows, the hud, the scope, our grenade.
+- Measured in the simulator: 140 to 180 of 530 to 770 world draws a frame left out standing or turning (6 to 22 down some streets), up to 290 with the PC's letters;
+  1.5 to 3.4 MB a frame not copied. Processor: about even (the check costs what the copying did). On the Quest: below.
+- dev files (read at the start): dev_cullcheck (PC: draws them after all and counts their pixels: 0 wrong in every run, each eye alone and both in one
+  pass), dev_cullall (with it, Quest's letters: hidden draws and overdraw. In sight, 35 to 40% of draws have no pixel showing; solids cover the picture 1.75
+  times, the rest 0.7 to 0.9), dev_culltime (its cost), dev_cullswing (off every other 5 s report: compare "passes:" with and without a "sight:" line, for the Quest).
+- Log: "sight:" each 5 s. Undo: .claude/revert/2026-12-31-before-offscreen-cull (vulkan.cpp; native/cull.h is new).
+
+### The Quest: the scripted fight with and without (2026-12-31, .claude/scratch-old/quality/tests: headset_ms2.sh, 85 s, 75%, MSAA 2X, dynamic resolution off)
+- gpu ms with 'u': 12.47, 12.03, 12.53, 12.25; without: 12.82, 12.69, 12.91 (a fourth won its arena early: left out). About 0.5 ms saved, all in the world's rendering
+  (7.7 -> 8.0 without in the first, 7.1..7.9 against 7.9..8.0). 72 fps either way. The first two of each are the build before the two fixes here.
+- A hitch of 20 to 30 ms every 7.12 s (512 frames) with it: the remembered boxes tidied up at once. Now a table of one size (cull::Kept). After: 10 and 8 hitches with, 13 without.
+- **A crash, every run, with and without**: SIGSEGV at 0x14B5F0 (+1736) < 0x1780B0 < 0x1F1080, a frame of blasts in which RackRoom let far pickups go. 0x14B5F0 goes through the frame's
+  contacts ([0x2D45F4]+0x2980, 0x30 each, the two things at +0x24, +0x28, count [0x2D45F4]+0x8B00) and reads the body (+0xB4) of those of kind (+0xC4) 3, 4 or 7: 0 once 0x1CE270 took the
+  pickup out. Found by the tombstone's addresses in the unstripped libmain.so and the recompiled code. Now weapons.cpp overrides 0x1780B0 and leaves such contacts out first.
+  After: no crash in four fights, 13 or more clearings in each of the longer ones looked at. Its log line is Info level, so a release log doesn't show it stepping in.
+- The test's best score was taken out of onslaught_best.txt again; saves and settings the same as before.
+
+## 2026-12-31: the world's draws hidden behind nearer ones, left out (Lean 'h', off by default everywhere so far)
+- vulkan.cpp HideTake: as the world's own rendering ends (both eyes' clear one; before the smoke, the gun) a small pass keeps the farthest depth of each 16x16 pixels, both eyes, and
+  copies it out; read when its frame is done (HideLook), as metres, with halves of it (cull::Depths). Hidden: a draw's box, taken to that older frame's eyes, wholly behind
+  the farthest of the tiles it covers, in both eyes: 1% and 15 cm to spare, a tile round it, more for how far the eye has moved since and how near what hides it is. Not looked at: the eye 60 cm
+  or a third of a view away, what the older frame didn't see, stencil, other depth tests than less/equal.
+- Simulator, the Quest's letters: 111 of 565 draws in sight left out standing, 30 to 65 of 220 to 380 walking and turning; with nothing to spare it'd be 206, and 73 to 139.
+- Checks: dev_hidecheck (each left out looked at again in its own frame's depth: 0 not sure standing, about 0.1% walking), dev_hideswing (off every other 5 s report): pictures with and
+  without differ no more than two of the same do (0.00 to 0.46% against 0.00 to 0.57%, four ways faced). Validation with sync checks: the 8 known messages of the simulator alone.
+  A picture taken (dev_eyeshot) ends the world's rendering early: that depth is empty, so nothing's hidden the next frame. An early depth is always farther, never nearer.
+- Weak spot: what hides something moving by itself faster than a tile in the frame or two between (a door, a near enemy): shown that much late.
+- Undo: .claude/revert/2026-12-31-before-hidden-cull, or take 'h' out of the letters.
+- The Quest, first way of reading the depth (fights of 85 s, 75%, MSAA 2X; with, without, without, with, with, without): gpu 13.54, 13.73 with (a third read 7.59: its counter wrong, left out)
+  against 12.31, 12.54, 12.32: about 1.2 ms worse, 70.1 to 71.3 fps against 71.9. The skip pays (the scene 9.65 -> 8.35 ms, 126 to 143 of 460 to 550 left out) but the small pass
+  cost 2.2 ms ("small" 0.31 -> 2.5). So off, and cheaper ways to try, by dev_hide (letters, read at the start): f all the pixels (that one), q a quarter of them (default),
+  1 four a tile (only to see the fixed cost), c by compute straight into the buffer, 3 every third frame. PC: q, qc, qc3 hide as many as f did (110, 111, 111), validation clean.
+- Timed on the Quest (75 s fights, same settings; build 4E5926A5), gpu ms (scene + small): q 12.15 (8.92 + 0.84), qc 12.07 and 12.18 (8.83, 8.89 + 0.83), qc3 11.94 and 11.96 (9.00, 9.04 + 0.51),
+  1 11.92 (9.05 + 0.42), without 11.81 (9.02 + 0.32; one run, at a lower clock than most). 72 fps in all. No version pays: **left off**. The scene is hardly quicker with about 120 draws fewer, so most of
+  the first test's "1.25 ms saved" was likely time counted in the small pass instead. Likely why: hidden pixels were already thrown away by the gpu's own depth test, only their vertices were saved.
+  Its TOTEST line is out again. Don't try again unless vertices become the limit.
+
+## 2026-12-31: the Quest's resolution in fights: the rules stay, the gpu's clock on battery
+- The user's logged play (2100 s of fights, 85% asked): 74 to 82% on average, 85 -> 70 in one step and back by fives, a change every 20 to 30 s. fps slips from 12.5 ms of gpu up (the compositor
+  takes 1.1 to 1.2 more of the 13.9). At best 1 to 2 points more could be had; modelled on those logs (.claude/scratch-old/drgov.py, drgrid.py: 144 sets of rules), none was sharper without more late
+  seconds. dynamic_resolution.cpp not changed. The 0.5 ms of the off-screen skip comes back as 1 to 2 points by itself.
+- **On battery the gpu runs at 545 MHz, 640 only when charging** (Meta's os-cpu-gpu-levels and po-quest-boost pages: charging lifts the ceiling without the level shown changing; the one unplugged run, xA 2026-12-28,
+  85% held: 545 MHz, 50 fps). The user plays, and every other test was run, on a powered strap. Levels (Quest 3/3S): 4 545, 5 599, 6 640. 5 wants "dynamic resolution enabled" or trade_cpu_for_gpu_amount 1; 6 both.
+  How a native app says the first isn't written down (XR_META_recommended_layer_resolution, a guess), and the trade takes a level from the cpu, at 9 to 11 ms a frame already: both left out, untried.
+- **Instead (user 2026-12-31): on battery a tenth lower.** dynamic_resolution.cpp PowerPoll (main loop, every 5 s, SDL_GetPowerInfo, Quest 3 and 3S alone; two looks alike before it counts) and Base():
+  85 -> 75% at most, the floor 80% of that. Only with DYNAMIC RESOLUTION on (the default): off, the player's own number stands. The menu's row says "ON (NOW 75%, BATTERY)".
+  dev_battery (1 or 0 in it, read each time) stands in for the battery. PC, simulator with validation: 85 -> 75 -> 85 as told, a 3 s knock ignored, no new messages. Not seen on a headset unplugged yet.
+- Undo: .claude/revert/2026-12-31-before-resolution-in-fights.
+
+## 2026-12-31: the card pouch's flap taken from nearby, the chewing shorter
+- ons_cards.inc PouchTick: was: a press within 7.5 cm of the flap's free edge (5 open) at that very moment. Now any part of the flap counts, 12 cm off it shut (6.5 open, where a card in reach comes first),
+  a press begun up to 0.6 s before getting there too. The drawn gun hand goes onto the edge in 0.1 s as it's near (CardsSnap, vr_gun.cpp right_delta), stays on it through the lift, and isn't drawn back
+  until it's been away. The flap goes by how far the hand has moved since (x 1.3) and opens on letting go past 0.5 radians (was 0.7, shut under 1.5, was 1.3): 7 cm up opens it. Near it the grip is no grenade's.
+  Log: "the flap in hand, from N cm, N ms after the press". Simulator, hands by dev_control: 11 cm off the edge, 10 to the side, 8 off the hinge, gripped early on the way in: taken first time; 17 cm off: not.
+- card_eat.bin: 4.6 -> 3.9 s, faded over its last 2.2 s after the levelling (tools/make_card_eat.py). The other sounds come out the same as before.
+- Undo: .claude/revert/2026-12-31-before-flap-snap.
+- The chewing's low whoosh (two puffs of breath on the microphone, under 200 Hz, 25 dB up by the levelling): cut below 300 Hz before the levelling; 50 dB down or more under 120 Hz, the chewing as it was. Undo: .claude/revert/2026-12-31-before-chew-whoosh.
+
+## 2026-12-31: a slight buzz for every grab
+- Missing: the gun from the back (vr_body.cpp: as the held weapon changes within 2.5 s of a grip over the shoulder, 34 ms in the simulator; none if no switch comes), a gun off the ground by the left hand
+  (vr_pickup.cpp: only the right one buzzed; now the hand that took it, a lighter one in the right), the silencer off the ground (vr_silencer.cpp). The rest had theirs: grenades, magazines, shells, slides,
+  fore-ends, cards, the flap, the box, medkits and ammo. Undo: .claude/revert/2026-12-31-before-grab-buzz.
+
+## 2026-12-31: rounds going by the head, the hearing dulled by a blast
+- The game has its own (found by its tunables' names "BulletBy" and the waves BulletByS0-5 in level_00\Level.awd, 16-bit PCM 20 kHz): an enemy's tracer 0x168E20 (edx the tracers, bl 0; start, end; ret 8; drawn
+  4 times in 5, then a second chance; 18 at most) calls 0x151470 (ecx &from, eax &to, [esp+4] the sounds' manager; ret 4): where the line comes nearest a point 0.5 m ahead of the camera (world+0xC0 forward, +0xD0 place),
+  within 0x2AB390 (5 m), volume 1 within 0x2AB394 (1 m) then 0x2AB388 (0.5) to 0x2AB384 (0.1), played by 0x14DD50 (&at, volume, &direction). Measured: 15 by, 15 played, on voices with no 3D, volume 0.06 to 0.92.
+- Now (bullet_by.cpp, in the headset only): the same six by turns through PlayHost where the round went by the head, 1 within 1 m to 0.25 at 5; none for one stopped before the head; 35 ms apart (pellets). Simulator, the
+  mix recorded (new marker dev_mixdump: mix.raw, front pair, float): 8 to 31 dB over the 60 ms before, louder on its side.
+- Hearing (mixer.cpp Muffle, asked by vr_lights.cpp's 0x1E0970): two poles, 18 kHz down to 450 Hz, up to 35% quieter; from 0.4 s after the blast (its bang is over by 0.6), held 0.3-1.2 s, open again over 1.2-3.2 s. All of it
+  within 2 m, none past 1.5 x the blast's radius (5 to 10 m). Everything heard, a partner's voice too. No ringing.
+- Undo: .claude/revert/2026-12-31-before-bullet-cracks (and delete src/game/bullet_by.cpp).
+
+## 2026-12-31: onslaught's enemies stumble; the game's own music through the waves
+- **Stumble** (onslaught alone): ons_ai.cpp Stumbles: the harm of the last 0.3 s past 28% of a full health (16% struck under 0.75 m, a leg; twice for the machine
+  gunner and the shield): off its balance 0.7 s: no firing, standing, pushed 0.45 to 0.8 m the way it was struck, dying away over 0.5 s, only with 1.2 m free and a
+  floor there; then the aim settles anew (0.3 s). Not again for 6 s. The push writes the character's place (+0xA0): the game's own hit reaction holds it still, the
+  mover (0x18D4B0) says walking (4) and it goes nowhere. An M16's 26 a round of 125: two quick ones do it, one doesn't. The look: ragdoll.cpp Stumbles, on the
+  composed bones: bone 1 about the feet 0.13, the waist 0.42, the head -0.22, the left arm out 0.75, the gun arm down 0.5 rad, up in 0.14 s, swinging back to nothing at
+  0.95. Off with the ragdoll option. dev_ons_nostumble. Co-op: the host's go to the partners as a hit reaction with the clip 0xE0 + the way in 16ths (coop_npcs.cpp;
+  not tried with two); one a partner's copy runs is seen on that copy alone.
+- **The streams' format** (.bks; found by its silence, 0C every 19 bytes, checked by each block running into the next, 0.8% off): 32000 Hz; a channel's pieces of
+  0x4000 by turns, left first; a piece 862 blocks of 19 bytes (then 6 over): two int16, the low 4 bits of the first the predictor (0 0, 240 0, 460 -208, 392 -220,
+  /256), of the second the shift; both are samples, then 30 of 4 bits, high first: ((n << (20 - shift)) + c0 p1 + c1 p2 + 128) >> 8. The table: 05000000 00400000
+  then 01, channels, tracks, 00, 0x2000, 0, and a track: u16 start, u16 length (in 2048s), u32 rate. In the .ssh (+0x0C); a level's Music.bks: in its leveldat.bin.
+- **Tracks** (level: seconds): 00: 9, 47; 01: 17, 47, 44, 89, 384 (one of 96 four times), 98; 03: 9, 74, 47, 82, 6; 04: 47, 133, 57, 27; 05: 86, 34, 47, 98; 06: 97, 47, 52, 43;
+  07: 47, 57; 08: 93, 55, 17, 47, 27, 80, 27, 139; FEMusic: 631 (the menu's rumble), 185, 134. The 47 is the same in every level.
+- **Music volume**: [0x2D45F0]+0x20160, 0 to 1 (SetMusicValue 0x119FE0: the value x 0.01; +0x2015C the sounds'). Ours follows it, 0 is off.
+- ons_music.inc ScoreTick: 15 tracks, three louder ones for every fifth wave (kScores: what they open with skipped, evened by their measured loudness); in 3 s after
+  the wave's sound, 0.15 + 0.6 x heat (the director's stress, counted here for this player) + 0.25 x the part of it dead: gain 0.25 to 1 of 0.62, a low pass from about 1.3 kHz
+  to open. Out in the director's rests, between waves, at the end and paused; another one after a lull. sound/music.cpp keeps it packed (at most 3.4 MB), undone as it
+  plays. Measured: about -26 dB in a quiet part against -11 to -15 for gunfire. dev_ons_nomusic. Checked by the logs and levels alone, not by ear.
+- Undo: .claude/revert/2026-12-31-before-stumble-music (and delete src/sound/music.cpp, src/game/ons_music.inc).
+
+## 2026-12-31: onslaught: snipers and rocketeers up high, Naszran Town's sniper sound, who's under the ground
+- Why they never fired: City Street, two of each: made 91 to 115 m off with no way to a view, and being "far" kinds never moved; 30 s, no shot.
+- **Nests** (ons_nests.inc): 12 looks a tick till 3 are known, then 4, at most 8 (one a tick after 5000 for nothing, till the player is 5 m on): a line down
+  (0x1DAFF0) 20 to 65 m from a player from 5 to 34 m over them; 2.6 m up or more; on toward the player by 0.9 m steps over the same ground to where head and
+  eyes see each other both ways; 0.4 m to stand on each side; a floor to a body too (0x1ADE70 down; a ledge that had none killed one the next frame; one that
+  dies within 2.5 s of being put there: that place left out). Then back up to 9 m, seven ways, to where no player sees: made there, out of sight, it
+  walks out by itself (the mover straight, 0x18D4B0's flag 1: no walking graph up there). Without one: only made with every player looking elsewhere.
+- St::Nest (ons_ai.cpp OnNest): out, two shots (a rocket: one) or a hit or 12 s, back, down 1.4-2.8 s (rocket 4-6.5) and loaded, out again. Nobody in sight
+  twice: "dry": put unseen at another nest, after 15 s (a wave's last two: 6) on the ground. On the ground and seeing nobody for 7 s: up to a nest.
+  Its error 0.45 -> 0.3 of the skill's. Measured on normal, the player still, 40 m: 5 of 6 hit. dev_ons_nonests; "onslaught nests", "spots", "under", "column x,y,z".
+- **The world's faces stop a line from the front alone**: one under a road saw and fired up through it. Sense now looks both ways where one is 1.5 m over the other.
+- **Under the ground** (River Road, their run of 00:01: three made at -434.8 4.9 86.0, 5 m under the street, the last one 73 s in a fight 7 m from the player): the graph has
+  points in the river's ditch and the culvert. Pit: a point with 60% of the graph within 18 m 2.8 m or more over it; BuriedAt: clear up 30 m, yet ground met first
+  from up there. None made at either; one that stays buried and unseen 4 s, falls with no floor, or is unseen in a pit 10 s goes elsewhere, the same one, as hurt.
+- SpotOnGraph starts from the graph's main part (the nearest point was joined to nothing at City Street's start: never a place found), and gives up on a side after 25.
+- **TRY AGAIN came up in another section** with no enemies (River Road played again: unit 4): a level loaded again starts from unit 2 and it counted on from there. The
+  section is the unit: straight to it.
+- **Sounds**: a sniper's shot by an AI is "Snpr0" (24 kHz, 1.63 s) in Stg_0001\AIWpns.awd of levels 5 to 8 alone; the others had none. Played from level_05's through PlayHost
+  (0x1DB860's override; full to 30 m), its round by the head "SnprIn0-2" of level_05\Level.awd (the game's own "Sniper In").
+- By kind: one rifleman in three stays 9 m further off and trades fire from cover; the machine gunner sets up at 27 m and never pushes; shotgunners lie in wait more; commandos go round
+  more, elites push more. The last two of a wave come all the same.
+- Tried on the PC, a sniper and a rocketeer in nine arenas (0/1 City Street, 1/3 River Road, 3/1, 4/1, 4/3, 5/1, 5/5, 6/1, 7/1): high places in 0/1, 1/3, 4/3, 5/1 (10 m over the street), 6/1, 7/1; none
+  in the few seconds looked at 4/1 and 5/5 (indoor, narrow): on the ground there; 3/1's run broke off. One shot off its nest by the player's M16. The mission started again: unit 3, 33 spawners.
+- The search's cost: 0.05 to 0.3 ms a tick on a PC, now stopped at 0.15 between looks and one way back a frame (it was up to 3 ms in one; worst since 0.7 to 1.1). Not measured on a Quest.
+- **An agent's play on the headset** (Quarry, Prison Yard; q1231play): 72 fps, no stumbling over the frame rate. Found: the wave music went out in the director's rests with the heat at 100: now a rest
+  counts only under 35, 10 s of music at least. A drawn gun's first frame had the bones of the one before it, its mesh stretched over them, 18 cm off (M16, 4 of 4): FirstPose (vr_gun.cpp): its own pose, kept from
+  the last time it was out (a second before at least), for 9 ms. dev_no_firstpose. Not seen in a headset yet; the first time a gun's out there's none to use.
+  Left open: two-handed aim has no limit on the angle between the hands; a riot shield in the Quarry stuck 5 times 47 to 57 m off; a held card stays on the gun as it's drawn; a gun's way back
+  from a wall up to 10 cm in a frame.
+- Undo: .claude/revert/2026-12-31-before-sniper-nests (and delete src/game/ons_nests.inc).
+
+## 2026-12-31: onslaught: the DUAL WIELD card, an smg in each hand
+- cDual (one wave, rank 8). vr_dual.cpp: the left gun's trigger, clip, shots. ons_cards.inc DualTick: an smg in hand is doubled; one in the other slot is brought up; else a silenced one of this
+  level's (SMG SM3 MP1 P90) in the other slot's place, that gun given again after the wave (default rounds). The left is there while an smg's held, no grenade, not stowed, the flap down.
+- **Its shot is the game's**: 0x1DBD50 (stdcall: the gun, weapon +0xF4) called once more from the held weapon's tick (0x1EEFD0), which is what takes the round. Read
+  in the recompiled code: with [[0x2D19B8]+4] not 0 it leaves out 0x1DBE37..0x1DBF4F, the first person's flash at the right gun. VrAimLeft sends VrGunMap/VrGunAim/VrAimShot by the left hand.
+  Time between shots: [weapon +0xEC] +0x20. The player's recoil kick (+0x4C4) put back after it. The flash: 0x169960 at the left muzzle, as a partner's (coop_shots.cpp); none silenced, as the right's.
+- Its sound: one shot's share of the fire loop off the disc, in turn: bg1_smgLF, sm3LF, mp1LF, p90LF, with "sLF" for the silencer (found by listing the guns' sound files' names); sound::CueShot.
+- Drawn: vulkan.cpp Draw sends the gun (and our stock) again with EyeMatrix's arm 2 (VrDualPose: the grip's place mirrored in the gun's middle) and VrPoseDual's bones (its own bolt).
+  The left hand: the right one's bones mirrored (MirrorHand; the arms' mesh is its own mirror in x). A second dot: ret2 in the overlay's constants.
+- Silver and endless, both (the user: "no reload confusion"): KeepAmmo and OnslaughtSilver while VrDualOn; DualLoaded (vr_reload.cpp) shuts and fills a gun caught mid-reload; A and X do nothing. (First made with a reload, A / X and the chest: a copy in the undo folder, vr_dual_reload.)
+- The MP5s' stocks go in (VrShortStock): MP1's bone 87 is the whole stock, found in a dev_dumpgun of its mesh (pad -0.326..-0.281, rods to -0.113; the receiver's back -0.137): 0.143 on along z.
+- Not done: partners see one gun (they get both guns' shots); no spent cases from the left. Protocol 26 (a card more in the deck's numbers).
+- Dev: "onslaught dual [bits]" (1 left trigger). Checked on the PC in the simulator: SMG, SM3, MP1, P90 seen; the gun back.
+
+## 2026-12-31 (late): the elbows after a restart, GHOST, silver, the music (built; uncommitted; undo: .claude/revert/2026-12-31-elbows-ghost)
+- Elbows: the user's run started 3 min after the headset booted: xrLocateBodyJointsFB and the height both XR_ERROR_RUNTIME_FAILURE
+  (calibration 3 = invalid) for 447 s, 6 trackers, each made 14 ms after the last went; live as the Meta menu closed. Every earlier
+  log on a headset long awake: live within 24 ms. Why it's stuck isn't known. Now: made 1.5 s after focus, a 4 s rest before each
+  next one, every other try without high fidelity, every third with xrResetBodyTrackingCalibrationMETA, no end to tries; lost for 8 s
+  in play: begun again. The log says which try did it ("xr: body live ... try N, high, reset"). Sure cure meanwhile: Meta menu open, shut.
+- GHOST (ons_ai.cpp Known, OnHunt, OnNest, OnWait, Sense): only sight and hearing were cut; those who saw none still walked to the
+  nearest player's true place and one's sight was told to all. Now none of that for a body with GHOST: they go round places they can reach, 9-35 m
+  from it, 16 s each; a shot heard to 4 m x HearScale (was 9), its place and a hit's 9 m off; a perch guesses within 14 m every 5 s.
+- Silver: the pouch, drops and chest magazines drawn inside the gun's draw took its constants: theirs are `dcp` now.
+- Music: kScoreMost 0.46 (was 0.62).
+  Checked on the PC (Loading Bay's start, 6 enemies, standing still): without it they close to 15-20 m and hit from about 25 s on;
+  with it none hit in 40 s, 13-50 m off. The elbows can't be checked on the PC: a restarted headset only.
+- The user's run after a restart (2026-12-31 23:48, a minute after boot): the elbows live at once, try 1, so the first tracker 1.5 s after
+  focus was enough; the retries weren't needed.
+- One-wave cards (Brief(): GHOST, SILVER, ONE SHOT, GOD MODE, DUAL WIELD, JOINT ACCOUNT) go to the flap as the lasting ones do (g_brief, shown
+  in the first free place, over the last two with none free) and the pouch shuts 1.5 s later; they take none of the three places and make no
+  hands. Music: kScoreMost 0.33. Undo: .claude/revert/2027-01-01-brief-cards.
+
+## 2027-01-01: cards for 1 to 4 waves, our M67s in the grenade crate (built; uncommitted; undo: .claude/revert/2027-01-01-card-waves-grenades)
+- Cards: kDeck's waves kAny (every one that had the default 4, and VEST, QUICK HANDS, HARD KNUCKLES, PICKPOCKET, which were for good) is drawn by
+  WavesOf as it's dealt: 40/30/20/10% for 1 to 4 (4000 deals: 40/31/19/9). Set ones as they were: GHOST, SILVER, ONE SHOT, GOD MODE, DUAL WIELD,
+  JOINT ACCOUNT and the bad ones 1, SILVER STORM 6, BODY ARMOR till spent, SECOND LIFE and COPYCAT at once. Deal::waves holds it; the drawback lasts as long.
+  A random one for 1 wave still takes one of the three places and counts for hands (Keeps() goes by the card, not the number).
+  Shown by a stamp in the card's corner (cards.png 760,1574, 80 x 80 each), on the flap what's left (WavesLeft). Dev: "onslaught eat <card>,<drawback>,<waves>".
+- The silvery grenades weren't the SILVER card's: the game's pickup 4BP1_HGR_AMO is a FRAG crate with three plain grey grenades. Its mesh (dev_dumpworld beside
+  the weapon box): stride 24, 418 vertices (10032 bytes), 652 strip indices; the grenades are the vertices from 224 on. vulkan.cpp draws it without them and
+  VrM67Crate's four M67s (two in it, two on its lid) with their own texture. Dev: "onslaught box nades" stands the player at it.
+
+## 2027-01-02: spent cards woken by a match (built; uncommitted; undo: .claude/revert/2027-01-02-card-wake)
+- Why: cards are dealt after every even wave, so those of 1 and 2 waves were gone before the next deal and the three-card hands hardly ever came.
+- ons_cards.inc: Kept::spent, a card run out (CardsWave), does nothing, kept till the next deal's pick. Links(): only those with random waves and a suit
+  (not GHOST, SILVER, SILVER STORM, ONE SHOT, GOD MODE, DUAL WIELD, BODY ARMOR, SECOND LIFE, DEAD MAN'S HAND...). Match(): the same suit or rank. Eat() drops the
+  spent that don't match, wakes those that do for the new one's waves, adds them to one still on (kWavesMost 8); drawbacks go along. Lost life: all gone.
+- The draw: when neither would match by luck, the second card looks for one that does, half the time, its rarity as drawn. By luck alone about a third of
+  deals had a match (simulated). "onslaught deals <n>" says how many have one with the flap as it is.
+- Look: dark slats and SPENT, rank, suit and drawback left clear; a gold edge round matching ones (CardsLook::gold), stamps 5 to 8: cards.png is 1120 x 4312 now.
+
+## 2027-01-01: the elbow lifted by the hand's turn, without body tracking (built; uncommitted; undo: .claude/revert/2027-01-01-elbow-lift)
+- SteamVR/OpenXR 2.19.7 offers no XR_FB_body_tracking (the user's log): on PCVR VrPoseArms always guesses the elbow, and the guess only went down, out or in.
+- vr_gun.cpp ElbowLift(): the thumb's turn round the hand's own line from thumb up (local space), 50 to 130 degrees inward, 25 to 90 with the forearm across
+  the chest; the pole then blends to out and up. Nothing kept between frames. A tracked elbow still takes the arm over, so the Quest has it only till tracking starts.
+- Seen on the PC (dev_elbowlog, which now gives the lift and the elbow's place): looking at the pouch, the elbow 10 cm out and 6 above the shoulder; thumb up, as before.
+
+## 2027-01-01: onslaught: DUAL WIELD's left gun made the game's own (undo: .claude/revert/2027-01-01-dual-fix)
+- The [[0x2D19B8]+4] flag set round the left's shot skipped 0x1DBE37..0x1DBF4F of 0x1DBD50, which is the shot's SOUND too (0x1DBE46 -> 0x1502A0 -> 0x14CC10 and 0x14C9E0, two voices a shot,
+  seen with a probe on 0xBC860 and dev_dumpsound), not only the flash. The flag's no longer set: the left's sound is the game's, shot by shot. CueShot and the chopped bg1_ loops are gone.
+- The flash: a sprite object at [0x2D1990]+0x4E1F0 (0xD0 bytes: 6 corners of 0x20, +0xC0 its roll, +0xC4 the gun's entry, +0xC8 which picture, +0xC9 frames since the shot, 3 over). Started by 0x159CD0
+  (esi it, edi the entry), a frame on by 0x15E6C0 (ecx), drawn by 0x16B1E0 (esi; its one caller 0x178CE6). vr_dual.cpp keeps a second one and runs all three for it, drawn with VrAimLeft on.
+- The shot's effect (0x169960 from 0x1DBE8E / 0x1DBF4A, locator 5) is left out for the left: on the right it isn't seen in the headset, at the left muzzle it was a glow 10 cm ahead.
+- Its pace: the uzi's wait is 0.04 s but the right really fires every 0.068 (31 shots in 2.1 s; the left did 51). The left takes the right's measured pace (VrDualRightShot), 0.068 s at least till then.
+- Its way: each barrel is 0.00 degrees off its own controller. (A turn of the left onto the right's way, up to 30 degrees apart, own by 60, was tried the same day and taken out: user: "the left SMG didn't track the controller anymore and when it fired, it went wild".)
+- Its little finger (user: "the pinky was messed up", a long spike with the gun turned over): the SMG rig's left little finger is bones 48 and 51 that share no skin (51: 59 vertices), so FindFingers' chain stops at 48 and
+  MirrorHand left 51 where the game had it. MirrorHand now lays every bone up to the third of each finger, those past the chain by the right's mirrored, moved on as far as the one before (undo: .claude/revert/2027-01-01-dual-track).
+- Measured firing ("onslaught dual" now has the kick in it): the right climbs 2.3..6.6 degrees, the left 1.2..3.4, neither moves the other; shots off the drawn barrel 3.2 degrees on average right, 2.0 left (uzi).
+
+## 2027-01-01: steady guns (undo: .claude/revert/2027-01-01-steady)
+- native/xr.cpp SteadyHands, once a frame in ReadControls: each hand's pose follows the controller's, cutoff = (rest Hz + growth x error squared), error in degrees (4 mm of place = 1). LOW 1.6 + 45 e2, HIGH 0.7 + 18 e2,
+  x 0.55 with both hands on the gun. Going by the error, not the speed, it lets a quick move through at once (blackVR's AIM SMOOTHING is a One Euro filter by speed; only the idea is theirs).
+- xr::Hands gives the steadied pose, so the drawn gun, its dot, its shots and the reload's reaches all agree. vr_gun.cpp sets the level each game frame: 0 with the gun away, the off hand only on the gun or with its own (DUAL WIELD).
+- Measured (console: steady <level> <tremble degrees>; 0.4 deg, 1.25 Hz and 8.3 Hz): 5.9 deg/s in, LOW 2.1, HIGH 1.5, both hands 0.9; never more than 0.33 deg behind, in sweeps of 20 and 100 deg/s too.
+- Option vr_steady (0, 1, 2; 2 at first), VR SETTINGS, COMFORT, STEADY GUNS.

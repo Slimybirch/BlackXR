@@ -60,6 +60,11 @@ struct Instance {
     float extra[4];  // the sun on it 0..1, a seed, a mark's kind (1 lead on steel, 2 a hole)
 };
 constexpr int kMaxInstances = 640;
+// onslaught's weapon box: two ammo crates under one with a lid (0 shut .. 1 open); null: away. Game thread
+struct BoxLook { float at[3], yaw, lid; };
+void BoxShow(X86Context& ctx, const BoxLook* look);
+bool BoxShown();  // (any thread)
+void BoxAway();
 bool Drawing();
 int DrawList(Instance* out, uint8_t* mesh, int max);  // sorted by mesh
 

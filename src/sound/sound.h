@@ -83,6 +83,7 @@ struct Voice {
     std::deque<Packet> packets;
     // levels
     float volume = 1;
+    uint64_t began = 0;   // steady clock ms, a buffer's Play
     bool hushed = false;  // played unheard (onslaught's start: the mission's radio talk, buffers.cpp)
     bool placed = false;    // a host voice at a place in the world: p kept to it as the player moves (host_voice.cpp Ears)
     float world[3] = {};

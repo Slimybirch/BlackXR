@@ -86,7 +86,7 @@ constexpr float kSmoothMs = 25;  // the tags (their target already goes evenly)
 constexpr float kSnap = 5;  // world units: farther in a step is a jump, not a move
 
 constexpr uint32_t kMagic = 0x4F434B42;  // "BKCO"
-constexpr uint16_t kProtocol = 20;  // (19: onslaught's score in the state; 20: enemies run by the nearest player's copy)
+constexpr uint16_t kProtocol = 26;  // (26: the dual wield card, the bits after it moved; 25: onslaught's co-op cards; 24: twenty more cards, 64 bits of them, and the host's wave count; 23: the bad cards' bits; 22: onslaught's buff cards; 21: onslaught's weapon box, cards and getting a partner up; 19: onslaught's score in the state; 20: enemies run by the nearest player's copy)
 enum Type : uint8_t { kHello = 1, kWelcome, kState, kBye, kShots, kWorldEvents, kNpcSnap, kDiscover, kOffer, kMissionSync, kRoster, kFull,
                     kVrAim, kVrBody, kNpcOwn, kVoice };  // kVrAim on: blackquest; kNpcOwn: a joining copy's of the enemies it runs
 
@@ -130,6 +130,7 @@ struct State {
     // onslaught (user 2026-12-10): the mode, the host's wave, its enemies left and game over; each copy's lives out
     uint8_t onslaught, ons_wave, ons_left, ons_over, ons_out;
     uint32_t ons_score, ons_kills;  // the host's team score and kills (user 2026-12-10)
+    onslaught::Net ons;             // the rest of it (2026-12-29)
     uint32_t mission_token;
     uint16_t mission_ack;
     float view[4][3];  // right, up, forward, eye
@@ -542,6 +543,8 @@ void Sample(State& s, uint64_t now) {
         s.ons_over = onslaught::OverBits(), s.ons_out = onslaught::Active() && lives == 0 ? 1 : 0;
         int score = 0, kills = 0;
         onslaught::Status2(score, kills);
+        onslaught::FillNet(s.ons);
+        s.ons.hp = LocalHealthByte();
         s.ons_score = uint32_t(std::max(0, score)), s.ons_kills = uint32_t(std::max(0, kills));
     }
     s.in_level = s.mission_ready && Live();
@@ -1178,6 +1181,8 @@ bool PartnerWeapon(uint32_t& lo, uint32_t& hi) {
     return true;
 }
 bool PartnerHand(int hand, float at[3], float fwd[3], float up[3]) {
+    static const bool none = std::filesystem::exists(app::ExeDir() / "dev_coop_nohands");  // tests: a partner not in vr
+    if (none) return false;
     if (!g_remote.in_level || hand < 0 || hand > 1 || !(g_remote_body.hands & (1 << hand))) return false;
     if (NowMs() - CurrentParticipant().state_at > 500) return false;  // not heard of late: the game's own pose
     const VrBody& b = CurrentParticipant().shown_body;
@@ -1273,6 +1278,22 @@ bool OnslaughtHostScore(int& score, int& kills) {
     if (!h.onslaught) return false;
     score = int(std::min<uint32_t>(h.ons_score, 99999999)), kills = int(std::min<uint32_t>(h.ons_kills, 99999));
     return true;
+}
+// a partner's own of it: false: not heard, or not in it. session: who it is, the same on every copy
+bool OnslaughtNet(int player, onslaught::Net& out, uint32_t& session) {
+    if (!Connected(player)) return false;
+    const Participant& p = g_players[player];
+    if (NowMs() - p.last_rx > kTimeoutMs || !p.remote.onslaught) return false;
+    out = p.remote.ons, session = p.session;
+    return true;
+}
+uint32_t OwnSession() { return g_session; }
+// a partner down in this level: where it lies
+bool PartnerFallen(int player, float out[3]) {
+    PartnerScope scope(player);
+    if (!Connected(player) || !PartnerInLevel() || !g_remote.down) return false;
+    std::memcpy(out, g_remote.feet, 12);
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 // every partner heard in onslaught is out of lives (one not in it, or not heard, keeps nothing going)
 bool OnslaughtPartnersOut() {
@@ -1744,7 +1765,7 @@ void GatherTags() {
     static float shown[kMaxPlayers][3]{};
     static uint64_t shown_at[kMaxPlayers]{};
     uint64_t now = NowMs();
-    if (g_net && world && Live())
+    if (g_net && world && Live() && !onslaught::Shared(onslaught::kEventBit + onslaught::eRadio))  // (RADIO SILENCE)
         for (int i = 0; i < kMaxPlayers; i++) {
             if (i == g_local_player || !g_players[i].have) continue;
             PartnerScope scope(i);

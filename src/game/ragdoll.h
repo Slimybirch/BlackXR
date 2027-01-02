@@ -18,6 +18,11 @@ void Start(X86Context& ctx, uint32_t ch);
 void Release(uint32_t ch);
 // coop_npcs.cpp, the blast 0x1DF830 (ecx the victim; [esp+0xC] damage, [esp+0x10] &centre), living or dead
 void Blast(uint32_t ch, uint32_t centre, float dmg);
+// a living one thrown off its balance and catching itself (onslaught's alone: ons_ai.cpp, coop_npcs.cpp for a partner's):
+// its body leans the way it was struck, the arms fly out, and it comes back up over kStumbleMs. way: across the ground
+constexpr float kStumbleMs = 950;
+void Stumble(uint32_t ch, const float way[3]);
+bool LastHit(uint32_t ch, float way[3], float& up);  // what last hit it, within 0.4 s: its way, and how far over the feet
 // coop_shots.cpp, the player's bullet 0x1DB7B0 after the aim (ecx &origin, [esp+8] &dir, [esp+0xC] range)
 void Shot(X86Context& ctx);
 // coop_world.cpp, the logic tick 0x1E7FF0 after the game (after the characters' update, before the draw)

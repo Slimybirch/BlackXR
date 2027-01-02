@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <string>
 
+#include "game/onslaught.h"
 #include "game/range.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -59,7 +60,7 @@ void Word(X86Context& ctx, const std::string& s, float x, float y) {
     std::memcpy(HostPtr(f), HostPtr(g_tframe), 0x40);
     std::memcpy(HostPtr(t), HostPtr(g_text), 0x40);
     G<float>(f) = x, G<float>(f + 4) = y;
-    G<float>(f + 8) *= 0.5f, G<float>(f + 12) *= 0.5f;  // (user: half the size it was)
+    G<float>(f + 8) *= 0.46f, G<float>(f + 12) *= 1.35f;  // (user: half the size it was; 2026-12-29 too flat: taller)
     G<float>(f + 0x10) = 0.85f, G<float>(f + 0x14) = 0.85f, G<float>(f + 0x18) = 0.85f, G<float>(f + 0x1C) = 1;
     W32(t + 4, Wide(s));
     CallGuest(ctx, 0xD8B80, {f, t});
@@ -139,7 +140,7 @@ X86_FUNC(sub_000D84B0) {
     if (frame_mark == g_health_calls) return;  // (once a frame)
     frame_mark = g_health_calls;
     int score, cash, lives, wave, waves, enemies;
-    if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies)) return;
+    if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies) || game::VrHudWorn()) return;  // (worn: on the pouch's flap)
     const int place = game::HudPlace(ctx, 0);
     Word(ctx, "WAVE", 506, 98);
     Number(ctx, base, wave, 572, 95);
@@ -156,7 +157,16 @@ float HudItemAnchorY();
 }
 X86_EXTERN_FUNC(__imp__sub_000D8D90);
 X86_FUNC(sub_000D8D90) {
+    // (BODY ARMOR on: the bar blue till it's spent, user 2026-12-29; its colour: the first argument's frame, +0x10 r g b a)
+    const uint32_t frame = R32(ctx.esp + 4);
+    const bool blue = frame && onslaught::Armor() > 0;
+    float was[3];
+    if (blue) {
+        static constexpr float kBlue[3] = {0.16f, 0.45f, 1.0f};
+        std::memcpy(was, HostPtr(frame + 0x10), 12), std::memcpy(HostPtr(frame + 0x10), kBlue, 12);
+    }
     __imp__sub_000D8D90(ctx, base);
+    if (blue) std::memcpy(HostPtr(frame + 0x10), was, 12);
     static uint64_t last = 0;
     const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -169,7 +179,7 @@ X86_FUNC(sub_000D8D90) {
     g_health_calls++;
     g_score_due = true;
     int score, cash, lives, wave, waves, enemies;
-    if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies)) return;
+    if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies) || game::VrHudWorn()) return;  // (worn: on the pouch's flap)
     const int place = game::HudPlace(ctx, 0);
     Word(ctx, "LIVES", 36, 98);
     Number(ctx, base, lives, 96, 95);
@@ -183,10 +193,10 @@ X86_FUNC(sub_001355B0) {
     if (!g_score_due) return;
     g_score_due = false;
     int score, cash, lives, wave, waves, enemies;
-    if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies)) return;
+    if (!game::OnslaughtGameFont() || !game::OnslaughtHudLines(score, cash, lives, wave, waves, enemies) || game::VrHudWorn()) return;  // (worn: on the pouch's flap)
     // (user 2026-12-27: the cash off the hud, the store has it; the score alone in the middle, 320, however many digits)
     constexpr float kGap = 42, kDigit = 6;  // from the word to its number, a digit's width at this size
     const float x = 320 - (kGap + kDigit * float(std::to_string(score).size())) * 0.5f;
-    Word(ctx, "SCORE", x, 20);
+    Word(ctx, "SCORE", x, 18.4f);
     Number(ctx, base, score, x + kGap, 18, 0.5f);
 }

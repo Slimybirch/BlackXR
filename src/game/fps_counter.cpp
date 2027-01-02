@@ -11,6 +11,7 @@
 #include "common/options.h"
 #include "game/flash.h"
 #include "game/layout.h"
+#include "game/onslaught.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
 
@@ -140,7 +141,7 @@ void DrawOverlay(X86Context& ctx, uint8_t*) {
     const TitlePage* title = CurrentTitlePage();
     std::optional<float> slide = title ? LegendSlide(*title) : std::nullopt;
     bool watermark = slide.has_value();
-    bool esp = game::Opt().esp;
+    bool esp = game::Opt().esp || onslaught::Fx(onslaught::cRadar);
     if (!(fps || watermark || esp) || !font || !(h > 0)) return;
     View view{h / 480, w / h / game::Aspect()};
     float& width = G<float>(font + kFontScale);

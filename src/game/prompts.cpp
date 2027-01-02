@@ -27,6 +27,8 @@ using namespace kernel;
 namespace game {
 uint32_t OptionsText(uint32_t id);  // options_menu.cpp
 uint32_t MenuText(uint32_t id);     // exit_menu.cpp
+uint32_t CheckpointText(uint32_t id);  // load_checkpoint.cpp
+uint32_t MissionText(uint32_t id);  // checkpoints.cpp
 uint32_t SaveName(uint32_t id);  // save_name.cpp
 bool Translated();  // language.cpp
 const char* IndonesianString(uint32_t id);  // language.cpp
@@ -228,6 +230,14 @@ X86_FUNC(sub_001F3A80) {
         ctx.eax = text;
         return;
     }
+    if (uint32_t text = game::CheckpointText(id)) {
+        ctx.eax = text;
+        return;
+    }
+    if (uint32_t text = game::MissionText(id)) {
+        ctx.eax = text;
+        return;
+    }
     // the save's name, in no language's words
     if (uint32_t name = game::SaveName(id)) {
         ctx.eax = name;
@@ -270,6 +280,24 @@ X86_FUNC(sub_001F3A80) {
     if (it->second) ctx.eax = it->second;
 }
 
+// onslaught's end page (MissionFailed): its greyed "Continue" has the run's numbers, midway between the title (y -160) and
+// RESTART (-63.8), smaller: at its own place (-88.8) the bar on RESTART ran into it
+void EndLine() {
+    if (!onslaught::EndPage()) return;
+    for (uint32_t main = flash::FirstChild(flash::Level(flash::kMenuLevel)); main; main = R32(main + flash::kClipNext)) {
+        if (!flash::IsClip(main) || !R32(main + flash::kClipName) || strcasecmp(flash::Name(main), "Main") != 0) continue;
+        for (uint32_t c = flash::FirstChild(main); c; c = R32(c + flash::kClipNext)) {
+            if (!flash::IsClip(c) || !R32(c + flash::kClipName) || strcasecmp(flash::Name(c), "Continue") != 0) continue;
+            // (its two looks inside it, not itself: one placed no longer fades in with the page)
+            for (uint32_t k = flash::FirstChild(c); k; k = R32(k + flash::kClipNext)) {
+                G<float>(k + flash::kClipY) = -23.0f;
+                G<float>(k + flash::kClipScaleX) = G<float>(k + flash::kClipScaleY) = 0.78f;
+                W32(k + flash::kClipFlags, R32(k + flash::kClipFlags) | flash::kClipPlaced);
+            }
+        }
+    }
+}
+
 // the front end's tick, before the Flash player runs
 void MenuPrompts(X86Context& ctx, uint8_t*) {
     static int was = -1;
@@ -287,6 +315,7 @@ void MenuPrompts(X86Context& ctx, uint8_t*) {
     // the pad's icons go on the touch screen too, its texts say the touch; and in the headset (its texts say the
     // controller's buttons, plain: user 2026-11-27)
     Prompts(flash::Level(flash::kMenuLevel), keyboard || touch || xr::Active(), 0);
+    EndLine();
     static uint32_t glyphs[4];
     static uint32_t keys;
     if (!keys && (keys = mem::AllocSystem(4 * kKeySize)))

@@ -36,6 +36,8 @@ void WindowPixels(int& w, int& h);
 namespace dynres {
 uint32_t Percent();  // the render resolution in use, percent of the screen's: RENDER RESOLUTION's while it is off
 void Frame();        // vulkan thread, each present
+bool OnBattery();    // the Quest 3 or 3S runs on its battery: a tenth lower
+void PowerPoll();    // main thread, often
 bool On();           // it's following the frame rate (DYNAMIC RESOLUTION, or in vr DYNAMIC RESOLUTION)
 }  // namespace dynres
 

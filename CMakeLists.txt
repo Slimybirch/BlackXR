@@ -214,9 +214,53 @@ add_custom_command(OUTPUT ${METAL_HITS}
                    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/metal_hits.bin ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
                    COMMENT "Embedding the steel targets' clips")
 
+# a buff card eaten (src/game/vr_cards.cpp), assets_audio/card_eat.bin made by tools/make_card_eat.py
+set(CARD_EAT ${CMAKE_CURRENT_BINARY_DIR}/game/card_eat.h)
+add_custom_command(OUTPUT ${CARD_EAT}
+                   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                           ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/card_eat.bin ${CARD_EAT} kCardEat
+                   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/card_eat.bin ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                   COMMENT "Embedding the eaten card's sound")
+# and one taken out of the pouch
+set(CARD_TAKE ${CMAKE_CURRENT_BINARY_DIR}/game/card_take.h)
+add_custom_command(OUTPUT ${CARD_TAKE}
+                   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                           ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/card_take.bin ${CARD_TAKE} kCardTake
+                   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/card_take.bin ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                   COMMENT "Embedding the taken card's sound")
+# and its flap lifted
+set(FLAP_LIFT ${CMAKE_CURRENT_BINARY_DIR}/game/flap_lift.h)
+add_custom_command(OUTPUT ${FLAP_LIFT}
+                   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                           ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/flap_lift.bin ${FLAP_LIFT} kFlapLift
+                   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/flap_lift.bin ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                   COMMENT "Embedding the lifted flap's sound")
+
+# onslaught's weapon box (src/game/vr_magsound.cpp): a hand on it, its lid's creak, squeak and slam
+set(BOX_SOUNDS)
+foreach(clip touch:Touch creak:Creak squeak:Squeak slam:Slam)
+    string(REPLACE ":" ";" clip ${clip})
+    list(GET clip 0 file)
+    list(GET clip 1 name)
+    set(header ${CMAKE_CURRENT_BINARY_DIR}/game/box_${file}.h)
+    set(bin ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/box_${file}.bin)
+    add_custom_command(OUTPUT ${header}
+                       COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py ${bin} ${header} kBox${name}
+                       DEPENDS ${bin} ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                       COMMENT "Embedding the weapon box's sound: ${file}")
+    list(APPEND BOX_SOUNDS ${header})
+endforeach()
+# and a wave starting
+set(WAVE_START ${CMAKE_CURRENT_BINARY_DIR}/game/wave_start.h)
+add_custom_command(OUTPUT ${WAVE_START}
+                   COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                           ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/wave_start.bin ${WAVE_START} kWaveStart
+                   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets_audio/wave_start.bin ${CMAKE_CURRENT_SOURCE_DIR}/tools/embed_bin.py
+                   COMMENT "Embedding the wave's sound")
+
 # on-device: the same sources and settings as a static library, main_host, in place of libmain.so
 set(HOST_LIST ${RUNTIME_SOURCES} ${GAME_HOST_SOURCES} ${ANDROID_SOURCES} ${GEN_SOURCES} ${IMGUI_SOURCES}
-    ${CMAKE_CURRENT_BINARY_DIR}/image_sha1.cpp ${VR_STOCKS} ${RANGE_MODELS} ${VR_TOTEST} ${DISTANT_SHOTS} ${METAL_HITS} ${ROOM_ASSETS})
+    ${CMAKE_CURRENT_BINARY_DIR}/image_sha1.cpp ${VR_STOCKS} ${RANGE_MODELS} ${VR_TOTEST} ${DISTANT_SHOTS} ${METAL_HITS} ${CARD_EAT} ${CARD_TAKE} ${FLAP_LIFT} ${BOX_SOUNDS} ${WAVE_START} ${ROOM_ASSETS})
 if(BLACKQUEST_ONDEVICE)
     set(HOST_TARGET main_host)
     add_library(${HOST_TARGET} STATIC ${HOST_LIST})

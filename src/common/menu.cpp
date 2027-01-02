@@ -1,4 +1,5 @@
 // the cheats panel, on the touch controls' gear button or F10
+#include <array>
 #include <filesystem>
 #include <algorithm>
 #include <atomic>
@@ -26,6 +27,7 @@
 #include "common/options.h"
 #include "common/translations.h"
 #include "d3d/stereo.h"
+#include "game/onslaught.h"
 #include "game/coop_voice.h"
 #include "game/weapons.h"
 #include "xr.h"
@@ -64,7 +66,7 @@ void StepStickMode(int step);
 
 // native/dynamic_resolution.cpp: the render resolution in use, percent of the screen's
 namespace dynres {
-uint32_t Percent();
+uint32_t Percent(); bool OnBattery();
 }  // namespace dynres
 
 // native/update.cpp: the activity asks GitHub for a newer release and says what it found
@@ -80,6 +82,7 @@ void VrCoopBelowPanel(float em);  // vr_coop.cpp: under the title menu's CO-OP p
 bool VrCoopBelow();               // vr_body.cpp: that page is up
 // vr_coop.cpp: the title menu's CO-OP page, a row's value (row: kCoopStatus on), acted on when step isn't 0
 void CoopRow(int row, int step, bool confirm, char (&text)[64]);
+bool CoopOnslaught();  // its MODE is ONSLAUGHT
 bool VrSilencerGive();     // vr_silencer.cpp: a silencer laid on the ground ahead (the test button)
 int VrSilencerWhere();     // 0 none, 1 on the ground, 2 in the inventory
 }
@@ -286,11 +289,11 @@ enum RowId { kRenderResolution, kMaxFps, kVsync, kFpsCounter, kAniso, kReloadBlu
              kFog, kAntiAliasing, kHdr, kEsp, kAimbot, kTouchStick, kDynamicRes, kDynamicTarget, kDynamicMin,
              kDynamicMax, kDynamicHold, kAutoUpdate, kVrTurn, kVrGrip, kVrReload, kVrTotest, kVrGunstock, kVrGunAngle,
              kVrStockHeight, kVrTurnSpeed, kVrViewHeight, kVrHdTextures, kVrVignette, kVrSeated,
-             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrShake, kVrRagdoll, kVrAkMirror, kVrElbows, kVrMic, kVrVoiceVolume, kVrPause, kVrLighting, kVrSharpening, kMenuVideos,
+             kVrCalibrate, kVrRefresh, kVrDumpTextures, kVrReticle, kVrWristHud, kVrWallPull, kVrSetup, kVrGiveSilencer, kVrArms, kVrDynamicRes, kVrShake, kVrSteady, kVrRagdoll, kVrAkMirror, kVrElbows, kVrMic, kVrVoiceVolume, kVrPause, kVrLighting, kVrSharpening, kMenuVideos, kIntroFilm,
              // the title menu's CO-OP page (vr_coop.cpp CoopRow)
              kCoopStatus, kCoopName, kCoopKey, kCoopHost, kCoopShare, kCoopAddress, kCoopPaste, kCoopConnect,
              kCoopFind, kCoopPort, kCoopMission, kCoopStart, kCoopMode, kModeStandard, kModeOnslaught,
-             kOnsEasy, kOnsNormal, kOnsHard, kOnsBlackOps, kCoopConnection, kOnsSection, kOnsAi };
+             kOnsDifficulty, kOnsBest, kOnsGo, kOnsSpare, kCoopConnection, kOnsSpare2, kOnsAi, kOnsStart, kOnsWaves, kCoopWaves };
 
 using rows::Kind;
 using rows::Row;
@@ -350,6 +353,7 @@ constexpr Row kControllerRows[] = {
 constexpr Row kGeneralRows[] = {
     {Kind::Value, kLanguage, "LANGUAGE"},
     {Kind::Value, kSkipIntros, "SKIP INTROS"},
+    {Kind::Value, kIntroFilm, "INTRO FILM EVERY TIME"},  // (else a player's first run only)
     {Kind::Value, kAudioOutput, "AUDIO OUTPUT"},
     {Kind::Heading, -1, "UPDATES"},
     {Kind::Value, kCheckUpdates, "CHECK FOR UPDATES"},
@@ -364,6 +368,7 @@ constexpr Row kVrRows[] = {
     {Kind::Value, kVrVignette, "VIGNETTE WHILE MOVING"},
     {Kind::Value, kVrShake, "SCREEN SHAKE"},
     {Kind::Value, kNoRecoil, "RECOIL"},  // (was the cheats' NO RECOIL, the same setting)
+    {Kind::Value, kVrSteady, "STEADY GUNS"},
     {Kind::Value, kVrSeated, "SEATED MODE"},
     {Kind::Heading, -1, "HEIGHT"},
     {Kind::Value, kVrCalibrate, "STAND STRAIGHT AND PRESS"},
@@ -424,8 +429,9 @@ constexpr Row kCoopRows[] = {
     {Kind::Value, kCoopConnection, "CONNECTION"},
     {Kind::Value, kCoopHost, "HOST"},
     {Kind::Value, kCoopShare, "YOUR ADDRESS"},
+    {Kind::Value, kCoopMode, "MODE"},  // CO-OP CAMPAIGN or ONSLAUGHT, its pick under it (user 2026-12-29)
     {Kind::Value, kCoopMission, "MISSION"},
-    {Kind::Value, kCoopMode, "MODE"},
+    {Kind::Value, kCoopWaves, "DIFFICULTY"},  // (ONSLAUGHT: WAVES)
     {Kind::Value, kCoopStart, "START MISSION"},
     {Kind::Heading, -1, "JOIN"},
     {Kind::Value, kCoopAddress, "JOIN ADDRESS"},
@@ -443,8 +449,9 @@ constexpr Row kCoopCodeRows[] = {
     {Kind::Value, kCoopConnection, "CONNECTION"},
     {Kind::Value, kCoopHost, "HOST"},
     {Kind::Value, kCoopShare, "ROOM CODE"},
+    {Kind::Value, kCoopMode, "MODE"},  // CO-OP CAMPAIGN or ONSLAUGHT, its pick under it (user 2026-12-29)
     {Kind::Value, kCoopMission, "MISSION"},
-    {Kind::Value, kCoopMode, "MODE"},
+    {Kind::Value, kCoopWaves, "DIFFICULTY"},  // (ONSLAUGHT: WAVES)
     {Kind::Value, kCoopStart, "START MISSION"},
     {Kind::Heading, -1, "JOIN"},
     {Kind::Value, kCoopAddress, "JOIN CODE"},
@@ -456,19 +463,26 @@ constexpr Row kCoopCodeRows[] = {
     {Kind::Value, kCoopPort, "PORT"},
 };
 static_assert(std::size(kCoopRows) == std::size(kCoopCodeRows));
-// after a map is picked where ONSLAUGHT runs (user 2026-12-09: STANDARD MISSION or ONSLAUGHT), before its difficulty
-constexpr Row kModeRows[] = {
-    {Kind::Value, kModeStandard, "STANDARD MISSION"},
-    {Kind::Value, kModeOnslaught, "ONSLAUGHT (WIP)"},  // (user 2026-12-09: not working yet, said so)
-};
-// ONSLAUGHT's own difficulty page (user 2026-12-10): each difficulty with its waves, locked till the one before is won
+// and both as MODE's ONSLAUGHT has them
+constexpr auto OnslaughtRows(const Row (&from)[std::size(kCoopRows)]) {
+    std::array<Row, std::size(kCoopRows)> rows{};
+    for (size_t i = 0; i < rows.size(); i++) {
+        rows[i] = from[i];
+        if (rows[i].id == kCoopMission) rows[i].label = "ARENA";
+        if (rows[i].id == kCoopWaves) rows[i].label = "WAVES";
+        if (rows[i].id == kCoopStart) rows[i].label = "START ONSLAUGHT";
+    }
+    return rows;
+}
+constexpr auto kCoopOnsRows = OnslaughtRows(kCoopRows), kCoopCodeOnsRows = OnslaughtRows(kCoopCodeRows);
+// ONSLAUGHT's own difficulty page (user 2026-12-10), after its arena select: the arena is locked in there, and a button
+// that says what it does starts it (user 2026-12-29; it was an A on one of four difficulties)
 constexpr Row kOnsRows[] = {
-    {Kind::Value, kOnsSection, "SECTION"},  // (user 2026-12-16: where in the level, 1-3; mission 1 its start alone)
-    {Kind::Value, kOnsAi, "ENEMY AI"},      // (user 2026-12-22: the new brain or the old one, to compare)
-    {Kind::Value, kOnsEasy, "EASY"},
-    {Kind::Value, kOnsNormal, "NORMAL"},
-    {Kind::Value, kOnsHard, "HARD"},
-    {Kind::Value, kOnsBlackOps, "BLACK OPS"},
+    {Kind::Value, kOnsDifficulty, "DIFFICULTY"},  // (each locked till the one before is won)
+    {Kind::Value, kOnsBest, "YOUR BEST"},
+    {Kind::Value, kOnsWaves, "WAVES"},      // (user 2026-12-29: 5 to 25, whatever the difficulty)
+    {Kind::Value, kOnsStart, "FIRST WAVE"},  // (2026-12-29: 5 where it's been passed)
+    {Kind::Value, kOnsGo, "PRESS HERE TO START"},
 };
 // the title menu's CHEATS page: what can be set before a mission starts (user 2026-12-09)
 constexpr Row kTitleCheatRows[] = {
@@ -571,6 +585,7 @@ bool* ToggleFlag(Settings& s, int id) {
         case kFog: return &o.fog;
         case kHdr: return &o.hdr;
         case kSkipIntros: return &o.skip_intros;
+        case kIntroFilm: return &o.intro_film;
         case kInvertMouse: return &o.invert_mouse;
         case kHoldAim: return &o.hold_aim;
         case kInfiniteAmmo: return &o.infinite_ammo;
@@ -789,6 +804,14 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             if (step) o.no_recoil = !o.no_recoil;
             std::snprintf(text, sizeof(text), o.no_recoil ? "OFF" : "ON");
             return true;
+        case kVrSteady: {
+            // blackquest (user 2027-01-01): a still hand's tremble kept from the gun (native/xr.cpp SteadyHands)
+            constexpr const char* kLevels[] = {"OFF", "LOW", "HIGH"};
+            o.vr_steady = std::min(o.vr_steady, 2u);
+            if (step) o.vr_steady = (o.vr_steady + (step > 0 ? 1 : 2)) % 3;
+            std::snprintf(text, sizeof(text), "%s", kLevels[o.vr_steady]);
+            return true;
+        }
         case kVrShake:
             // blackquest: the game's shake of its camera (explosions, hits; hooks.cpp sub_00202080), none by default
             // (user 2026-12-26), or a little less than its own (user 2026-12-08)
@@ -842,7 +865,7 @@ bool StepCheatRow(int id, int step, char (&text)[64]) {
             // blackquest (user 2026-12-07: low fps in a big fight): the render resolution lowered while frames run late,
             // back up to RENDER RESOLUTION once they hold (native/dynamic_resolution.cpp), or kept as it is
             if (step) o.vr_dynamic_res = !o.vr_dynamic_res;
-            if (o.vr_dynamic_res) std::snprintf(text, sizeof(text), "ON (NOW %u%%)", dynres::Percent());
+            if (o.vr_dynamic_res) std::snprintf(text, sizeof(text), "ON (NOW %u%%%s)", dynres::Percent(), dynres::OnBattery() ? ", BATTERY" : "");
             else std::snprintf(text, sizeof(text), "OFF");
             return true;
         case kVrArms: {
@@ -1031,7 +1054,7 @@ bool g_row_confirm = false;  // rows::SetConfirm
 // steps the value first when step is not zero
 std::string RowText(int id, int step, Settings& s = Get()) {
     char text[64] = "";
-    if (id >= kCoopStatus && id <= kOnsAi) {
+    if (id >= kCoopStatus && id <= kCoopWaves) {
         ::game::CoopRow(id - kCoopStatus, step, std::exchange(g_row_confirm, false), text);
         return text;
     }
@@ -1061,7 +1084,7 @@ constexpr int kKeyboardPage = 3;
 constexpr int kCheatsPage = 4;
 constexpr int kCreditsPage = 5;
 constexpr int kVrPage = 6, kControlsPage = 7, kVrGraphicsPage = 8;  // the headset's (options_menu.cpp)
-constexpr int kCoopPage = 9, kTitleCheatsPage = 10, kModePage = 11, kOnsPage = 12;                  // the title menu's CO-OP and CHEATS
+constexpr int kCoopPage = 9, kTitleCheatsPage = 10, kOnsPage = 12;                  // the title menu's CO-OP and CHEATS
 
 void RestoreDefaults(int page) {
     game::Options& o = game::Opt();
@@ -1539,8 +1562,12 @@ void DrawPanel() {
         if (tab == 1) {
             game::VrCoopTab(em);
         } else {
-            DrawRows(g_page);
-            if (g_page == kCheatsPage) DrawWeapons();
+            if (g_page == kCheatsPage && onslaught::CheatsOff()) {
+                ImGui::TextWrapped("%s", Ui("CHEATS ARE OFF IN ONSLAUGHT", false).c_str());
+            } else {
+                DrawRows(g_page);
+                if (g_page == kCheatsPage) DrawWeapons();
+            }
         }
         ImGui::EndChild();
         ImGui::PopStyleVar(3);
@@ -1622,11 +1649,8 @@ const rows::Row* rows::Page(int page, size_t* count) {
     }
     if (page == kCoopPage) {
         *count = std::size(kCoopRows);
+        if (::game::CoopOnslaught()) return ::game::Opt().coop_room_codes ? kCoopCodeOnsRows.data() : kCoopOnsRows.data();
         return ::game::Opt().coop_room_codes ? kCoopCodeRows : kCoopRows;
-    }
-    if (page == kModePage) {
-        *count = std::size(kModeRows);
-        return kModeRows;
     }
     if (page == kOnsPage) {
         *count = std::size(kOnsRows);
@@ -1679,8 +1703,11 @@ bool rows::Enabled(const Row& row) {
 
 bool rows::Opens(const Row& row) {
     // the credits' rows have no arrows: the links open, the rest do nothing
-    return row.kind == Kind::Value && (row.id == kTouchEdit || row.id == kCheckUpdates || row.id == kCredit);
+    return row.kind == Kind::Value && (row.id == kTouchEdit || row.id == kCheckUpdates || row.id == kCredit ||
+                                         row.id == kOnsBest || row.id == kOnsGo);
 }
+
+bool rows::Big(const Row& row) { return row.kind == Kind::Value && row.id == kOnsGo; }
 
 bool MenuOpen() { return g_open.load(std::memory_order_relaxed); }
 

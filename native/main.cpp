@@ -435,6 +435,7 @@ int main(int, char**) {
 
     for (;;) {
         SDL_Event e;
+        dynres::PowerPoll();
         if (SDL_WaitEventTimeout(&e, 100)) {
             Dispatch(e);
             while (SDL_PollEvent(&e)) Dispatch(e);

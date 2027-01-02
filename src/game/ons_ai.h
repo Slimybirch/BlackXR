@@ -5,6 +5,7 @@
 // enemies onslaught gave it (Add); every other one, and the campaign, keep the game's. Game thread.
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "kernel/kernel.h"
 
@@ -20,6 +21,7 @@ const char* Style();       // "IT CHARGES LIKE YOU"
 bool ShadowTook();         // it has just taken a life (once)
 int ShadowLives();         // the lives it's had
 float Want(int kind);      // the kinds' weights for the next ones, times, against how the player fights
+void Moved(uint32_t ch);   // put elsewhere, the same one: its way and its spots forgotten
 void Drop(uint32_t ch);    // dead, let go or run by another copy
 bool Runs(uint32_t ch);
 uint32_t Target(uint32_t ch);  // the player it's shooting at now, 0 none
@@ -33,6 +35,21 @@ std::string Lines();       // the test channel's "onslaught ai"
 
 // the level's walking graph: a place on it 30-70 m (rmin, rmax) from the player and joined to where the player is
 // (aim: the side in radians, below -9 any). False: no graph, or none. The caller's test decides (seen, outdoors)
+extern float g_rise;  // PlayerWay's highest step (tests)
+bool LinksKnown();  // what's blocked is known (CheckLinks has been round once)
+bool OnMain(const float* p);  // by the walking graph's biggest joined part
+bool Bounds(const float* at, float* c, float& r);  // the arena's middle and how far its ground goes
+// every place of it 'wmin' to 'wmax' metres' walk from there (what comes to the players starts from one: onslaught's director)
+bool Clear(X86Context& ctx, const float* a, const float* b);  // a body's width swept there, props and all
+struct WayIn { float at[3], walk; };
+void WaysTo(const float* pl, float wmin, float wmax, std::vector<WayIn>& out, bool from_it = false);
+bool PlayerWay(X86Context& ctx, const float* a, const float* b, bool (*floor)(X86Context&, float, float, float, float&));  // a player can walk there
+// up high (user 2026-12-31): its place there and the one it steps back to; nobody in sight from it for a while
+void Nest(uint32_t ch, const float* at, const float* back);
+bool Nested(uint32_t ch);
+bool NestDry(uint32_t ch);
+bool Pit(const float* p);  // most of the walking graph round there is well over it: a ditch, a culvert, under a road
+void Finish(bool on);  // a wave's last two: they come for the players, no holding back
 bool SpotOnGraph(const float* pl, float rmin, float rmax, float aim, bool (*good)(X86Context&, const float*), X86Context& ctx,
                  float* out);
 

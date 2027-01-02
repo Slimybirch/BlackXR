@@ -24,6 +24,7 @@ void OnSnapshot(const uint8_t* p, int bytes, int count, int8_t level, double sta
 int OwnedSnapshot(uint8_t* out, int cap, int& bytes);
 void OnOwned(const uint8_t* p, int bytes, int count, int8_t level, int player, double stamp, uint64_t now);
 bool Elsewhere(uint32_t ch);
+void Stumbled(uint32_t ch, const float way[3]);  // host: one of onslaught's off its balance (ons_ai.cpp), for the partners to see
 int MineNow(uint32_t* chars, int* kinds, int cap);
 bool ShooterRunHere(const float* at);  // an enemy's rocket or launched grenade from there is this copy's to send
 std::string OwnerLines();

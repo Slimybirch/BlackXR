@@ -338,7 +338,7 @@ constexpr GunFit kGunFits[] = {
     {"pst ps5", {0.028f, 0.055f, -0.005f}, 0, 0, 0, 0},
     {"gk1 gk5", {0.028f, 0.067f, 0.008f}, 0, 0, 0, 0},
     {"mgn mg5", {0.023f, 0.047f, 0}, 0, 0, 0, 0},
-    {"smg sm5", {0.027f, 0.047f, 0}, 0, 0, -1, -1},  // (one handed: vr_gun.cpp kGrips)
+    {"smg sm5", {0.027f, 0.047f, 0}, 0.006f, 0.022f, 0.15f, 0.18f},  // (under its handguard: vr_gun.cpp kUziFit)
     {"sm3 mc5", {0.027f, 0.062f, 0}, -0.008f, 0.023f, 0.17f, 0.30f},
     {"mp1 mp5", {0.021f, 0.044f, 0.005f}, 0.002f, 0.022f, 0.23f, 0.38f},
     {"p90 p95", {0.021f, 0.037f, -0.01f}, -0.06f, 0.019f, 0.09f, 0.14f},
@@ -402,9 +402,9 @@ bool GunInHand(V grip, V fwd, V up, PartnerGun& g, Mat& hold, V& back) {
 }
 
 // the off hand on the gun's fore-end, as far along it as the real one is
-bool OffHandOnGun(V at, const PartnerGun& g, Mat& hold, V& back) {
+bool OffHandOnGun(V at, const PartnerGun& g, Mat& hold, V& back, bool sure = false) {
     if (!g.ok || !g.fit || g.fit->to < 0) return false;
-    const int on = coop::PartnerOffHand();
+    const int on = sure ? 1 : coop::PartnerOffHand();
     if (on == 0) return false;
     // (against the gun as it's really held, not as drawn when out of the arm's reach)
     const float along = std::clamp(In(g.at, Sub(at, g.grip)).z - g.fit->origin[2], g.fit->from, g.fit->to);
@@ -476,11 +476,23 @@ void PartnerArms(uint32_t ch, uint32_t pose, int player) {
     for (int hand : {1, 0}) {  // (the gun hand first: the off hand may be on its gun)
         ArmState& st = g_arms[player][hand];
         float at[3], fw[3], u[3];
-        if (!coop::PartnerHand(hand, at, fw, u)) {
-            st.ok = false;  // the game's own pose for it
-            continue;
+        V grip, fwd, up;
+        const bool real = coop::PartnerHand(hand, at, fw, u);
+        if (real) grip = Add(model(at), shift), fwd = Norm(model(fw)), up = Norm(model(u));
+        else {
+            // no hand sent (a partner not in vr, a controller lost): the game's own pose for it, but the soldiers have
+            // only a rifle's (user 2026-12-30: pistols held as rifles). A pistol: out before the eye the way they look,
+            // the off hand round the gun hand
+            const GunFit* fit = g_hold_ok ? FitOf() : nullptr;
+            const V look = Norm(model(coop::PartnerForward())), left = Norm(Cross(V{0, 1, 0}, look));
+            if (!fit || fit->to != 0 || Len(left) < 0.5f || (hand == 0 && !pg.ok)) {
+                st.ok = false;
+                continue;
+            }
+            fwd = look, up = Cross(look, left);
+            const V eye = Add(Row(bones + kHead * 64, 3), V{0, 0.09f, 0.09f});
+            grip = hand == 1 ? Add(eye, Add(Mul(fwd, 0.42f), Mul(up, -0.13f))) : pg.grip;
         }
-        V grip = Add(model(at), shift), fwd = Norm(model(fw)), up = Norm(model(u));
         float dt = st.ok ? float(std::min<int64_t>(now - st.at, 250)) : 0;
         if (st.ok) {
             float k = 1 - std::exp(-dt / kEaseMs);
@@ -493,7 +505,7 @@ void PartnerArms(uint32_t ch, uint32_t pose, int player) {
         V wrist = Sub(grip, Mul(along, kGripToWrist));
         V back = Mul(along, -1);
         Mat hold;
-        bool held = hand == 1 ? GunInHand(grip, fwd, up, pg, hold, back) : OffHandOnGun(grip, pg, hold, back);
+        bool held = hand == 1 ? GunInHand(grip, fwd, up, pg, hold, back) : OffHandOnGun(grip, pg, hold, back, !real);
         const bool on_gun = held;
         if (hand == 0 && !held) {
             // (free: turned as its controller is, the palm to its right side)

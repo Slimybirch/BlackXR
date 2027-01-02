@@ -42,13 +42,16 @@
 #include "game/coop_shots.h"
 #include "game/coop_voice.h"
 #include "game/coop_world.h"
+#include "game/flash.h"
 #include "game/layout.h"
 #include "game/range_objects.h"
 #include "xdk/hle.h"
 #include "xr.h"
 #include "common/options.h"
 #include "game/vr_lights.h"
-namespace game { void TestExplosionLight(const float* at, float radius); }  // vr_lights.cpp
+namespace game {
+bool VrBarrelEnd(float* at, float* way);  // vr_gun.cpp
+float VrLeftFore(); void TestExplosionLight(const float* at, float radius); }  // vr_lights.cpp
 
 using namespace kernel;
 
@@ -639,6 +642,35 @@ std::string Run(const std::string& line) {
         return "ok";
     }
     if (c == "page") return PageName();
+    if (c == "clips") {
+        // clips [depth] [level]: the page's clip tree: name type x,y scale frame; "clips set <address> <x> <y> <sx> <sy>"
+        if (a.size() > 6 && a[1] == "set") {
+            const uint32_t at = uint32_t(std::strtoul(a[2].c_str(), nullptr, 16));
+            G<float>(at + flash::kClipX) = float(std::atof(a[3].c_str())), G<float>(at + flash::kClipY) = float(std::atof(a[4].c_str()));
+            G<float>(at + flash::kClipScaleX) = float(std::atof(a[5].c_str())), G<float>(at + flash::kClipScaleY) = float(std::atof(a[6].c_str()));
+            return "set";
+        }
+        const int deep = a.size() > 1 ? std::atoi(a[1].c_str()) : 4, level = a.size() > 2 ? std::atoi(a[2].c_str()) : flash::kMenuLevel;
+        std::string out;
+        auto walk = [&](auto&& self, uint32_t clip, int d) -> void {
+            for (int n = 0; clip && n < 200 && out.size() < 60000; clip = R32(clip + flash::kClipNext), n++) {
+                const uint32_t type = flash::Type(clip), data = R32(clip + flash::kClipData);
+                const bool sprite = type == flash::kSprite && data && data != flash::kNoData;
+                char row[260];
+                std::snprintf(row, sizeof row, "%*s%s %08X t%u d%d at %.1f,%.1f s %.3f,%.3f f%d fl %08X char %08X%s%s\n", d * 2, "",
+                              R32(clip + flash::kClipName) ? flash::Name(clip) : "-", clip, type, flash::Depth(clip), double(G<float>(clip + flash::kClipX)),
+                              double(G<float>(clip + flash::kClipY)), double(G<float>(clip + flash::kClipScaleX)), double(G<float>(clip + flash::kClipScaleY)),
+                              sprite ? int(R32(data + flash::kDataFrame)) : 0, R32(clip + flash::kClipFlags), sprite ? R32(data + flash::kDataCharacter) : data,
+                              type == flash::kTextField && data ? " " : "", type == flash::kTextField && data ? flash::NameText(R32(data + flash::kFieldString)) : "");
+                out += row;
+                if (sprite && d < deep) self(self, flash::FirstChild(clip), d + 1);
+            }
+        };
+        const uint32_t root = flash::Level(level);
+        if (!root) return "none";
+        walk(walk, flash::FirstChild(root), 0);
+        return out;
+    }
     if (c == "die") {  // the player killed: its controller's event 5 (0x1D54C0), as a fatal hit sends it
         uint32_t world = R32(kWorld);
         if (!world || R32(world + kWorldPlayer + 0x384)) return "not alive";
@@ -672,7 +704,7 @@ std::string Run(const std::string& line) {
         xr::SetDevView(true, float(std::atof(a[1].c_str())) * 0.0174533f, float(std::atof(a[2].c_str())) * 0.0174533f);
         return "view set";
     }
-    if (c == "hands") {  // hands off | <right x y z pitch yaw roll> <left ...> [left grip]: the controllers held there
+    if (c == "hands") {  // hands off | <right x y z pitch yaw roll> <left ...> [left grip [right grip [right trigger]]]: the controllers held there
         // (from the head, metres and degrees, local space: x right, y up, -z ahead; the partner's gun tests)
         if (a.size() < 13) return xr::SetDevHands(nullptr, nullptr), "hands off";
         float head[3] = {}, v[12];
@@ -690,10 +722,30 @@ std::string Run(const std::string& line) {
             const float x = cy * sp, y = sy * cp, z = -sy * sp, w = cy * cp;
             o.aim[0] = x * cr + y * sr, o.aim[1] = y * cr - x * sr, o.aim[2] = z * cr + w * sr, o.aim[3] = w * cr - z * sr;
         }
-        h[1].grip = 1;
+        h[1].grip = a.size() > 14 ? float(std::atof(a[14].c_str())) : 1;
+        h[1].trigger = a.size() > 15 ? float(std::atof(a[15].c_str())) : 0;
         h[0].grip = a.size() > 13 ? float(std::atof(a[13].c_str())) : 0;
         xr::SetDevHands(&h[0], &h[1]);
         return "hands set";
+    }
+    if (c == "muzzle") {  // the silencer's end of the barrel, from the head (as hands), and the barrel's way
+        float w[3], m[3], head[3] = {};
+        xr::Hand h[2];
+        xr::Hands(h[0], h[1], head);
+        if (!::game::VrBarrelEnd(m, w)) return "none";
+        char t[160];
+        std::snprintf(t, sizeof t, "at=%.4f,%.4f,%.4f way=%.4f,%.4f,%.4f fore=%.1f", double(m[0] - head[0]), double(m[1] - head[1]), double(m[2] - head[2]),
+                      double(w[0]), double(w[1]), double(w[2]), double(::game::VrLeftFore() * 100));
+        return t;
+    }
+    if (c == "elbows") {  // elbows off | <right elbow x y z> <right shoulder> <left elbow> <left shoulder>: a tracked body's (as hands)
+        if (a.size() < 13) return xr::DevElbows(nullptr), "elbows off";
+        float head[3] = {}, v[12];
+        xr::Hand was[2];
+        xr::Hands(was[0], was[1], head);
+        for (int i = 0; i < 12; i++) v[(i + 6) % 12] = head[i % 3] + float(std::atof(a[size_t(i) + 1].c_str()));
+        xr::DevElbows(v);
+        return "elbows set";
     }
     if (c == "echohold" && a.size() == 2) return coop::EchoHold(a[1] == "1"), "ok";  // the echo kept as it last was
     if (c == "gunstate") return ::game::VrDevGunTrue(*g_ctx) + ::game::DevPartnerGun();  // the real gun, the partner's as drawn
@@ -711,6 +763,10 @@ std::string Run(const std::string& line) {
         return "ok";
     }
     if (c == "recoil" && a.size() == 2) return (::game::Opt().no_recoil = a[1] == "0") ? "off" : "on";  // recoil <0|1>, not saved
+    if (c == "steady") {  // steady [level [tremble, degrees]]: STEADY GUNS, not saved; the right hand's jitter since last asked
+        if (a.size() > 1) ::game::Opt().vr_steady = uint32_t(std::atoi(a[1].c_str()));
+        return xr::SteadyReport(a.size() > 2 ? float(std::atof(a[2].c_str())) : 0.0f);
+    }
     if (c == "shake" && a.size() == 2) return (::game::Opt().vr_screen_shake = a[1] == "1") ? "on" : "off";  // shake <0|1>, not saved
     if (c == "aa" && a.size() == 2) {  // aa <n>: ANTI-ALIASING's number (options.h), not saved
         ::game::Opt().anti_aliasing = uint32_t(std::atoi(a[1].c_str()));

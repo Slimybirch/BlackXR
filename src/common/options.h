@@ -13,6 +13,8 @@ inline constexpr const char* kLanguages[] = {"int", "fra", "deu", "ita", "esp", 
 
 struct Options {
     bool skip_intros = false;  // logos at boot and the film after pressing start
+    bool intro_film = false;   // the film after pressing start at every launch, not just a player's first (user 2026-12-29)
+    bool intro_seen = false;   // it began once
     bool fps_counter = false;
     uint32_t fmv_scale = 0;  // 4:3 films on a wider screen: 0 fill it, top and bottom cut; 1 kept 4:3
     // a look over the frame: 0 none, 1 and 2 a CRT (light, strong), 3 sharpen, 4 vibrant, 5 noir, 6 sepia,
@@ -58,7 +60,7 @@ struct Options {
     uint32_t coop_voice_volume = 100;  // and the partners' voices, percent (0 to 200)
     uint32_t coop_max_players = 4;  // the host's cap, 2 to 8
     uint32_t onslaught_won = 0;     // onslaught: a bit per difficulty survived (each unlocks the next: user 2026-12-10)
-    bool onslaught_ai = true;       // onslaught: the riflemen's new brain (ons_ai.cpp), or the game's (user 2026-12-22)
+    uint32_t onslaught_waves = 10;  // onslaught: the waves to win, 5 to 25 in fives (not black ops; user 2026-12-29)
     uint32_t vr_vignette = 0;   // vr: the view's edges darkened while moving or turning: 0 off, 1 low, 2 medium, 3 high
     bool vr_seated = false;     // vr: played sitting: the view at standing height, no real crouch
     // vr: the render resolution lowered while frames run late (a big fight: user 2026-12-07, 29-44 fps), up to
@@ -101,6 +103,7 @@ struct Options {
     std::string language = "int";  // one of kLanguages
     bool infinite_ammo = false;  // cheat: the player's magazine and reserve never go down
     uint32_t rapid_fire = 1;  // cheat: times the player's rate of fire, 1 the game's
+    uint32_t vr_steady = 2;  // STEADY GUNS: 0 off, 1 low, 2 high: a still hand's tremble kept from the gun in it (xr.cpp SteadyHands)
     bool no_recoil = false;  // RECOIL off: the player's shots kick neither the view nor the gun in the hand
     uint32_t game_speed = 100;  // cheat: percent of the game's speed, menus and films keep theirs
     bool god_mode = false;  // cheat: no hit takes the player's health

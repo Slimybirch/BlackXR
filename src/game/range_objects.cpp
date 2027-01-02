@@ -842,6 +842,8 @@ void AddMarks(const Obj& o, const M& m) {
     }
 }
 
+void Share();
+std::atomic<bool> g_box{false};
 void Publish() {
     g_make_count = 0;
     const V one{1, 1, 1};
@@ -887,6 +889,9 @@ void Publish() {
         const float k = std::clamp((s.life - s.age) / 0.5f, 0.0f, 1.0f);
         Add(s.mesh, s.m, {k, k, k}, s.tint, 1, s.sun, 0);
     }
+    Share();
+}
+void Share() {
     int at[mdl::kMeshCount + 1] = {};
     for (int i = 0; i < g_make_count; i++) at[g_make_mesh[i] + 1]++;
     for (int i = 0; i < mdl::kMeshCount; i++) at[i + 1] += at[i];
@@ -1076,7 +1081,51 @@ void Blast(const float* at, float radius) {
     }
 }
 
-bool Drawing() { return g_on.load(std::memory_order_relaxed); }
+bool Drawing() { return g_on.load(std::memory_order_relaxed) || g_box.load(std::memory_order_relaxed); }
+void BoxAway() {
+    if (!g_box.exchange(false) || g_on) return;
+    std::lock_guard<std::mutex> lock(g_draw_lock);
+    g_draw_count = 0;
+}
+bool BoxShown() { return g_box.load(std::memory_order_relaxed); }
+void BoxShow(X86Context& ctx, const BoxLook* look) {
+    static BoxLook last{};
+    if (!look || g_on || !HasMesh(mdl::kCrateLid)) {
+        return BoxAway();
+    }
+    if (g_box && !std::memcmp(&last, look, sizeof last)) return;
+    M b;
+    const float a = look->yaw * 0.0174533f;
+    b.z = {std::sin(a), 0, std::cos(a)}, b.y = {0, 1, 0}, b.x = Cross(b.y, b.z);
+    b.p = {look->at[0], look->at[1], look->at[2]};
+    static float sun = 1;
+    if (!g_box || std::memcmp(&last, look, 16)) {
+        float dir[3], rgb[3], shade;
+        ::game::SkyLight(dir, rgb, shade);
+        const V over = b.p + V{0, 1, 0};
+        sun = WorldRay(ctx, over, over + V{dir[0], dir[1], dir[2]} * 80.0f) < 0 ? 1.0f : 0.0f;
+    }
+    last = *look;
+    g_make_count = 0;
+    const V one{1, 1, 1};
+    M low = b;  // (stacked by hand: each a little askew)
+    for (int i = 0; i < 2; i++) {
+        const float t = a + (i ? -0.05f : 0.07f);
+        low.z = {std::sin(t), 0, std::cos(t)}, low.x = Cross(low.y, low.z);
+        low.p.y = b.p.y + float(i) * kCrateH;
+        Add(mdl::kCrate, low, one, nullptr, 1, sun, float(i) * 7);
+    }
+    M top = b;
+    top.p.y += 2 * kCrateH;
+    Add(mdl::kCrateBody, top, one, nullptr, 1, sun, 3);
+    M lid = top;
+    const float open = std::clamp(look->lid, 0.0f, 1.0f) * 1.9f, c = std::cos(open), s = std::sin(open);
+    lid.p = top.Out({0, kCrateHingeY, kCrateHingeZ});
+    lid.z = top.z * c + top.y * s, lid.y = top.y * c - top.z * s;
+    Add(mdl::kCrateLid, lid, one, nullptr, 1, sun, 5);
+    Share();
+    g_box = true;
+}
 
 int DrawList(Instance* out, uint8_t* mesh, int max) {
     std::lock_guard<std::mutex> lock(g_draw_lock);

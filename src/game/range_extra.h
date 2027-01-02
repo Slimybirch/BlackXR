@@ -18,12 +18,14 @@ struct Picture {
     const uint8_t* texels;
     uint32_t w, h, levels;
 };
+// the ammo crate (level 0's own, red): as wide, tall and deep; its lid's hinge over and behind its middle
+constexpr float kCrateH = 0.216f, kCrateHingeY = 0.155f, kCrateHingeZ = -0.21f, kCrateHalfW = 0.735f, kCrateHalfD = 0.23f;
 // the walls: their middle on the ground, yaw the way their missing back faces (the firing line); 5.04 m long
 struct Wall { float x, y, z, yaw; };
 constexpr Wall kWalls[2] = {{-73.67f, -3.78f, 16.02f, 190}, {-63.77f, -3.78f, 15.375f, 163}};
 constexpr float kWallHalf = 2.52f;
 constexpr float kTinR = 0.064f;  // a tin's half width
 extern float g_tin_h[3];         // how tall each is
-constexpr int kPictures = 4;
+constexpr int kPictures = 5;  // (4 the ammo crate's: in the tins' place while onslaught's box stands)
 bool GetPicture(int i, Picture& out);
 }  // namespace range

@@ -4,6 +4,7 @@
 // has the difficulty select offer it. A mission stays open while its cheat is on: loading one reads the table in many
 // places, and a mission closed again under them hung the load. Turned off, the cheat closes what it opened; a save
 // written while it was on keeps them open.
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -97,6 +98,14 @@ void OfferBlackOps() {
 }
 
 }  // namespace
+
+namespace game {
+// checkpoints.cpp: a mission open only for the cheats, not reached
+bool OpenByCheat(uint32_t difficulty, uint32_t mission) {
+    const uint32_t at = Open(difficulty, mission);
+    return std::find(g_levels.begin(), g_levels.end(), at) != g_levels.end() || std::find(g_black_ops.begin(), g_black_ops.end(), at) != g_black_ops.end();
+}
+}  // namespace game
 
 // the level select's flags and the difficulty select's ticks, by the difficulty in play; the front end's every tick
 X86_EXTERN_FUNC(__imp__sub_00115030);

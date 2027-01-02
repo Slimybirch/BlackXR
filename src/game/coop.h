@@ -7,6 +7,7 @@
 
 #include "kernel/kernel.h"
 
+namespace onslaught { struct Net; }  // onslaught.h
 namespace coop {
 void SaveLogCopy(const char* why);  // blackquest: this copy's log kept as logs/coop_<time>_<name>.log
 void SaveAllLogs();                 // and every partner's (the CO-OP tab's SAVE LOGS)
@@ -66,6 +67,9 @@ bool OnslaughtHostWon();        // and it was won
 bool OnslaughtPartnersShopping();  // a joining player's shop is still open
 int OnslaughtHostAi();    // the host's enemies have the new brain (ons_ai.cpp): 1, 0, -1 no host
 int OnslaughtHostLook();  // and its time of day (onslaught::Look), -1 none
+bool OnslaughtNet(int player, onslaught::Net& out, uint32_t& session);
+uint32_t OwnSession();
+bool PartnerFallen(int player, float out[3]);
 bool OnslaughtPartnersOut();  // every partner in onslaught is out of lives (true alone)
 bool JoiningMission(); // joining/loading/catching up: wait for the host's world baseline
 void MissionTick(X86Context& ctx); // follow the host's mission, after native retry flow
@@ -130,6 +134,7 @@ struct Tag {
     bool down, paused, talking = false;
     int health;  // blackquest: percent, -1 unknown (a build that doesn't send it)
     bool enemy = false;  // blackquest: onslaught's last enemy (vr_tags.cpp), never sent
+    int price = 0;       // blackquest: onslaught's weapon box, ready to be opened for this, never sent
 };
 int Tags(Tag* out, int max);
 bool ProbeMarker(Marker& m);   // the probe's self test: a point ahead of the eye, on the crosshair when all is right

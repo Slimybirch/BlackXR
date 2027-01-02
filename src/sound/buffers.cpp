@@ -1,4 +1,5 @@
 // IDirectSoundBuffer
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <set>
@@ -129,6 +130,7 @@ BUFFER(Play, 4) {
         Seen(v.data + v.play_start, v.play_len, v.rate);
         if (Muted(v.play_len, v.rate)) return 0;  // a gun sound the player's hands make now (left stopped: done)
     }
+    v.began = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;

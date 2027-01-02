@@ -47,6 +47,7 @@ void Rumble(int port, uint16_t& left, uint16_t& right) {
 void Load(const void* table) {
     const toml::table& t = *static_cast<const toml::table*>(table);
     Options& o = Opt();
+    if (!t.contains("intro_seen")) o.intro_seen = true;  // settings from before it: not a first run
     o.mouse_sensitivity = float(t["mouse_sensitivity"].value_or(double(o.mouse_sensitivity)));
     // the touch screen followed the mouse's before it had its own: a player's choice carries over
     o.touch_sensitivity = float(t["touch_sensitivity"].value_or(double(o.mouse_sensitivity)));
@@ -127,6 +128,8 @@ const app::GameInfo app::kGame = {
                L"GlobData.bin and the chars, data, export, language, levels, sound and videos folders beside it.",
     .images = {{"default.xbe", "Black"}},
     .options = {{"skip_intros", &game::Opt().skip_intros, nullptr},
+                {"intro_film", &game::Opt().intro_film, nullptr},
+                {"intro_seen", &game::Opt().intro_seen, nullptr},
                 {"fps_counter", &game::Opt().fps_counter, nullptr},
                 {"reload_blur", &game::Opt().reload_blur, nullptr},
                 {"bloom", &game::Opt().bloom, nullptr},
@@ -167,7 +170,7 @@ const app::GameInfo app::kGame = {
                 {"coop_voice_volume", nullptr, &game::Opt().coop_voice_volume},
                 {"coop_max_players", nullptr, &game::Opt().coop_max_players},
                 {"onslaught_won", nullptr, &game::Opt().onslaught_won},
-                {"onslaught_ai", &game::Opt().onslaught_ai, nullptr},
+                {"onslaught_waves", nullptr, &game::Opt().onslaught_waves},
                 {"vr_vignette", nullptr, &game::Opt().vr_vignette},
                 {"vr_seated", &game::Opt().vr_seated, nullptr},
                 {"vr_refresh", nullptr, &game::Opt().vr_refresh},
@@ -189,6 +192,7 @@ const app::GameInfo app::kGame = {
                 {"audio_output", nullptr, &game::Opt().audio_output},
                 {"infinite_ammo", &game::Opt().infinite_ammo, nullptr},
                 {"rapid_fire", nullptr, &game::Opt().rapid_fire},
+                {"vr_steady", nullptr, &game::Opt().vr_steady},
                 {"no_recoil", &game::Opt().no_recoil, nullptr},  // (VR SETTINGS' RECOIL)
                 {"game_speed", nullptr, &game::Opt().game_speed},
                 {"god_mode", &game::Opt().god_mode, nullptr},
