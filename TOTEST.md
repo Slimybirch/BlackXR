@@ -190,6 +190,7 @@ one for a second.
 - [ ] Ragdoll: an enemy killed at a window or railing goes over and falls to the ground below, still drawn there (auto: ragdoll_fall) (confirm)
 
 ## Onslaught
+- [ ] Play an Onslaught round, QUIT from its end page, B to the arenas: the stick's left and right reach all 23, and change the difficulty page's rows (confirm)
 - [ ] Quest: three or more waves, no small hitch as the picture turns a little softer or sharper in a fight, and nothing flashes or smears then (confirm; the log's "sync:" and "hitch:" lines)
 - [ ] Silencer: grip the barrel's end, it's on (or off) within 2 seconds, sound and all but its tail; no jump of the hands as it ends (auto: silencer_on, silencer_off; confirm)
 - [ ] Onslaught: the box's medkit and grenades stay put when you stand by them, and grip buys them (auto: box_medkit, box_grenades; confirm)

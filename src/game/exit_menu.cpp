@@ -122,11 +122,6 @@ const TitleMenu* FindTitleMenu(const char* page) {
     return nullptr;
 }
 
-bool InFrontEnd() {
-    uint32_t game = R32(kGame);
-    return game && R32(game + kGameState) == game + kFrontEnd;
-}
-
 void SetConfirmText(X86Context& ctx, uint32_t binding, uint32_t id) {
     ctx.ecx = R32(kStrings);
     uint32_t text = CallGuest(ctx, kLookup, {id});

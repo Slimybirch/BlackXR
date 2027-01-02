@@ -459,7 +459,9 @@ void VrPad(input::Pad& pad) {
                            std::memory_order_relaxed);
         // (and till what's picked there takes the level away: not a look at it between, 3 s at most)
         static int64_t end_seen = 0;
-        const bool ending = onslaught::Finishing() && R32(kWorld);
+        // (not once the front end's menus are up: the run still counts as ending there, and the stick's left and right
+        // were kept from them till the next level: most of the arenas out of reach, user 2027-01-02)
+        const bool ending = onslaught::Finishing() && R32(kWorld) && !layout::InFrontEnd();
         if (ending && !page.empty()) end_seen = NowMs();
         const bool end = ending && end_seen && NowMs() - end_seen < 3000;
         if (end != g_end_page.exchange(end)) LOGR("vr body: onslaught's end page %s", end ? "up, alone in the dark: play's buttons and hands off" : "away");

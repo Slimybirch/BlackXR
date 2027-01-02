@@ -206,6 +206,7 @@ bool Tick(X86Context& ctx, uint32_t ui, uint32_t root, uint32_t menu) {
     if (layout::InputTaken(ui)) {
         const uint32_t id = R32(ui + layout::kMenuInput);
         const int n = onslaught::Arenas();
+        const int from = g_at;
         int to = g_at;
         if (id == layout::kInputLeft) to = (g_at + n - 1) % n;
         if (id == layout::kInputRight) to = (g_at + 1) % n;
@@ -214,6 +215,7 @@ bool Tick(X86Context& ctx, uint32_t ui, uint32_t root, uint32_t menu) {
         if (to != g_at) {
             W32(ui + layout::kMenuInput, 0);
             Fly(to);
+            LOGR("menus: arena select: %s (input %u, from %d to %d, strip %08X)", onslaught::ArenaAt(to).name, id, from, to, g_strip);
             LevelSound(ctx);
         } else if (id == layout::kInputConfirm) {
             if (g_pick) return true;

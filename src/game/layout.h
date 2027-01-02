@@ -88,6 +88,13 @@ constexpr uint32_t kGlyphSpaced = 0x20;
 
 enum MenuInput : uint32_t { kNoInput, kInputUp, kInputDown, kInputLeft, kInputRight, kInputConfirm, kInputBack };
 
+// the front end's menus run, not a level
+inline bool InFrontEnd() {
+    using kernel::R32;
+    const uint32_t game = R32(kGame);
+    return game && R32(game + kGameState) == game + kFrontEnd;
+}
+
 // the page takes the menu input of this tick
 inline bool InputTaken(uint32_t ui) {
     using kernel::G;

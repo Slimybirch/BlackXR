@@ -1,1 +1,2 @@
 - Enemies shot against a wall no longer vanish into it for a moment: the body stays in front and slides down.
+- After an Onslaught round every arena can be picked again: the stick's left and right no longer stop working in the menus.

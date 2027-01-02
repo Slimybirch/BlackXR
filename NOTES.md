@@ -6215,3 +6215,10 @@ Ours: one pass, 80% (1686x1766), MSAA 4X, no dynamic resolution. blackVR: its de
 - dev_ragdoll_wall: one enemy killed, its body set up against the walls round it again and again, each setup without and with the walls held, whole deaths in a tick; sums every 50 pairs.
 - Paired runs in the simulator, each setup without and with Walls: arena 0, 100 deaths (two limbs a frame then): gone 988 frames of 15014 -> 8 of 15861; arena 3, 50 deaths (the final code):
   414 of 7599 -> 9 of 7453, in the wall at most 0.75 -> 0.10 m deep. Each arena gave one suitable wall; arena 6 none. Not timed on the Quest.
+
+### Arenas missing from the arena select after a round (2027-01-02, user)
+- None left the list (kArenas is fixed): the stick's left and right were dead in every title menu after an Onslaught round, so only up and down worked, each mission's first arena: 8 of 23.
+- VrPad (vr_body.cpp) keeps play's buttons and the stick's sides from the end page while onslaught::Finishing() and the world stand; both stay true in the front end, and any page's name renewed
+  its 3 s, so it held till the next level or a restart. The user's log: "onslaught's end page up" at 792 s, never "away". Now not in the front end (layout::InFrontEnd, moved from exit_menu.cpp).
+- How: the pad's own state after the game's read ([0x2D45E8]+0x518 a pad, 0x16C each; the left stick's x at +0x138/+0x13C, y at +0x144/+0x148; menus read it in 0x1F5030, from 0x118A80).
+- The d-pad's sides passed all along ("pad right" in the tests), a stick's did not: menu tests use `stick`. A log line for each step of the arena select stays.
