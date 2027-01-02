@@ -126,6 +126,9 @@ constexpr int kMaxAwake = 4;              // simulated at once: the oldest put t
 constexpr int kRayBudget = 6;             // line tests a frame, all bodies (13-24 us each on the quest 3)
 constexpr float kRayDown = 4.0f, kRayUp = 0.45f;
 constexpr float kGroundReach = 0.45f;     // a ground plane counts this far (sideways) from where its ray went down
+constexpr float kWallSee = 0.75f;        // a wall this near the pelvis holds the body off it
+constexpr float kWallWide = 0.6f;         // so far along it from where it was met
+constexpr float kGiveTime = 0.15f;
 constexpr float kMaxStartSpeed = 6.0f;
 constexpr float kFlinchMs = 300, kFlinchRiseMs = 60;
 
@@ -223,11 +226,20 @@ struct Ground {
     V p{}, n{0, 1, 0}, at{};
     int age = 1000;
 };
+// a wall beside a body: its plane, where it was last met straight across from the pelvis
+struct Wall {
+    V p{}, n{};
+    float give = 0;  // how far the trunk was over it at the death: let out over kGiveTime, so nothing jumps
+    bool ok = false;
+};
 struct Body {
     uint32_t ch = 0, pose = 0;
     V x[kP], xo[kP];
     float inv[kP];
     Ground g[kP];
+    Wall w[3];
+    bool no_walls = false;  // (the test's: as it was before them)
+    int wall_turn = 0, limb_turn = 0;
     float lo[kConCount], hi[kConCount];
     M3 seg0[kSegCount];  // at the death
     V dloc[kSegCount];   // a swung segment's line in its parent's frame
@@ -516,6 +528,74 @@ void Write(Body& b) {
     }
 }
 
+// the walls beside a body (user 2027-01-02: an enemy shot with its back to a wall sank into it and was gone for half a
+// second: the sweeps below look only at quick moves, 1.2 m/s for the trunk, and it leaned in slower than that)
+bool Upright(const RayHit& h) { return h.hit && std::fabs(h.n.y) < 0.4f; }
+constexpr Pt kTrunk[] = {P, S, C, N, H, HR, HL, SR, SL};
+
+// feet: the character's own middle, which the game keeps clear of walls; the pelvis may lean over one
+void FindWalls(X86Context& ctx, Body& b, V feet) {
+    const V from{feet.x, b.x[P].y, feet.z};
+    int n = 0;
+    for (int i = 0; i < 8 && n < 3; i++) {
+        const float a = 0.7854f * float(i);
+        const RayHit h = Ray(ctx, from, from + V{std::sin(a), 0, std::cos(a)} * kWallSee, 0);
+        b.rays++;
+        if (!Upright(h)) continue;
+        Wall w;
+        w.p = h.p, w.n = Norm(V{h.n.x, 0, h.n.z}), w.ok = true;
+        bool same = false;
+        for (int k = 0; k < n; k++) same |= Dot(b.w[k].n, w.n) > 0.9f && std::fabs(Dot(w.p - b.w[k].p, w.n)) < 0.1f;
+        if (same) continue;
+        for (int i2 : kTrunk) w.give = std::max(w.give, kRadius[i2] - Dot(b.x[i2] - w.p, w.n));
+        w.give = std::min(w.give, 0.4f);
+        b.w[n++] = w;
+    }
+}
+
+void Hold(Body& b, int i, V n, float in) {
+    b.x[i] = b.x[i] + n * in;
+    V v = b.x[i] - b.xo[i];
+    v = v - n * Dot(v, n);  // (its way along the wall kept, slowed)
+    b.xo[i] = b.x[i] - v * 0.9f;
+}
+
+// one wall met again a frame, and the trunk kept its own thickness in front of each
+void Walls(X86Context& ctx, Body& b, bool look) {
+    if (look) {
+        Wall& w = b.w[b.wall_turn++ % 3];
+        if (w.ok) {
+            const V from = b.x[P] + w.n * std::max(0.0f, 0.15f - Dot(b.x[P] - w.p, w.n));
+            const RayHit h = Ray(ctx, from, from - w.n * kWallSee, 0);
+            b.rays++;
+            if (Upright(h) && Dot(h.n, w.n) > 0.7f) w.p = h.p, w.n = Norm(V{h.n.x, 0, h.n.z});
+            else w.ok = false;  // (past its end, or over the top of a low one)
+        }
+    }
+    for (const Wall& w : b.w) {
+        if (!w.ok) continue;
+        const float give = w.give * std::max(0.0f, 1 - b.age / kGiveTime);
+        for (int i : kTrunk) {
+            const V d = b.x[i] - w.p;
+            const float off = Dot(d, w.n);
+            const V along = d - w.n * off;
+            if (Len(V{along.x, 0, along.z}) > kWallWide) continue;
+            if (const float in = kRadius[i] - 0.01f - give - off; in > 0) Hold(b, i, w.n, in);
+        }
+    }
+    if (!look || b.calm > 0) return;
+    // and the limbs: one a frame looked at from the pelvis, none left on a wall's far side
+    static constexpr Pt kLimbs[] = {H, ER, EL, WR, WL, KR, KL, AR, AL, SR, SL, C};
+    const int i = kLimbs[b.limb_turn++ % int(std::size(kLimbs))];
+    const RayHit h = Ray(ctx, b.x[P], b.x[i], 0);
+    b.rays++;
+    // (a low wall it hangs over is not in the way)
+    if (Upright(h) && h.p.y > b.x[P].y - 0.25f) {
+        const float in = Dot(h.p - b.x[i], h.n);
+        if (in > 0.02f) Hold(b, i, Norm(V{h.n.x, 0, h.n.z}), std::min(0.15f, in));
+    }
+}
+
 void Step(X86Context& ctx, Body& b, float dt, int ray_quota) {
     float ratio = dt / b.dt;
     V before[kP];
@@ -529,6 +609,7 @@ void Step(X86Context& ctx, Body& b, float dt, int ray_quota) {
     for (int k = 0; k < kIters; k++) Distances(b);
     Limits(b);
     for (int k = 0; k < 2; k++) Distances(b);
+    if (!b.no_walls) Walls(ctx, b, ray_quota > 0);
     // the whole body against walls while it's thrown fast (user 2026-12-09, a grenade's push: bodies flew 12 m through
     // the walls, one or two of the twenty parts swept a frame): the pelvis's and chest's moves swept every frame; a hit
     // takes the whole body back off the wall and its speed into it
@@ -874,8 +955,8 @@ void Begin(X86Context& ctx, uint32_t ch) {
     LOGR("ragdoll: start %08X (%s, power %.1f), its body moving %.1f m/s, %d bodies", ch, how, double(power), double(speed),
          int(g_bodies.size()));
     TestEvent("ragdoll_start");
+    FindWalls(ctx, g_bodies.back(), GV(ch + kCharPos));
     Write(g_bodies.back());
-    (void)ctx;
 }
 
 }  // namespace
@@ -1234,6 +1315,102 @@ bool DevThrowFrom(float* at) {
     return true;
 }
 
+// dev_ragdoll_wall: the nearest enemy killed, then its body set back up against the walls round it again and again
+// (turned, 5 to 45 cm off, shot into them as hard as each gun does), each setup once without Walls and once with;
+// a line for each pair and the sums: frames with the trunk in the wall, how deep, the quickest move in a frame
+namespace {
+struct WallTest {
+    uint32_t ch = 0;
+    Body base;
+    std::vector<Wall> walls;
+    float floor = 0;
+    int trial = -1, frames = 0, in = 0, sunk = 0;
+    float deep = 0, jump = 0, settle = 0;
+    V last{}, p{}, n{};
+    int64_t next = 0;
+    struct { int trials, frames, in, sunk, awake; float deep, jump, settle; } sum[2] = {};
+};
+WallTest g_wall;
+void WallStep(X86Context& ctx, uint32_t me) {
+    WallTest& w = g_wall;
+    const int64_t now = NowUs();
+    if (!w.ch) {
+        if (now < w.next) return;
+        w.next = now + 500000;
+        const uint32_t ch = AnyEnemy(me);
+        if (!ch) return;
+        const V c = GV(ch + kCharPos);
+        w.walls.clear();
+        for (int i = 0; i < 24; i++) {
+            const float a = 0.2618f * float(i);
+            const V d{std::sin(a), 0, std::cos(a)};
+            const RayHit h = Ray(ctx, c + V{0, 1.2f, 0}, c + V{0, 1.2f, 0} + d * 12, 0);
+            if (!h.hit || std::fabs(h.n.y) > 0.2f) continue;
+            const V n = Norm(V{h.n.x, 0, h.n.z}), stand = h.p + n * 0.5f;
+            bool flat = true;
+            for (float up : {0.3f, 0.8f, 1.7f})
+                for (float side : {-0.8f, 0.0f, 0.8f}) {
+                    const V o = V{h.p.x, c.y + up, h.p.z} + n * 0.6f + V{n.z, 0, -n.x} * side;
+                    const RayHit l = Ray(ctx, o, o - n * 1.2f, 0);
+                    flat &= l.hit && std::fabs(Dot(l.p - h.p, n)) < 0.05f;
+                }
+            const RayHit g = Ray(ctx, stand, stand - V{0, 2, 0}, 0);
+            if (flat && g.hit && std::fabs(g.p.y - c.y) < 0.3f) w.walls.push_back({h.p, n, g.p.y - c.y, true});
+        }
+        if (w.walls.empty()) return;
+        const float d4[4] = {0, 0, 1, 0};
+        if (!coop::world::DevKill(ctx, ch, d4)) return;
+        Body* b = Find(ch);
+        if (!b) return;
+        w.ch = ch, w.base = *b, w.floor = GV(ch + kCharPos).y, w.trial = -1, w.next = now;
+        LOGR("dev_ragdoll_wall: %08X, %zu walls", ch, w.walls.size());
+    }
+    Body* b = Find(w.ch);
+    if (!b) return void(w.ch = 0);
+    if (now < w.next) return;
+    for (int step = 0; w.trial >= 0 && step < 72 * 4 && b->awake; step++) {  // (a whole death at once)
+        int in = 0;
+        float mid = 0;
+        for (int i : {P, S, C}) { const float d = Dot(b->x[i] - w.p, w.n); in += d < 0, mid += d / 3; w.deep = std::max(w.deep, -d); }
+        w.frames++, w.in += in > 0, w.sunk += mid < 0.02f;
+        const V c = (b->x[P] + b->x[C]) * 0.5f;
+        if (w.frames > 1) w.jump = std::max(w.jump, Len(c - w.last));
+        w.last = c, w.settle = b->age;
+        Step(ctx, *b, 1.0f / 72, kRayBudget);
+    }
+    if (w.trial >= 0) {
+        auto& t = w.sum[w.trial & 1];
+        t.trials++, t.frames += w.frames, t.in += w.in, t.sunk += w.sunk, t.awake += b->awake, t.deep = std::max(t.deep, w.deep), t.jump = std::max(t.jump, w.jump), t.settle += w.settle;
+        if (w.sunk || b->awake || w.jump > 0.3f) LOGR("dev_ragdoll_wall: %d %s: in the wall %d of %d frames, gone %d, %.2f m deep, %.3f m in a frame, still after %.1f s%s", w.trial / 2,
+             w.trial & 1 ? "with" : "without", w.in, w.frames, w.sunk, double(w.deep), double(w.jump), double(w.settle), b->awake ? " (not yet)" : "");
+        if (w.trial % 100 == 99)
+            for (int k = 0; k < 2; k++)
+                LOGR("dev_ragdoll_wall: SUM %s: %d deaths, in the wall %d of %d frames, gone %d, %.2f m deep at most, %.3f m in a frame at most, %.1f s to rest, %d not",
+                     k ? "with" : "without", w.sum[k].trials, w.sum[k].in, w.sum[k].frames, w.sum[k].sunk, double(w.sum[k].deep), double(w.sum[k].jump),
+                     double(w.sum[k].settle / float(w.sum[k].trials)), w.sum[k].awake);
+    }
+    const int t = ++w.trial, k = t / 2;
+    w.next = now + 60000, w.frames = w.in = w.sunk = 0, w.deep = w.jump = w.settle = 0;
+    const Wall& wall = w.walls[size_t(k) % w.walls.size()];
+    w.p = wall.p, w.n = wall.n;
+    const float gap = 0.05f + 0.1f * float(k * 7 % 5), yaw = 0.9f * float(k), cs = std::cos(yaw), sn = std::sin(yaw);
+    const V to = V{wall.p.x, w.floor + wall.give, wall.p.z} + wall.n * std::max(gap, 0.05f), up{0, 1, 0};
+    const V from{w.base.x[P].x, w.floor, w.base.x[P].z};
+    *b = w.base;
+    b->no_walls = !(t & 1);
+    for (V* v : {b->x, b->xo})
+        for (int i = 0; i < kP; i++) v[i] = to + Rot(v[i] - from, up, cs, sn);
+    for (int i = 0; i < kP; i++) b->xo[i] = b->x[i];
+    // (no part past the wall to begin with by more than a wall lets a living one: its trunk's half width)
+    for (M3& m : b->seg0) for (V& r : m.r) r = Rot(r, up, cs, sn);
+    b->start_y = b->x[P].y, b->start_p = b->x[P], b->started = now;
+    static constexpr float kPowers[] = {1.6f, 1.8f, 2.4f, 1.8f, 3.0f, 4.5f};
+    const V aim[] = {b->x[C], b->x[SR], b->x[H], b->x[S], b->x[SL], b->x[KR]};
+    DeathImpulse(*b, aim[k % 6], Norm(wall.n * -1.0f + V{wall.n.z, 0, -wall.n.x} * (0.3f * float(k % 3 - 1))), kPowers[k * 5 % 6], false);
+    FindWalls(ctx, *b, {to.x + wall.n.x * 0.3f, 0, to.z + wall.n.z * 0.3f});
+}
+}  // namespace
+
 void Tick(X86Context& ctx, float dt) {
     if (!Enabled()) return;
     uint32_t world = R32(layout::kWorld);
@@ -1294,6 +1471,8 @@ void Tick(X86Context& ctx, float dt) {
         }
     }
     if (DevTest() && R32(me + kCharControl)) TestStep(ctx, me);
+    static const bool wall_test = Dev("dev_ragdoll_wall");
+    if (wall_test && R32(me + kCharControl)) WallStep(ctx, me);
     // the bodies: gone ones dropped, the awake stepped, all written
     for (size_t i = 0; i < g_bodies.size();) {
         Body& b = g_bodies[i];

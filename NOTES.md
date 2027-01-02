@@ -6204,3 +6204,14 @@ Ours: one pass, 80% (1686x1766), MSAA 4X, no dynamic resolution. blackVR: its de
 - xr::Hands gives the steadied pose, so the drawn gun, its dot, its shots and the reload's reaches all agree. vr_gun.cpp sets the level each game frame: 0 with the gun away, the off hand only on the gun or with its own (DUAL WIELD).
 - Measured (console: steady <level> <tremble degrees>; 0.4 deg, 1.25 Hz and 8.3 Hz): 5.9 deg/s in, LOW 2.1, HIGH 1.5, both hands 0.9; never more than 0.33 deg behind, in sweeps of 20 and 100 deg/s too.
 - Option vr_steady (0, 1, 2; 2 at first), VR SETTINGS, COMFORT, STEADY GUNS.
+
+### Bodies that vanished into walls (2027-01-02; user: "I shoot at an enemy and he disappears")
+- ragdoll.cpp. An enemy shot with its back right against a wall sank into it: the sweeps look only at a trunk quicker than 1.2 m/s and parts quicker than 1.8 m/s sideways, and it leaned in
+  slower. In the user's recording it was gone in one frame, its hands last, and back 0.5 s later, on the very frame of the log's "thrown into a wall, held off it".
+- FindWalls: at the death, 8 rays (0.75 m, pelvis height) from the character's own middle; up to 3 walls kept. Walls: one of them met again a frame, the trunk kept its thickness in front
+  of each (kWallWide 0.6 m along it), what it was over at the death let out in 0.15 s; one limb a frame looked at from the pelvis, none left behind a wall higher than it.
+- Not the cause, looked at: the corpse's own place moves up to 0.3 m a frame by the game's death animation (0x1F08D0, 0x1DFD90), but the draw (0x1C6150, matrix char+0x70) had the
+  same place the bones were written for, every frame.
+- dev_ragdoll_wall: one enemy killed, its body set up against the walls round it again and again, each setup without and with the walls held, whole deaths in a tick; sums every 50 pairs.
+- Paired runs in the simulator, each setup without and with Walls: arena 0, 100 deaths (two limbs a frame then): gone 988 frames of 15014 -> 8 of 15861; arena 3, 50 deaths (the final code):
+  414 of 7599 -> 9 of 7453, in the wall at most 0.75 -> 0.10 m deep. Each arena gave one suitable wall; arena 6 none. Not timed on the Quest.

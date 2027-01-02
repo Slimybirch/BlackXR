@@ -35,6 +35,7 @@ one for a second.
 - [ ] DUMP TEXTURES on: a level runs smoothly while textures_dump fills (confirm)
 
 ## PCVR
+- [ ] Shoot enemies standing right against a wall: the body slides down the wall and stays in sight, never gone for a moment (confirm)
 - [ ] PCVR: VR GRAPHICS, ANTI-ALIASING at MSAA 4X: smooth edges on roofs, wires, leaves and the gun, no bright rims, the game still smooth (confirm)
 - [ ] PCVR: MSAA through the Walther's scope, and changed in the middle of a fight (confirm)
 - [ ] PCVR (simulator: the update and the restart worked 2026-12-18): with a newer release out, the main menu shows BLACK XR vX IS OUT in front with what's new; LATER puts it away till the next start; UPDATE NOW rebuilds, shows progress in front, then restarts into the new version (confirm)

@@ -1,0 +1,1 @@
+- Enemies shot against a wall no longer vanish into it for a moment: the body stays in front and slides down.
